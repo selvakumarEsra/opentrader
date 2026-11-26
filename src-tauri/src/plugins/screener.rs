@@ -151,7 +151,8 @@ pub fn table_of(version: u32, a: &Answer, today: NaiveDate) -> Table {
             day: None,
         })
         .collect();
-    Table { version, updated_ms: a.updated, rows, refs: Arc::new(refs), state: Some(Arc::new(state)), blbr: None, complete: true }
+    // "Last trade time" reads the US gateway table's session clock; a plugin market has none (REQ-UPS-019).
+    Table { version, updated_ms: a.updated, rows, refs: Arc::new(refs), state: Some(Arc::new(state)), blbr: None, complete: true, session: None }
 }
 
 /// The field catalog of a plugin market: a state field is available only when the plugin gives it.
