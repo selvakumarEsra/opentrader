@@ -56,7 +56,7 @@ import {
   sameColumn,
   type ColumnRef,
 } from "../../data/screener-catalog";
-import { activeColumns, isActive, planScreen, universeClause, type Plan } from "../../data/screener-query";
+import { activeColumns, isActive, planScreen, universeClauses, type Plan } from "../../data/screener-query";
 import { leaveScreen } from "./leave-screen";
 import { OVERLAY_MIN_WIDTH, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, screenerPanel, screenerStore, type ScreenerPlacement } from "../../data/screener-store";
 import { isTauri } from "../shell/window-bridge";
@@ -248,8 +248,8 @@ export function ScreenerPanel(props: Props) {
     const own = !mk;
     const held = has("blbr.count");
     if (!held && !own) return setTrendCount({ with: 0, of: 0 });
-    const universe = universeClause({ ...screen(), market: mk ?? undefined });
-    const count = (extra: Clause[]) => screenerScan({ columns: [], filter: [universe, ...extra], sort: null, range: [0, 0], tickers: null }, mk).then((r) => r.totalCount);
+    const universe = universeClauses({ ...screen(), market: mk ?? undefined }, has);
+    const count = (extra: Clause[]) => screenerScan({ columns: [], filter: [...universe, ...extra], sort: null, range: [0, 0], tickers: null }, mk).then((r) => r.totalCount);
     const withTrend = count([{ left: "blbr.count", operation: "egreater", right: 1 }]).catch(() => 0);
     void Promise.all([withTrend, count([])]).then(
       ([w, of]) => mk === market() && setTrendCount({ with: w, of }),

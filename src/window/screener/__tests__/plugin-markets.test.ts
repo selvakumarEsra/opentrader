@@ -36,9 +36,10 @@ describe("plugin screener markets", () => {
 
   /** REQ-SCREEN-MKT-003.A1: Primary listing keeps one row per company in a plugin market. */
   it("scans a plugin market's stocks, and its second listings with Primary listing off", () => {
-    expect(q.universeClause({ market: "zerodha:IN" }).right).toEqual(["stock"]);
-    expect(q.universeClause({ market: "zerodha:IN", primaryListing: false }).right).toEqual(["stock", "secondary"]);
-    expect(q.universeClause({}).right).toEqual(q.PRIMARY_UNIVERSE_CLAUSE.right);
+    const has = () => true;
+    expect(q.universeClauses({ market: "zerodha:IN" }, has)).toEqual([q.PLUGIN_PRIMARY_UNIVERSE_CLAUSE]);
+    expect(q.universeClauses({ market: "zerodha:IN", primaryListing: false }, has)).toEqual([q.PLUGIN_UNIVERSE_CLAUSE]);
+    expect(q.universeClauses({}, has)[0].right).toEqual(q.PRIMARY_UNIVERSE_CLAUSE.right);
   });
 
   it("writes the rows' time as dd/mm/yyyy", () => {
