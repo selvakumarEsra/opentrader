@@ -327,6 +327,7 @@ fn shape_info(r: &HubRoute, w: WireTicker) -> TickerInfo {
         symbol_type: w.r#type.clone(),
         security_type: w.r#type,
         icon_url: None,
+        ..Default::default()
     }
 }
 

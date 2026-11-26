@@ -281,6 +281,7 @@ async fn economic_info(sym: &Symbol) -> Result<TickerInfo> {
         symbol_type: Some("economic".into()),
         security_type: Some("economic".into()),
         icon_url: None,
+        ..Default::default()
     })
 }
 
