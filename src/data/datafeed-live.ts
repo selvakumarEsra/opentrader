@@ -23,6 +23,8 @@ export type ChartAggregate = Finite<Omit<gen.ChartAggregate, "day">, BarField> &
 };
 /** One 1-second bar of a charted symbol. */
 export type SecondAggregate = Finite<gen.SecondAggregate, BarField>;
+/** A data plugin's quote as a trade (#421), one second's joined (REQ-UPS-002); `time` UNIX seconds. */
+export type PluginTrade = Finite<gen.PluginTrade, "time" | "price" | "open" | "high" | "low" | "volume">;
 /** A quote update; `source` is "live" (today's session traded) or "prev", null
  *  on the stream push path. */
 export type TradeTick = Omit<Finite<gen.TradeTick, "price">, "source"> & { source: "live" | "prev" | null };
@@ -55,6 +57,11 @@ export function onSecondAggregate(fn: (ev: SecondAggregate) => void): Promise<Un
 /** The live ticks of the data plugins' symbols on a tick chart (#376). */
 export function onPluginTicks(fn: (ev: PluginTicks) => void): Promise<UnlistenFn> {
   return events.pluginTicks.listen((e) => fn(e.payload));
+}
+
+/** The quotes of the data plugins' charted symbols as trades: the live source of their seconds bars (#421). */
+export function onPluginTrade(fn: (ev: PluginTrade) => void): Promise<UnlistenFn> {
+  return events.pluginTrade.listen((e) => fn(e.payload as PluginTrade));
 }
 
 /** A pane shows `symbol` on a tick interval (null: no tick chart): its data plugin streams its ticks. */

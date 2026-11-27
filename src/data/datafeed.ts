@@ -29,8 +29,10 @@ import { getItem, setItem } from "./kv";
 import { isTransientError, retryTransient } from "./connection";
 import {
   onChartAggregate,
+  onPluginTrade,
   onSecondAggregate,
   type ChartAggregate,
+  type PluginTrade,
   type SecondAggregate,
 } from "./datafeed-live";
 import { exchangeCode, exchangeName } from "./providers";
@@ -1014,13 +1016,33 @@ export function bucketSecondBar(
   };
 }
 
+/** Bucket a data plugin's quote, taken as a trade, into a bar for a second-family `resolution` (#421): the plugin's
+ *  minute bars cannot form these. The bar takes its price and adds its volume. Null for any other family (the
+ *  plugin's minute and daily bars update those), an interval the plugin can't build, and outside the chosen session. */
+export function bucketPluginTrade(resolution: string, trade: PluginTrade, session: SessionId = "ETH"): LiveBar | null {
+  const second = SECOND_INTERVALS[resolution];
+  if (!second) return null;
+  const sessions = cachedSymbolSessions(trade.symbol);
+  if (!sessions || !pluginBuilds(sessions, resolution) || !sessions.spec(session).contains(trade.time)) return null;
+  return {
+    time: Math.floor(trade.time / second.mult) * second.mult,
+    // The quotes of one second sent together (the quote batch, REQ-UPS-002): the first, highest, lowest and last.
+    open: trade.open,
+    high: trade.high,
+    low: trade.low,
+    close: trade.price,
+    volume: trade.volume,
+    volumeIsIncrement: true,
+  };
+}
+
 /** Subscribe to live bars for the symbol/resolution given by the accessors,
  *  reading them per-tick so the same listener follows symbol/interval changes.
- *  Two sources: the per-minute aggregates (minute + daily families) and the
+ *  Three sources: the per-minute aggregates (minute + daily families), the
  *  1-second stream (second family; only flows when the key is entitled — see
- *  ./providers/capabilities). Ticks for other symbols and non-bucketable
+ *  ./providers/capabilities) and a data plugin's quotes as trades (second family). Ticks for other symbols and non-bucketable
  *  resolutions are filtered out; `onBar` fires only with a resolution-bucketed
- *  {@link LiveBar}. Returns one unlisten handle for both. Declaring the symbol
+ *  {@link LiveBar}. Returns one unlisten handle for all. Declaring the symbol
  *  subscription on the backend is a separate concern — call
  *  {@link setLiveSymbol} for that. */
 export async function subscribeBars(
@@ -1033,7 +1055,7 @@ export async function subscribeBars(
     const sym = getSymbol();
     return !!sym && s.toUpperCase() === sym.toUpperCase();
   };
-  const [offMinute, offSecond] = await Promise.all([
+  const [offMinute, offSecond, offPluginTrade] = await Promise.all([
     onChartAggregate((tick) => {
       if (!isCharted(tick.symbol)) return;
       const bar = bucketLiveTick(getResolution(), tick, getSession());
@@ -1044,9 +1066,15 @@ export async function subscribeBars(
       const bar = bucketSecondBar(getResolution(), tick, getSession());
       if (bar) onBar(bar);
     }),
+    onPluginTrade((trade) => {
+      if (!isCharted(trade.symbol)) return;
+      const bar = bucketPluginTrade(getResolution(), trade, getSession());
+      if (bar) onBar(bar);
+    }),
   ]);
   return () => {
     offMinute();
     offSecond();
+    offPluginTrade();
   };
 }

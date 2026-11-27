@@ -214,6 +214,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             plugins::broker::BrokerDepth,
             plugins::data::PluginTicks,
             plugins::detail::PluginTrades,
+            plugins::data::PluginTrade,
             plugins::data::PluginWatchlistsChanged,
             plugins::data::PluginScriptsChanged,
             plugins::data::PluginSymbolInfoChanged,
