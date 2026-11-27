@@ -54,9 +54,10 @@ export function onSecondAggregate(fn: (ev: SecondAggregate) => void): Promise<Un
   return events.secondAggregate.listen((e) => fn(e.payload as SecondAggregate));
 }
 
-/** The live ticks of the data plugins' symbols on a tick chart (#376). */
-export function onPluginTicks(fn: (ev: PluginTicks) => void): Promise<UnlistenFn> {
-  return events.pluginTicks.listen((e) => fn(e.payload));
+/** The live ticks of the symbols on a tick chart: a data plugin's (#376) and, on a real-time session, the app's own. */
+export async function onTicks(fn: (ev: PluginTicks) => void): Promise<UnlistenFn> {
+  const offs = await Promise.all([events.pluginTicks.listen((e) => fn(e.payload)), events.liveTicks.listen((e) => fn(e.payload))]);
+  return () => offs.forEach((off) => off());
 }
 
 /** The quotes of the data plugins' charted symbols as trades: the live source of their seconds bars (#421). */
@@ -64,10 +65,11 @@ export function onPluginTrade(fn: (ev: PluginTrade) => void): Promise<UnlistenFn
   return events.pluginTrade.listen((e) => fn(e.payload as PluginTrade));
 }
 
-/** A pane shows `symbol` on a tick interval (null: no tick chart): its data plugin streams its ticks. */
+/** A pane (or a script's slot) shows `symbol` on a tick interval (null: none): its data plugin, or the app's own
+ *  real-time stream, sends its ticks. */
 export async function setTickSubscription(symbol: string | null, pane: string): Promise<void> {
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
-  await commands.pluginWatchTicks(pane, isLocalSymbol(symbol) ? null : symbol);
+  await unwrap(commands.watchTicks(pane, isLocalSymbol(symbol) ? null : symbol));
 }
 
 export function onTradeTick(fn: (ev: TradeTick) => void): Promise<UnlistenFn> {

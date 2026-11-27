@@ -53,6 +53,7 @@
  */
 use crate::data::gateway::{self, STREAM_RT_URL, STREAM_URL};
 use crate::data::pass;
+use crate::data::symbol::could_be_ticker;
 use crate::host::Event;
 use crate::data::provider::capabilities::StreamCaps;
 use crate::data::provider::entitlements;
@@ -68,7 +69,7 @@ use tokio_tungstenite::tungstenite::Message;
 mod events;
 mod subscriptions;
 
-pub use events::{ChartAggregate, MarketTier, SecondAggregate, TradeTick};
+pub use events::{ChartAggregate, LiveTicks, MarketTier, SecondAggregate, Tick, TradeTick};
 use events::handle_text;
 pub use subscriptions::{ticker_of, SubscribeMsg, SubscriptionState};
 
@@ -78,6 +79,8 @@ const PROBE_REPLY_WAIT: Duration = Duration::from_secs(6);
 const AUTH_WAIT: Duration = Duration::from_secs(10);
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Every trade of a symbol, for tick charts (real-time only).
+const TICKS: &str = "ticks:";
 /// Re-check this often while the build has no gateway token. A local read.
 const NO_KEY_RETRY: Duration = Duration::from_secs(2);
 
@@ -301,9 +304,25 @@ enum SessionExit {
     Idle,
 }
 
-/// Channel list "<prefix><TICKER>" for a ticker set.
-fn channels(prefix: &str, syms: &HashSet<String>) -> Vec<String> {
-    syms.iter().map(|s| format!("{prefix}{s}")).collect()
+/// The channels of a session: the bars of the charted symbols, and on a real-time one the ticks of the tick charts.
+/// (Upstream's real-time trades of the charts and watchlists come with its paid tier, which the fork does not take.)
+fn desired(state: &SubscriptionState, mode: Mode, realtime: bool) -> HashSet<String> {
+    let mut out: HashSet<String> = state.chart_tickers().iter().map(|t| format!("{}{t}", mode.chart)).collect();
+    if realtime {
+        out.extend(state.tick_tickers().into_iter().filter(|t| could_be_ticker(t)).map(|t| format!("{TICKS}{t}")));
+    }
+    out
+}
+
+/// Subscribe and unsubscribe what changed between two channel sets.
+async fn send_changes<W>(write: &mut W, prev: &HashSet<String>, next: &HashSet<String>) -> Result<()>
+where
+    W: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let drops: Vec<String> = prev.difference(next).cloned().collect();
+    let adds: Vec<String> = next.difference(prev).cloned().collect();
+    send_op(write, "unsubscribe", &drops).await?;
+    send_op(write, "subscribe", &adds).await
 }
 
 use crate::net::{self, WsStream};
@@ -347,8 +366,8 @@ async fn run_session(
 
     // Replay desired subscription state. The frontend may have churned
     // the chart slots / watchlists while we were disconnected.
-    let replay = channels(mode.chart, &state.chart_tickers());
-    send_op(&mut write, "subscribe", &replay).await?;
+    let mut subscribed = desired(state, mode, route.realtime);
+    send_changes(&mut write, &HashSet::new(), &subscribed).await?;
 
     // The data messages wait here for the next flush (#261).
     let mut pending = events::Pending::new(app);
@@ -365,16 +384,13 @@ async fn run_session(
                 let Some(sub) = sub else { return Ok(SessionExit::ShuttingDown); };
                 // Diff the UNION view before/after applying — an owner update
                 // only touches the wire when it changes the merged set.
-                let prev = state.chart_tickers();
                 state.apply(sub);
                 if mode.lazy && !route.realtime && !has_work(state) {
                     return Ok(SessionExit::Idle);
                 }
-                let next = state.chart_tickers();
-                let drops = channels(mode.chart, &prev.difference(&next).cloned().collect());
-                let adds = channels(mode.chart, &next.difference(&prev).cloned().collect());
-                send_op(&mut write, "unsubscribe", &drops).await?;
-                send_op(&mut write, "subscribe", &adds).await?;
+                let next = desired(state, mode, route.realtime);
+                send_changes(&mut write, &subscribed, &next).await?;
+                subscribed = next;
             }
             // Connect again through the new proxy.
             _ = proxy_changes.changed() => return Ok(SessionExit::WsClosed),
@@ -593,6 +609,16 @@ mod gate_tests {
         let mut w = SubscriptionState::default();
         w.apply(SubscribeMsg::SetWatchlist { owner: "main".into(), symbols: vec!["AAPL".into()] });
         assert!(!may_connect(SECOND_BARS, &ent(caps(true)), &w, false));
+    }
+
+    #[test]
+    fn a_real_time_session_streams_the_ticks_of_the_tick_charts() {
+        let mut state = SubscriptionState::default();
+        state.apply(SubscribeMsg::SetChart { owner: "main:0".into(), symbol: Some("NASDAQ:AAPL".into()) });
+        state.apply(SubscribeMsg::SetTicks { owner: "main:0".into(), symbol: Some("NASDAQ:AAPL".into()) });
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        assert_eq!(desired(&state, SECOND_BARS, false), set(&["bar1s:AAPL"]), "no ticks on the delayed stream");
+        assert_eq!(desired(&state, SECOND_BARS, true), set(&["bar1s:AAPL", "ticks:AAPL"]));
     }
 
     #[test]
