@@ -206,6 +206,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             agent::AgentRequest,
             plugins::PluginsChanged,
             plugins::screener::PluginScreenerUpdate,
+            plugins::PluginRemoved,
             plugins::PluginPrompt,
             plugins::PluginPromptDone,
             plugins::PluginToast,
