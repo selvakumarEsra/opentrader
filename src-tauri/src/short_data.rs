@@ -11,7 +11,7 @@
  * Short interest: FINRA's consolidated short interest, reported twice a month (api.finra.org, the
  * consolidatedShortInterest dataset), the last two years, kept in memory for six hours.
  */
-use chrono::{Datelike, Duration as Days, NaiveDate, Utc, Weekday};
+use chrono::{Datelike, Duration as Days, NaiveDate, Weekday};
 use opentrader_core::net::SharedClient;
 use opentrader_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
@@ -177,7 +177,7 @@ pub fn day_of(date: NaiveDate, rows: &HashMap<String, Row>, ticker: &str) -> Opt
 
 /// "Today" in New York (close enough: FINRA posts a day's files in its evening).
 fn today_et() -> NaiveDate {
-    (Utc::now() - Days::hours(5)).date_naive()
+    (opentrader_core::clock::utc() - Days::hours(5)).date_naive()
 }
 
 async fn read_volume(app: &AppHandle, ticker: &str) -> ShortVolume {

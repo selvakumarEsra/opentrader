@@ -9,6 +9,7 @@ import { getBarsBefore } from "../../../data/datafeed";
 import { compact, fixed, isUnsupported, moneyFlow, percent, type FlowPeriod, type MoneyFlow } from "../../../data/stock-detail";
 import { zoneOf } from "./StockHeader";
 import { cleanBars, group, type Bar } from "./price-summary";
+import { serverNow } from "../../../data/server-clock";
 
 export const FLOW_EVERY_MS = 60_000;
 const SIZES = ["xl", "l", "m", "s"] as const;
@@ -56,12 +57,12 @@ export function MoneyFlowTab(props: { symbol: string }) {
           .catch((e: unknown) => alive && setNote(isUnsupported(e) ? "This symbol's data plugin gives no money flow." : e instanceof Error ? e.message : String(e)));
       read();
       const timer = setInterval(() => {
-        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: zoneOf(sym).tz, hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: zoneOf(sym).tz, hour: "2-digit", hourCycle: "h23" }).format(new Date(serverNow())));
         if (document.visibilityState === "visible" && h >= 4 && h < 20) read();
       }, FLOW_EVERY_MS);
       // The close line of daily, weekly and monthly.
       if (p !== "intraday") {
-        const now = Math.floor(Date.now() / 1000);
+        const now = Math.floor(serverNow() / 1000);
         getBarsBefore(sym, "1D", now + 86_400, "ETH", p === "day" ? 120 : p === "week" ? 730 : 3650)
           .then((rows) => alive && setCloses(p === "day" ? cleanBars(rows) : group(cleanBars(rows), p === "week" ? "W" : "M")))
           .catch(() => alive && setCloses([]));

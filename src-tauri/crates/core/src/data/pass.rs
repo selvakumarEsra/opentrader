@@ -94,7 +94,7 @@ pub async fn wait_live(timeout: std::time::Duration) -> bool {
 
 /// The pass the gateway calls send now, if any.
 pub fn current() -> Option<String> {
-    cell().borrow().usable(chrono::Utc::now().timestamp()).map(str::to_string)
+    cell().borrow().usable(crate::clock::utc().timestamp()).map(str::to_string)
 }
 
 /// The pass, once this device's real-time stream session is up: what the
@@ -104,7 +104,7 @@ pub fn current_live() -> Option<String> {
     if !s.live {
         return None;
     }
-    s.usable(chrono::Utc::now().timestamp()).map(str::to_string)
+    s.usable(crate::clock::utc().timestamp()).map(str::to_string)
 }
 
 /// Real-time data is asked for (a usable pass): the tier the entitlements are probed for.

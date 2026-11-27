@@ -682,7 +682,7 @@ fn reachable(depth: Option<f64>, from: f64, to: f64, count: u64, bar_secs: u64, 
 }
 
 fn now() -> f64 {
-    chrono::Utc::now().timestamp() as f64
+    opentrader_core::clock::now()
 }
 
 /// Bars of `iv` in one trading day at most: its traded hours, and one more for a bar its open or close cuts

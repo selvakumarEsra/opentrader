@@ -197,7 +197,7 @@ pub async fn bars(r: &HubRoute, iv: Interval, from: f64, to: f64, count: u64) ->
 }
 
 fn now() -> f64 {
-    chrono::Utc::now().timestamp() as f64
+    opentrader_core::clock::now()
 }
 
 /// The last `days` trading days of `iv` bars, today's included (as a data plugin's).

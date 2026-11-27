@@ -26,6 +26,7 @@ import {
   type Range,
   type SummaryKey,
 } from "./price-summary";
+import { serverNow } from "../../../data/server-clock";
 
 type Props = { symbol: string; prevClose: number | null; onOpen: (symbol: string) => void };
 
@@ -62,7 +63,7 @@ function MiniChart(props: { symbol: string; onOpen: (symbol: string) => void }) 
       setState("loading");
       setZoom(1);
       let alive = true;
-      const now = Math.floor(Date.now() / 1000);
+      const now = Math.floor(serverNow() / 1000);
       const res = s === "1" ? "1" : s === "5" ? "5" : "1D";
       getBarsBefore(sym, res, now + 86_400, "ETH", daysOf(r, now))
         .then((rows) => {

@@ -213,7 +213,7 @@ async fn poll(app: AppHandle, market: PluginMarket) {
     loop {
         let hub = app.state::<Plugins>().hub.clone();
         let asked = hub.request(&market.plugin, "data.screen", json!({ "market": market.market }), TIMEOUT).await;
-        let now_ms = chrono::Utc::now().timestamp_millis() as f64;
+        let now_ms = opentrader_core::clock::now_ms();
         version = version.wrapping_add(1);
         {
             let pm = markets(&app);
@@ -225,7 +225,7 @@ async fn poll(app: AppHandle, market: PluginMarket) {
             }
             match asked.map_err(|e| e.to_string()).and_then(|v| serde_json::from_value::<Answer>(v).map_err(|e| format!("{}: {e}", market.plugin_name))) {
                 Ok(a) => {
-                    let today = chrono::Utc::now().date_naive();
+                    let today = opentrader_core::clock::utc().date_naive();
                     s.table = Arc::new(table_of(version, &a, today));
                     s.status = PluginMarketStatus {
                         key: market.key.clone(),

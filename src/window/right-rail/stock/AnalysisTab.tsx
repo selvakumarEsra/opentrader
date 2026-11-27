@@ -9,6 +9,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from
 import { getBarsBefore } from "../../../data/datafeed";
 import { US_ONLY, compact, fixed, percent, shortInterest, shortVolume, type ShortInterest, type ShortVolume } from "../../../data/stock-detail";
 import { cleanBars, type Bar } from "./price-summary";
+import { serverNow } from "../../../data/server-clock";
 
 const W = 440;
 const H = 150;
@@ -59,7 +60,7 @@ export function AnalysisTab(props: { symbol: string; floatShares: number | null 
             setIntNote(v.length ? null : "FINRA has no short interest report of this stock.");
           })
           .catch((e) => alive && setIntNote(errorText(e)));
-        getBarsBefore(sym, "1D", Math.floor(Date.now() / 1000) + 86_400, "ETH", 740)
+        getBarsBefore(sym, "1D", Math.floor(serverNow() / 1000) + 86_400, "ETH", 740)
           .then((rows) => alive && setDaily(cleanBars(rows)))
           .catch(() => alive && setDaily([]));
         onCleanup(() => (alive = false));
