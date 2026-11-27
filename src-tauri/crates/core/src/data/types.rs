@@ -12,5 +12,5 @@ pub use crate::data::market_rest::{
     SymbolSearchResult, TickerInfo,
 };
 pub use crate::data::market_stream::{
-    ChartAggregate, LiveTicks, MarketTier, SecondAggregate, SubscribeMsg, TradeTick, WsHandle,
+    ChartAggregate, ChartQuote, LiveTicks, MarketTier, SecondAggregate, SubscribeMsg, TradeTick, WsHandle,
 };

@@ -69,7 +69,7 @@ use tokio_tungstenite::tungstenite::Message;
 mod events;
 mod subscriptions;
 
-pub use events::{ChartAggregate, LiveTicks, MarketTier, SecondAggregate, Tick, TradeTick};
+pub use events::{ChartAggregate, ChartQuote, LiveTicks, MarketTier, SecondAggregate, Tick, TradeTick};
 use events::handle_text;
 pub use subscriptions::{ticker_of, SubscribeMsg, SubscriptionState};
 
@@ -81,6 +81,8 @@ const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// Every trade of a symbol, for tick charts (real-time only).
 const TICKS: &str = "ticks:";
+/// The bid and ask of a charted symbol (real-time only).
+const QUOTES: &str = "quote:";
 /// Re-check this often while the build has no gateway token. A local read.
 const NO_KEY_RETRY: Duration = Duration::from_secs(2);
 
@@ -304,12 +306,15 @@ enum SessionExit {
     Idle,
 }
 
-/// The channels of a session: the bars of the charted symbols, and on a real-time one the ticks of the tick charts.
-/// (Upstream's real-time trades of the charts and watchlists come with its paid tier, which the fork does not take.)
+/// The channels of a session: the bars of the charted symbols, and on a real-time one the ticks of the tick charts and
+/// the charts' quotes. (Upstream's real-time trades of the charts and watchlists come with its paid tier, which the fork
+/// does not take.)
 fn desired(state: &SubscriptionState, mode: Mode, realtime: bool) -> HashSet<String> {
-    let mut out: HashSet<String> = state.chart_tickers().iter().map(|t| format!("{}{t}", mode.chart)).collect();
+    let charts = state.chart_tickers();
+    let mut out: HashSet<String> = charts.iter().map(|t| format!("{}{t}", mode.chart)).collect();
     if realtime {
         out.extend(state.tick_tickers().into_iter().filter(|t| could_be_ticker(t)).map(|t| format!("{TICKS}{t}")));
+        out.extend(charts.iter().filter(|t| could_be_ticker(t)).map(|t| format!("{QUOTES}{t}")));
     }
     out
 }
@@ -618,7 +623,7 @@ mod gate_tests {
         state.apply(SubscribeMsg::SetTicks { owner: "main:0".into(), symbol: Some("NASDAQ:AAPL".into()) });
         let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
         assert_eq!(desired(&state, SECOND_BARS, false), set(&["bar1s:AAPL"]), "no ticks on the delayed stream");
-        assert_eq!(desired(&state, SECOND_BARS, true), set(&["bar1s:AAPL", "ticks:AAPL"]));
+        assert_eq!(desired(&state, SECOND_BARS, true), set(&["bar1s:AAPL", "ticks:AAPL", "quote:AAPL"]));
     }
 
     #[test]

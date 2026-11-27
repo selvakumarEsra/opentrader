@@ -8,12 +8,12 @@
  *
  * A charted symbol's quotes are also its seconds bars' trades (#421): those of one symbol within one second join into
  * one that keeps their open, high and low, its volume their sum (specs/upstream-sync.md REQ-UPS-002), and go with the
- * bars to the windows that chart the symbol.
+ * bars to the windows that chart the symbol, as does its newest bid and ask (REQ-UPS-003).
  *
  * Kept apart from data.rs, which only queues a quote (`QuoteBatch::add`) and names a symbol's chart windows.
  */
 use super::data::PluginTrade;
-use crate::data::types::{ChartAggregate, TradeTick};
+use crate::data::types::{ChartAggregate, ChartQuote, TradeTick};
 use opentrader_core::sync::LockExt;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
@@ -33,6 +33,8 @@ pub struct QuoteBatch {
     trades: HashMap<String, TradeTick>,
     /// The seconds bars' trades, in time order; one per symbol and second.
     seconds: Vec<PluginTrade>,
+    /// The newest bid and ask of each charted symbol.
+    quotes: HashMap<String, ChartQuote>,
     /// When the trades were last sent (None: never).
     trades_sent: Option<Instant>,
 }
@@ -63,17 +65,35 @@ impl QuoteBatch {
         self.seconds.push(t);
     }
 
-    /// The bars and seconds trades to send, and the trades when their interval is over.
-    pub fn take(&mut self, now: Instant) -> (Vec<ChartAggregate>, Vec<PluginTrade>, Vec<TradeTick>) {
-        let bars = self.bars.drain().map(|(_, b)| b).collect();
-        let seconds = std::mem::take(&mut self.seconds);
-        let due = self.trades_sent.is_none_or(|t| now.duration_since(t) >= TRADE_FLUSH);
-        if !due || self.trades.is_empty() {
-            return (bars, seconds, Vec::new());
-        }
-        self.trades_sent = Some(now);
-        (bars, seconds, self.trades.drain().map(|(_, t)| t).collect())
+    /// Queue a bid and ask: it replaces the symbol's waiting one.
+    pub fn chart_quote(&mut self, q: ChartQuote) {
+        self.quotes.insert(q.symbol.clone(), q);
     }
+
+    /// What goes out now: the bars, seconds trades and bids/asks, and the trades when their interval is over.
+    pub fn take(&mut self, now: Instant) -> Out {
+        let mut out = Out {
+            bars: self.bars.drain().map(|(_, b)| b).collect(),
+            seconds: std::mem::take(&mut self.seconds),
+            quotes: self.quotes.drain().map(|(_, q)| q).collect(),
+            trades: Vec::new(),
+        };
+        let due = self.trades_sent.is_none_or(|t| now.duration_since(t) >= TRADE_FLUSH);
+        if due && !self.trades.is_empty() {
+            self.trades_sent = Some(now);
+            out.trades = self.trades.drain().map(|(_, t)| t).collect();
+        }
+        out
+    }
+}
+
+/// One flush of the batch.
+#[derive(Default)]
+pub struct Out {
+    pub bars: Vec<ChartAggregate>,
+    pub seconds: Vec<PluginTrade>,
+    pub quotes: Vec<ChartQuote>,
+    pub trades: Vec<TradeTick>,
 }
 
 /// The windows whose charts show `symbol` (chart owners are "<window label>:<pane>").
@@ -88,18 +108,23 @@ pub fn send_bar(app: &AppHandle, bar: &ChartAggregate, windows: BTreeSet<String>
     }
 }
 
-/// Send what the batch holds: each bar and seconds trade to the windows `windows_of` its symbol, the trades when due.
+/// Send what the batch holds: each bar, seconds trade and bid/ask to the windows `windows_of` its symbol, the trades when due.
 pub fn flush(app: &AppHandle, batch: &Mutex<QuoteBatch>, windows_of: impl Fn(&str) -> BTreeSet<String>) {
-    let (bars, seconds, trades) = batch.locked().take(Instant::now());
-    for bar in &bars {
+    let out = batch.locked().take(Instant::now());
+    for bar in &out.bars {
         send_bar(app, bar, windows_of(&bar.symbol));
     }
-    for t in &seconds {
+    for t in &out.seconds {
         for label in windows_of(&t.symbol) {
             let _ = t.emit_to(app, label.as_str());
         }
     }
-    for tick in trades {
+    for q in &out.quotes {
+        for label in windows_of(&q.symbol) {
+            let _ = q.emit_to(app, label.as_str());
+        }
+    }
+    for tick in out.trades {
         let _ = tick.emit(app);
     }
 }
@@ -152,7 +177,7 @@ mod tests {
         }
         let (bar, trade) = quote("HK:00700", 60.0, 9.0);
         b.add(bar, trade);
-        let (bars, _, trades) = b.take(t0);
+        let Out { bars, trades, .. } = b.take(t0);
         assert_eq!(bars.len(), 2);
         assert_eq!(bars.iter().find(|x| x.symbol == "US:AAPL").unwrap().close, 3.0);
         assert_eq!(trades.len(), 2);
@@ -163,9 +188,9 @@ mod tests {
         let closed = b.add(bar, trade).expect("the minute's last bar");
         assert_eq!((closed.time, closed.close), (60.0, 4.0));
         // Trades wait for their interval; bars go every flush.
-        let (bars, _, trades) = b.take(t0 + Duration::from_millis(16));
+        let Out { bars, trades, .. } = b.take(t0 + Duration::from_millis(16));
         assert_eq!((bars.len(), trades.len()), (1, 0));
-        let (_, _, trades) = b.take(t0 + TRADE_FLUSH);
+        let Out { trades, .. } = b.take(t0 + TRADE_FLUSH);
         assert_eq!(trades.len(), 1);
         assert_eq!(trades[0].price, 5.0);
     }
@@ -192,7 +217,7 @@ mod tests {
         for (i, (price, volume)) in [(10.0, 5.0), (10.3, 2.0), (9.8, 0.0), (10.1, 3.0)].into_iter().enumerate() {
             b.second_trade(second("NSE:TCS", 100.0 + i as f64 * 0.2, price, volume));
         }
-        let (_, seconds, _) = b.take(Instant::now());
+        let seconds = b.take(Instant::now()).seconds;
         assert_eq!(seconds.len(), 1);
         let t = &seconds[0];
         assert_eq!((t.open, t.high, t.low, t.price, t.volume), (10.0, 10.3, 9.8, 10.1, 10.0));
@@ -207,10 +232,24 @@ mod tests {
         b.second_trade(second("NSE:INFY", 100.4, 20.0, 1.0));
         b.second_trade(second("NSE:TCS", 101.1, 11.0, 1.0));
         b.second_trade(second("NSE:INFY", 100.9, 21.0, 1.0));
-        let (_, seconds, _) = b.take(Instant::now());
+        let seconds = b.take(Instant::now()).seconds;
         let got: Vec<(&str, f64, f64, f64)> = seconds.iter().map(|t| (t.symbol.as_str(), t.open, t.price, t.volume)).collect();
         assert_eq!(got, vec![("NSE:TCS", 10.0, 10.0, 1.0), ("NSE:INFY", 20.0, 21.0, 2.0), ("NSE:TCS", 11.0, 11.0, 1.0)]);
-        let (_, seconds, _) = b.take(Instant::now());
-        assert!(seconds.is_empty());
+        assert!(b.take(Instant::now()).seconds.is_empty());
+    }
+
+    // specs/upstream-sync.md REQ-UPS-003.A1
+    #[test]
+    fn the_bids_and_asks_of_a_flush_send_the_newest_per_symbol() {
+        let mut b = QuoteBatch::default();
+        for i in 0..50 {
+            let x = i as f64;
+            b.chart_quote(ChartQuote { symbol: "NSE:TCS".into(), time: x, bid: Some(10.0 + x), ask: Some(11.0 + x), bid_size: Some(x), ask_size: None });
+        }
+        let quotes = b.take(Instant::now()).quotes;
+        assert_eq!(quotes.len(), 1);
+        assert_eq!((quotes[0].bid, quotes[0].ask, quotes[0].bid_size), (Some(59.0), Some(60.0), Some(49.0)));
+        // REQ-UPS-003.A2: nothing waiting, nothing sent.
+        assert!(b.take(Instant::now()).quotes.is_empty());
     }
 }
