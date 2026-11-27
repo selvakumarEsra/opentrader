@@ -17,6 +17,7 @@ import { MoneyFlowTab } from "./MoneyFlowTab";
 import { AnalysisTab } from "./AnalysisTab";
 import { SectorsTab } from "./SectorsTab";
 import "./stock-panel.css";
+import { isSpreadSymbol } from "../../../data/spread-symbol";
 
 type Props = {
   symbol?: string;
@@ -48,7 +49,8 @@ export function withLive(d: QuoteDetail | null, live: { last: number; dayHigh: n
 }
 
 export function StockPanel(props: Props) {
-  const symbol = () => props.symbol?.toUpperCase() ?? "";
+  // A formula is no single stock: the panel shows its no-symbol state (specs/upstream-sync.md REQ-UPS-018.A3).
+  const symbol = () => { const s = props.symbol?.toUpperCase() ?? ""; return isSpreadSymbol(s) ? "" : s; };
   const [detail, setDetail] = createSignal<QuoteDetail | null>(null);
   const [readMs, setReadMs] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
