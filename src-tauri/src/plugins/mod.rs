@@ -104,6 +104,8 @@ pub struct PluginInfo {
     pub off: Vec<Capability>,
     /// Runs on this computer.
     pub supported: bool,
+    /// The exchanges whose symbols go to it now (another enabled plugin may take one its manifest names too).
+    pub serving: Vec<String>,
 }
 
 #[derive(Clone, Serialize, specta::Type)]
@@ -329,6 +331,7 @@ fn status(app: &AppHandle) -> PluginsStatus {
                 copied: c.copied,
                 symbol_map: c.symbol_map,
                 supported: m.supported_here(),
+                serving: data::exchanges_of(app, &m.id),
                 manifest: m,
             }
         })
