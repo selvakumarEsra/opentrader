@@ -514,6 +514,7 @@ export function ChartView(props: ChartViewProps) {
     chart.timeScale().subscribeVisibleLogicalRangeChange(onStyleRange);
 
     cx.installPointer();
+    cx.installPaneResize();
     cx.installAlertPointer();
     cx.installTimeSync();
     cx.installChartEvents();
