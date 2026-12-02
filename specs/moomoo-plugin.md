@@ -50,19 +50,26 @@ On start, and again after each loss, the plugin connects, sends InitConnect
 (1001), and then sends KeepAlive (1004) at the interval OpenD returns. Answers
 are matched to requests by serial number. Pushes (3005, 3007) go to the stream.
 While OpenD is unreachable, requests fail with a message naming the host and
-port. The plugin retries every 5 s and logs the loss once.
+port. The plugin retries every 5 s and logs the loss once. OpenD answers each
+KeepAlive at once, so a connection that hears nothing from OpenD for three
+KeepAlive intervals is dead even when the system still holds it open (the
+computer slept or changed networks): the plugin drops it and connects again.
 
 implementations:
   - plugins/moomoo/src/opend/client.rs:Client
 
 verifies:
   - plugins/moomoo/src/opend/client.rs:an_answer_is_its_s2c_or_its_reason
+  - plugins/moomoo/src/opend/client.rs:an_opend_that_stops_answering_is_connected_again
+  - plugins/moomoo/src/opend/client.rs:an_opend_that_answers_keeps_its_connection
 
 ## Acceptance
 <!-- id: REQ-MOOMOO-002.A1 -->
 - Against a fake OpenD, a request is answered with the `s2c` of the reply carrying the same serial number. A reply whose `retType` is not 0 becomes an error carrying `retMsg`.
 <!-- id: REQ-MOOMOO-002.A2 -->
 - With nothing listening on the port, `data.bars` returns a `-32000` error naming the address.
+<!-- id: REQ-MOOMOO-002.A3 -->
+- A connection on which OpenD answers nothing for three KeepAlive intervals, while it stays open, ends, and the plugin connects again; one whose KeepAlives are answered stays up.
 
 <!-- id: REQ-MOOMOO-003 -->
 ## Symbols MUST map between the app and OpenD one to one
