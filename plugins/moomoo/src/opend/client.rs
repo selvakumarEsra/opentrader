@@ -21,6 +21,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// KeepAlive intervals without a word from OpenD after which the connection is dead, though the system may still
+/// hold it open (the computer slept or changed networks): OpenD answers each KeepAlive at once.
+const SILENT_BEATS: u32 = 3;
 /// The SDK's own client version; OpenD checks it is not too old.
 const CLIENT_VER: i32 = 300;
 
@@ -186,7 +189,9 @@ impl Client {
         });
         let me = self.clone();
         let reader_seal = seal.clone();
-        let mut reader = tokio::spawn(async move { me.read_loop(read, reader_seal).await });
+        let heard = Arc::new(Mutex::new(tokio::time::Instant::now()));
+        let reader_heard = heard.clone();
+        let mut reader = tokio::spawn(async move { me.read_loop(read, reader_seal, reader_heard).await });
 
         let encrypted = locked(&seal).is_on();
         let algo = if encrypted { proto::PACKET_ENC_AES_CBC } else { proto::PACKET_ENC_NONE };
@@ -221,6 +226,10 @@ impl Client {
                         _ = &mut reader => break,
                         _ = target_rx.changed() => break,
                         _ = beat.tick() => {
+                            if locked(&heard).elapsed() >= Duration::from_secs(every) * SILENT_BEATS {
+                                println!("[warn] OpenD at {addr} has not answered for {} s", every * u64::from(SILENT_BEATS));
+                                break;
+                            }
                             let me = self.clone();
                             let now = chrono::Utc::now().timestamp();
                             tokio::spawn(async move { me.request(proto::KEEP_ALIVE, json!({ "time": now })).await });
@@ -239,7 +248,8 @@ impl Client {
         result
     }
 
-    async fn read_loop(self, mut read: OwnedReadHalf, seal: Arc<Mutex<Seal>>) {
+    /// Reads frames until the connection ends; `heard` is when the last one came.
+    async fn read_loop(self, mut read: OwnedReadHalf, seal: Arc<Mutex<Seal>>, heard: Arc<Mutex<tokio::time::Instant>>) {
         let mut buf = Vec::with_capacity(64 << 10);
         let mut chunk = vec![0u8; 64 << 10];
         loop {
@@ -255,7 +265,10 @@ impl Client {
             }
             match read.read(&mut chunk).await {
                 Ok(0) | Err(_) => return,
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Ok(n) => {
+                    *locked(&heard) = tokio::time::Instant::now();
+                    buf.extend_from_slice(&chunk[..n]);
+                }
             }
         }
     }
@@ -293,5 +306,65 @@ mod tests {
         assert_eq!(outcome(1, json!({"retType":0})), Ok(json!({})));
         assert_eq!(outcome(3103, json!({"retType":-1,"retMsg":"quota exceeded"})), Err("quota exceeded".into()));
         assert_eq!(outcome(3103, json!({"retType":-1})), Err("OpenD refused message 3103".into()));
+    }
+
+    /// A fake OpenD asking a KeepAlive every second: it answers InitConnect on each connection, and the KeepAlives
+    /// only when `answers`; it never closes a connection (a half-open socket, when it does not answer).
+    async fn fake_opend(answers: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = vec![0u8; 4096];
+                    // Until the client closes it.
+                    loop {
+                        while let Ok(Some(f)) = frame::decode(&mut buf) {
+                            let s2c = match f.proto {
+                                proto::INIT_CONNECT => json!({"connID":1,"loginUserID":2,"keepAliveInterval":1}),
+                                _ if answers => json!({}),
+                                _ => continue,
+                            };
+                            let body = serde_json::to_vec(&json!({"retType":0,"s2c":s2c})).unwrap();
+                            let _ = sock.write_all(&frame::encode(f.proto, f.serial, &body)).await;
+                        }
+                        match sock.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    /// The `Connected` events of a client of `addr` over `secs` seconds.
+    async fn connections(addr: String, secs: u64) -> usize {
+        let (client, mut events) = Client::new(addr);
+        tokio::spawn(client.run());
+        let mut n = 0;
+        let _ = tokio::time::timeout(Duration::from_secs(secs), async {
+            while let Some(e) = events.recv().await {
+                if e == Event::Connected {
+                    n += 1;
+                }
+            }
+        })
+        .await;
+        n
+    }
+
+    // specs/moomoo-plugin.md REQ-MOOMOO-002.A3
+    #[tokio::test]
+    async fn an_opend_that_stops_answering_is_connected_again() {
+        assert!(connections(fake_opend(false).await, 10).await >= 2);
+    }
+
+    #[tokio::test]
+    async fn an_opend_that_answers_keeps_its_connection() {
+        assert_eq!(connections(fake_opend(true).await, 6).await, 1);
     }
 }

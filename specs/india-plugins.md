@@ -152,3 +152,27 @@ verifies:
 - A Dhan quote packet (code 4, little-endian float32) and prev-close packet (code 6) read back price, day values, volume and the previous close.
 <!-- id: REQ-INDIA-004.A3 -->
 - Ticks over three minutes write the second minute (seen from its start) and not the first (joined midway); its volume is the change of the day's volume.
+
+<!-- id: REQ-INDIA-005 -->
+## A broker stream that goes silent MUST be dropped and connected again
+
+Kite sends a heartbeat every second and Dhan pings every 10 s, market open or
+not, so a stream that sends nothing for 30 s is dead even when the operating
+system still holds its connection open (the computer slept, or moved to
+another network). The plugin then closes it and connects again as after any
+drop: with a token made again if the broker refuses the old one, and the
+wanted symbols subscribed again. Live prices resume within about a minute of
+the network coming back, without restarting the plugin or the app.
+
+implementations:
+  - plugins/kit/src/socket.rs:run
+
+verifies:
+  - plugins/kit/src/socket.rs:a_silent_connection_is_dropped
+  - plugins/kit/src/socket.rs:heartbeats_keep_a_connection
+
+## Acceptance
+<!-- id: REQ-INDIA-005.A1 -->
+- A connection that receives nothing for 30 s ends as dropped, and the stream connects again.
+<!-- id: REQ-INDIA-005.A2 -->
+- A connection receiving only heartbeats or pings stays connected.

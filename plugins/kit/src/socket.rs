@@ -21,6 +21,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const STABLE: Duration = Duration::from_secs(30);
 /// How long to wait for a token after one was refused (unless the credentials change sooner).
 const TOKEN_WAIT: Duration = Duration::from_secs(60);
+/// A stream that sends nothing this long is dead, though the system may still hold it open (the computer slept or
+/// changed networks): brokers send heartbeats or pings far more often (Kite every second, Dhan every 10 s).
+const SILENCE: Duration = Duration::from_secs(30);
 
 /// Why a frame ends the connection.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,6 +140,9 @@ where
     let (mut tx, mut rx) = ws.split();
     let mut held: HashMap<String, Instrument> = HashMap::new();
     let mut ticks = Vec::new();
+    // Every message (ticks, heartbeats, pings) pushes it back; reached, the stream is dead.
+    let silence = tokio::time::sleep(SILENCE);
+    tokio::pin!(silence);
     loop {
         // The set to hold: the new ones subscribed, the dropped ones unsubscribed.
         let want: HashMap<String, Instrument> = wanted.borrow_and_update().iter().map(|i| (b.key(i), i.clone())).collect();
@@ -161,26 +167,132 @@ where
                     if changed.is_err() { return End::Stop; }
                     break;
                 }
-                msg = rx.next() => match msg {
-                    Some(Ok(Message::Binary(frame))) => {
-                        let read = b.frame(state, &frame, &held, crate::now(), &mut ticks);
-                        for t in ticks.drain(..) {
-                            let _ = events.send(Event::Tick(t));
-                        }
-                        match read {
-                            Ok(()) => {}
-                            Err(Closed::TokenEnded) => {
-                                b.invalidate(token).await;
-                                return End::Dropped;
+                _ = &mut silence => {
+                    println!("[warn] {}: nothing received for {} s", B::NAME, SILENCE.as_secs());
+                    return End::Dropped;
+                }
+                msg = rx.next() => {
+                    silence.as_mut().reset(tokio::time::Instant::now() + SILENCE);
+                    match msg {
+                        Some(Ok(Message::Binary(frame))) => {
+                            let read = b.frame(state, &frame, &held, crate::now(), &mut ticks);
+                            for t in ticks.drain(..) {
+                                let _ = events.send(Event::Tick(t));
                             }
-                            Err(Closed::ByBroker) => return End::Dropped,
+                            match read {
+                                Ok(()) => {}
+                                Err(Closed::TokenEnded) => {
+                                    b.invalidate(token).await;
+                                    return End::Dropped;
+                                }
+                                Err(Closed::ByBroker) => return End::Dropped,
+                            }
                         }
+                        Some(Ok(Message::Text(text))) => b.text(&text),
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return End::Dropped,
+                        Some(Ok(_)) => {}
                     }
-                    Some(Ok(Message::Text(text))) => b.text(&text),
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return End::Dropped,
-                    Some(Ok(_)) => {}
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio_tungstenite::tungstenite::Error;
+
+    struct Fake;
+
+    impl Broker for Fake {
+        const NAME: &'static str = "the fake stream";
+        type State = ();
+        async fn token(&self) -> Result<String, String> {
+            Ok("t".into())
+        }
+        async fn invalidate(&self, _: &str) {}
+        fn configured(&self) -> &Notify {
+            unreachable!()
+        }
+        fn url(&self, _: &str) -> String {
+            String::new()
+        }
+        fn key(&self, inst: &Instrument) -> String {
+            inst.id.clone()
+        }
+        fn subscribe(&self, _: &[&Instrument], _: &[&Instrument]) -> Vec<String> {
+            Vec::new()
+        }
+        fn frame(&self, _: &mut (), _: &[u8], _: &HashMap<String, Instrument>, _: i64, _: &mut Vec<Tick>) -> Result<(), Closed> {
+            Ok(())
+        }
+    }
+
+    /// A connection whose frames are the ones `tx` sends; it never ends while `tx` is kept (a half-open socket).
+    struct Conn(mpsc::UnboundedReceiver<Result<Message, Error>>);
+
+    impl futures_util::Stream for Conn {
+        type Item = Result<Message, Error>;
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.0.poll_recv(cx)
+        }
+    }
+
+    impl futures_util::Sink<Message> for Conn {
+        type Error = Error;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Error> {
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Runs a session on a fake connection fed by `feed`; how it ended and after how long.
+    async fn session_fed(feed: impl FnOnce(mpsc::UnboundedSender<Result<Message, Error>>) + Send) -> (bool, Duration) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        feed(tx);
+        let (_keep, mut wanted) = watch::channel(vec![Instrument { id: "1".into(), ..Default::default() }]);
+        let (events, _rx) = mpsc::unbounded_channel();
+        let start = tokio::time::Instant::now();
+        let end = session(&Fake, "t", Conn(rx), &mut wanted, &events, &mut ()).await;
+        (matches!(end, End::Dropped), start.elapsed())
+    }
+
+    // specs/india-plugins.md REQ-INDIA-005.A1
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_connection_is_dropped() {
+        let mut keep = None;
+        let (dropped, after) = session_fed(|tx| keep = Some(tx)).await;
+        assert!(dropped);
+        assert_eq!(after, SILENCE);
+    }
+
+    // specs/india-plugins.md REQ-INDIA-005.A2
+    #[tokio::test(start_paused = true)]
+    async fn heartbeats_keep_a_connection() {
+        let (dropped, after) = session_fed(|tx| {
+            tokio::spawn(async move {
+                for i in 0..60 {
+                    let beat = if i % 2 == 0 { Message::binary(vec![0u8]) } else { Message::Ping(Vec::new().into()) };
+                    let _ = tx.send(Ok(beat));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                // Then silent, still open.
+                std::future::pending::<()>().await;
+            });
+        })
+        .await;
+        assert!(dropped);
+        assert!(after >= Duration::from_secs(59) + SILENCE, "dropped after {after:?}, while heartbeats came");
     }
 }
