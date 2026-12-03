@@ -256,6 +256,8 @@ export type TabChart = {
   /** A company page tab (specs/fundamentals-view.md REQ-FUND-VIEW-003, -013), not a chart: the company it shows. Its
    *  `panes` are a placeholder, never drawn. */
   company?: CompanyTabLink;
+  /** A Script Lab tab (#444): one chart with the editor beside it, the bar inspector and the development footer. */
+  lab?: LabState;
 };
 
 /** The chart tab an editor tab is linked to. */
@@ -281,6 +283,22 @@ export function reviveCompanyLink(raw: unknown): CompanyTabLink | undefined {
   const c = raw as Partial<CompanyTabLink> | null | undefined;
   if (!c || typeof c.listing !== "string" || !c.listing) return undefined;
   return { listing: c.listing, name: typeof c.name === "string" ? c.name : c.listing, fromTab: typeof c.fromTab === "string" ? c.fromTab : "" };
+}
+
+/** The bars a Script Lab tab's scripts run on: [from, to], UNIX seconds, both bars included. */
+export type TestRange = { from: number; to: number };
+
+/** A Script Lab tab's own state. */
+export type LabState = {
+  /** Pinned test data: the scripts run on these bars only, and on no new bar. Absent = every loaded bar, live. */
+  range?: TestRange;
+};
+
+export function reviveLab(raw: unknown): LabState | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = (raw as { range?: { from?: unknown; to?: unknown } }).range;
+  const range = r && typeof r.from === "number" && typeof r.to === "number" && r.from <= r.to ? { from: r.from, to: r.to } : undefined;
+  return range ? { range } : {};
 }
 
 /** The panels of a tab: the right panel's page (null = closed), the screener (right or bottom panel), the OakScript
@@ -548,6 +566,7 @@ export function migrateTab(raw: any): TabChart {
   const watchlist = typeof raw?.watchlist === "string" ? raw.watchlist : undefined;
   const editor: EditorTabLink | undefined = typeof raw?.editor?.chartTab === "string" ? { chartTab: raw.editor.chartTab } : undefined;
   const company = editor ? undefined : reviveCompanyLink(raw?.company);
+  const lab = editor || company ? undefined : reviveLab(raw?.lab);
   return {
     id,
     isChart: editor || company ? false : isChart,
@@ -564,6 +583,7 @@ export function migrateTab(raw: any): TabChart {
     watchlist,
     editor,
     company,
+    lab,
   };
 }
 

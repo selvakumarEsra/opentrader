@@ -21,7 +21,7 @@ import { ThemePicker } from "../header/AppSettingsDialog";
 import type { ThemeSetting } from "./app-theme";
 import { isTauri, openNewWindow } from "./window-bridge";
 
-export type MainMenuAction = "app-settings" | "new-tab" | "reopen-closed" | "markets";
+export type MainMenuAction = "app-settings" | "new-tab" | "new-lab-tab" | "reopen-closed" | "markets";
 
 type Row = { label: string; icon: string; hotkey?: string; disabled?: boolean; run: () => void };
 
@@ -81,6 +81,8 @@ export function MainMenu(props: Props) {
     const out: Row[] = [
       { label: "Settings", icon: "profile-app-settings", hotkey: "Ctrl + ,", run: () => props.onAction("app-settings") },
       { label: "New tab", icon: "tab-new", hotkey: "Ctrl + T", run: () => props.onAction("new-tab") },
+      // Script Lab (#444): a tab to write and test scripts, apart from the trading charts.
+      { label: "New Script Lab tab", icon: "script-lab", run: () => props.onAction("new-lab-tab") },
     ];
     // Markets: the companies with fundamentals in the owner's hub (specs/fundamentals-view.md REQ-FUND-VIEW-011).
     if (desktop) out.push({ label: "Markets", icon: "main-menu-markets", run: () => props.onAction("markets") });
