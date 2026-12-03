@@ -21,7 +21,8 @@ import { findTimezone } from "./data/timezones";
 import { ChartGrid } from "./window/chart/ChartGrid";
 import { LAYOUT_SPECS, layoutFromVariantId, variantIdForLayout, type LayoutId } from "./window/chart/layouts";
 import { DrawingToolbar } from "./window/drawings/DrawingToolbar";
-import { drawingPanelVisible } from "./data/drawing-panel";
+import { drawingPanelVisible, toggleDrawingPanel } from "./data/drawing-panel";
+import { EdgeToggle } from "./components/EdgeToggle";
 import { FavoritesToolbar } from "./window/drawings/FavoritesToolbar";
 import { TabPanel } from "./window/shell/TabPanel";
 import { TabPanelActions } from "./window/shell/TabPanelActions";
@@ -1033,7 +1034,10 @@ function App() {
           "border-top": "4px solid var(--color-widget-border)",
         }}
       >
-        <Show when={drawingPanelVisible() && !companyTab()}>
+        {/* The drawing toolbar, and the tab on its edge that hides and shows it (also the main menu's Drawings panel). */}
+        <Show when={!companyTab()}>
+        <div class="drawing-toolbar-side">
+        <Show when={drawingPanelVisible()}>
         <DrawingToolbar
           armedTool={armedTool()}
           setArmedTool={setArmedTool}
@@ -1065,6 +1069,9 @@ function App() {
           setSyncMode={setSyncMode}
         />
         </Show>
+        <EdgeToggle side="left" open={drawingPanelVisible()} onToggle={toggleDrawingPanel} name="drawing-toolbar-toggle" />
+        </div>
+        </Show>
         {/* chart-pane — flex column: chart canvas stacked over the bottom bar
             (mock's `.chart-pane` > `.chart-pane-canvas` + <BottomBar>). */}
         <div
@@ -1084,7 +1091,7 @@ function App() {
           {/* A Script Lab tab (#444): the editor at the start of its chart, the Lab panel at its end. */}
           <div class="lab-row ot-panel-row">
           <Show when={activeTab().lab}>
-            <LabSide side="left" storageKey="ot:lab:editorWidth" defaultWidth={560} minWidth={320} class="lab-editor">
+            <LabSide side="left" name="lab-editor" storageKey="ot:lab:editorWidth" defaultWidth={560} minWidth={320} class="lab-editor">
               <OakScriptPanel
                 theme={theme()}
                 placement="lab"
@@ -1169,7 +1176,7 @@ function App() {
           </div>
           <Show when={activeTab().lab}>
             {(lab) => (
-              <LabSide side="right" storageKey="ot:lab:panelWidth" defaultWidth={300} minWidth={220}>
+              <LabSide side="right" name="lab-panel" storageKey="ot:lab:panelWidth" defaultWidth={300} minWidth={220}>
                 <LabPanel
                   chartId={activePaneState().id}
                   range={lab().range}
