@@ -101,6 +101,15 @@ pub fn chart_windows(charts: &HashMap<String, String>, symbol: &str) -> BTreeSet
     charts.iter().filter(|(_, s)| s.as_str() == symbol).map(|(owner, _)| owner.split(':').next().unwrap_or(owner).to_string()).collect()
 }
 
+/// The windows whose level 1 views show `symbol` (owners are "<window label>:<key>").
+pub fn level1_windows(level1: &HashMap<String, Vec<String>>, symbol: &str) -> BTreeSet<String> {
+    level1
+        .iter()
+        .filter(|(_, list)| list.iter().any(|s| s.eq_ignore_ascii_case(symbol)))
+        .map(|(owner, _)| owner.split(':').next().unwrap_or(owner).to_string())
+        .collect()
+}
+
 /// Send a bar to `windows`.
 pub fn send_bar(app: &AppHandle, bar: &ChartAggregate, windows: BTreeSet<String>) {
     for label in windows {
@@ -108,8 +117,14 @@ pub fn send_bar(app: &AppHandle, bar: &ChartAggregate, windows: BTreeSet<String>
     }
 }
 
-/// Send what the batch holds: each bar, seconds trade and bid/ask to the windows `windows_of` its symbol, the trades when due.
-pub fn flush(app: &AppHandle, batch: &Mutex<QuoteBatch>, windows_of: impl Fn(&str) -> BTreeSet<String>) {
+/// Send what the batch holds: each bar and seconds trade to the windows `windows_of` its symbol, each bid/ask to the
+/// windows `quote_windows_of` its symbol (charts and level 1 views), the trades when due.
+pub fn flush(
+    app: &AppHandle,
+    batch: &Mutex<QuoteBatch>,
+    windows_of: impl Fn(&str) -> BTreeSet<String>,
+    quote_windows_of: impl Fn(&str) -> BTreeSet<String>,
+) {
     let out = batch.locked().take(Instant::now());
     for bar in &out.bars {
         send_bar(app, bar, windows_of(&bar.symbol));
@@ -120,7 +135,7 @@ pub fn flush(app: &AppHandle, batch: &Mutex<QuoteBatch>, windows_of: impl Fn(&st
         }
     }
     for q in &out.quotes {
-        for label in windows_of(&q.symbol) {
+        for label in quote_windows_of(&q.symbol) {
             let _ = q.emit_to(app, label.as_str());
         }
     }
@@ -204,6 +219,16 @@ mod tests {
             .collect();
         assert_eq!(chart_windows(&charts, "US:AAPL").into_iter().collect::<Vec<_>>(), vec!["chart-2".to_string(), "main".to_string()]);
         assert!(chart_windows(&charts, "US:MSFT").is_empty());
+    }
+
+    #[test]
+    fn a_bid_and_ask_also_go_to_the_windows_that_show_level_1_of_its_symbol() {
+        let level1 = HashMap::from([
+            ("main:desk".to_string(), vec!["US:AAPL".to_string(), "US:IBM".to_string()]),
+            ("chart-2:desk".to_string(), vec!["us:aapl".to_string()]),
+        ]);
+        assert_eq!(level1_windows(&level1, "US:AAPL").into_iter().collect::<Vec<_>>(), vec!["chart-2".to_string(), "main".to_string()]);
+        assert!(level1_windows(&level1, "US:MSFT").is_empty());
     }
 
     fn second(symbol: &str, time: f64, price: f64, volume: f64) -> PluginTrade {

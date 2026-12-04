@@ -213,6 +213,8 @@ fn one() -> u32 {
 struct Subscriptions {
     charts: HashMap<String, String>,
     watchlists: HashMap<String, Vec<String>>,
+    /// "<window>:<key>" → the symbols a view shows level 1 of (a Scalping Desk's windows).
+    level1: HashMap<String, Vec<String>>,
 }
 
 /// A symbol's series of one bar size.
@@ -267,8 +269,16 @@ fn chart_windows_of(app: &AppHandle, symbol: &str) -> BTreeSet<String> {
     quote_batch::chart_windows(&state(app).subs.locked().charts, symbol)
 }
 
+/// The windows that show `symbol`'s bid and ask: its charts' and its level 1 views' (a Scalping Desk's).
+fn quote_windows_of(app: &AppHandle, symbol: &str) -> BTreeSet<String> {
+    let subs = state(app).subs.locked();
+    let mut out = quote_batch::chart_windows(&subs.charts, symbol);
+    out.extend(quote_batch::level1_windows(&subs.level1, symbol));
+    out
+}
+
 fn flush_quotes(app: &AppHandle) {
-    quote_batch::flush(app, &state(app).batch, |symbol| chart_windows_of(app, symbol));
+    quote_batch::flush(app, &state(app).batch, |symbol| chart_windows_of(app, symbol), |symbol| quote_windows_of(app, symbol));
 }
 
 /// A plugin symbol: the plugin, the full symbol and its ticker.
@@ -944,12 +954,27 @@ pub fn set_watchlist(app: &AppHandle, owner: &str, symbols: Vec<String>) -> Vec<
     symbols.into_iter().filter(|s| route(app, s).is_none()).collect()
 }
 
+/// A view's level 1 symbols (all kept, as a chart's; none: the view closed); returns the ones no plugin serves.
+pub fn set_level1(app: &AppHandle, owner: &str, symbols: Vec<String>) -> Vec<String> {
+    {
+        let mut subs = state(app).subs.locked();
+        if symbols.is_empty() {
+            subs.level1.remove(owner);
+        } else {
+            subs.level1.insert(owner.to_string(), symbols.clone());
+        }
+    }
+    push_subscriptions(app);
+    symbols.into_iter().filter(|s| route(app, s).is_none()).collect()
+}
+
 /// A closed window's subscriptions.
 pub fn drop_owner(app: &AppHandle, owner: &str) {
     {
         let mut subs = state(app).subs.locked();
         let prefix = format!("{owner}:");
         subs.charts.retain(|k, _| k != owner && !k.starts_with(&prefix));
+        subs.level1.retain(|k, _| k != owner && !k.starts_with(&prefix));
         subs.watchlists.remove(owner);
     }
     {
@@ -965,7 +990,7 @@ fn push_subscriptions(app: &AppHandle) {
     let s = state(app);
     let wanted: Vec<String> = {
         let subs = s.subs.locked();
-        subs.charts.values().cloned().chain(subs.watchlists.values().flatten().cloned()).collect()
+        subs.charts.values().cloned().chain(subs.watchlists.values().flatten().cloned()).chain(subs.level1.values().flatten().cloned()).collect()
     };
     let mut per_plugin: HashMap<String, BTreeSet<String>> = HashMap::new();
     for p in s.exchanges.locked().values() {
@@ -1043,10 +1068,11 @@ fn on_quote(app: &AppHandle, plugin: &str, params: Value) {
         let day = q.day.map(|d| Candle { time, ..candle(d) });
         ChartAggregate { symbol: symbol.clone(), time: m.time, open: m.open, high: m.high, low: m.low, close: m.close, volume: m.volume, day }
     });
-    // A charted symbol's bid and ask (Plugin API 11): its chart's bid and ask lines, the newest per flush (REQ-UPS-003).
+    // A charted or level 1 symbol's bid and ask (Plugin API 11): its chart's bid and ask lines and its Scalping Desk
+    // windows, the newest per flush (REQ-UPS-003).
     let price_of = |v: Option<f64>| v.filter(|p| p.is_finite() && *p > 0.0);
     let (bid, ask) = (price_of(q.bid), price_of(q.ask));
-    let chart_quote = ((bid.is_some() || ask.is_some()) && charted(app, &symbol))
+    let chart_quote = ((bid.is_some() || ask.is_some()) && (charted(app, &symbol) || level1(app, &symbol)))
         .then(|| ChartQuote { symbol: symbol.clone(), time: time * 1000.0, bid, ask, bid_size: q.bid_size, ask_size: q.ask_size });
     // A charted symbol's quote is also a trade of its seconds bars (#421), joined with the others of its second in the
     // quote batch (REQ-UPS-002).
@@ -1140,6 +1166,11 @@ fn traded_since(last: Option<&Traded>, time: f64, bar: Option<(f64, f64)>) -> f6
 /// Whether a chart, a compared symbol or a script's other symbol shows `symbol` (`set_chart`).
 fn charted(app: &AppHandle, symbol: &str) -> bool {
     state(app).subs.locked().charts.values().any(|s| s.eq_ignore_ascii_case(symbol))
+}
+
+/// Whether a view shows level 1 of `symbol` (`set_level1`).
+fn level1(app: &AppHandle, symbol: &str) -> bool {
+    state(app).subs.locked().level1.values().flatten().any(|s| s.eq_ignore_ascii_case(symbol))
 }
 
 // ── Ticks (#376) ─────────────────────────────────────────────────────────────
