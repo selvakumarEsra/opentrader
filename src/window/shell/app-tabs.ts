@@ -31,6 +31,7 @@ import {
   type PaneChart,
   type TabChart,
 } from "./tabs";
+import { cloneScreen, newScreen, type ScreenKind, type ScreenTab } from "../screens/screen-tab";
 import { popClosed, pushClosed } from "./closed-stack";
 import { findStripAt, reopenTabIn, screenToClient, sendTabTo } from "./shell-bus";
 import {
@@ -71,7 +72,7 @@ export function createAppTabs(windowLabel: string) {
     setMountedTabs(new Set([...cur].filter((x) => ids.has(x)).concat(id)));
   });
   const tabById = createMemo(() => new Map(tabs().map((t) => [t.id, t] as const)));
-  // An editor tab (#325) and a company tab (REQ-FUND-VIEW-003) draw no chart: they have no grid.
+  // An editor tab (#325), a company tab (REQ-FUND-VIEW-003) and a screen tab draw no chart: they have no grid.
   const gridTabIds = createMemo(() => tabs().filter((t) => isChartTab(t) && mountedTabs().has(t.id)).map((t) => t.id));
 
   /** Patch one tab's (tab-level) state. */
@@ -239,6 +240,18 @@ export function createAppTabs(windowLabel: string) {
     setTabs(arr);
     activateTab(t.id);
   }
+  /** "New Scalping Desk tab" / "New Themes tab": a screen tab of `kind`, after the active tab, shown. */
+  function newScreenTab(kind: ScreenKind) {
+    const t: TabChart = { ...makeTab({ isChart: false }), screen: newScreen(kind) };
+    const arr = tabs().slice();
+    arr.splice(insertPosition(arr, false, arr.findIndex((x) => x.id === activeTabId()) + 1), 0, t);
+    setTabs(arr);
+    activateTab(t.id);
+  }
+  /** A screen tab's own state, replaced (its view writes what it keeps). */
+  function patchScreen(id: string, screen: ScreenTab) {
+    if (tabOf(id)?.screen) patchTab(id, { screen });
+  }
   /** The editor tab goes back in place (#325, "Open editor ▸ In-place"): it closes, not kept for "Reopen closed tab",
    *  and its chart tab is shown. */
   function closeEditorTab(id: string) {
@@ -297,6 +310,7 @@ export function createAppTabs(windowLabel: string) {
       sync: { ...src.sync },
       layoutSizes: src.layoutSizes,
       lab: src.lab && { ...src.lab },
+      screen: src.screen && cloneScreen(src.screen),
     };
     const arr = tabs().slice();
     // An unpinned copy goes after the pinned block.
@@ -499,6 +513,8 @@ export function createAppTabs(windowLabel: string) {
     newTab,
     newEditorTab,
     newLabTab,
+    newScreenTab,
+    patchScreen,
     closeEditorTab,
     openCompanyTab,
     chartTabFor,

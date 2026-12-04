@@ -90,6 +90,7 @@ import { setTimezone, timezone } from "./data/chart-timezone";
 import { createAppTheme, createChartThemeSync } from "./window/shell/app-theme";
 import { createAppTabs } from "./window/shell/app-tabs";
 import { createTabLinkSync } from "./window/shell/tab-link-sync";
+import { ScreenTabView } from "./window/screens/ScreenTabView";
 import { createSavedLayouts } from "./window/shell/saved-layouts";
 import { LayoutNamingDialog, SavedLayoutDialogs } from "./window/shell/SavedLayoutDialogs";
 import { createUndoHistory, type PaneFields } from "./window/shell/undo-history";
@@ -292,7 +293,7 @@ function App() {
   const interval = () => activePaneState().interval;
 
   // ── Tab syncing (colour link) ──────────────────────────────────────────
-  const { broadcastLink, linkTab, unlinkTab, toggleLinkChannel } = createTabLinkSync(appTabs, windowLabel);
+  const { broadcastLink, pushLinkSymbol, linkTab, unlinkTab, toggleLinkChannel } = createTabLinkSync(appTabs, windowLabel);
 
   // Symbol / interval honour the Sync-in-layout toggles: when on, the change
   // mirrors to every pane of the layout instead of just the focused one. Either
@@ -607,6 +608,16 @@ function App() {
         broadcastLink("symbol", full);
         if (iv) broadcastLink("interval", iv);
       });
+  };
+  /** "Open chart" of a screen tab (Scalping Desk, Themes): the symbol on this window's first chart tab, shown; on a
+   *  new tab when the window has none. */
+  const openSymbolInChartTab = (full: string) => {
+    batch(() => {
+      const chart = appTabs.tabs().find((t) => t.isChart && !t.lab);
+      if (chart) appTabs.activateTab(chart.id);
+      else appTabs.newTab();
+      setSymbol(full);
+    });
   };
   /** A link the app opens: a Community post (its panel) or a chart (a new tab). */
   const openLink = (link: OpenedLink) => {
@@ -942,6 +953,7 @@ function App() {
           onOpenAppSettings={() => setAppSettingsTab("general")}
           onNewTab={appTabs.newTab}
           onNewLabTab={appTabs.newLabTab}
+          onNewScreenTab={appTabs.newScreenTab}
           reopenLabel={reopenLabel()}
           onReopen={() => void appTabs.reopenClosed()}
           themeSetting={themeSetting()}
@@ -958,9 +970,17 @@ function App() {
           places right to left (ot-panel-row, styles/rtl.css). */}
       {/* An editor tab (#325) shows the editor in place of the layout below (kept mounted). */}
       <editorPlacements.EditorTabView theme={theme()} />
+      {/* A screen tab (Scalping Desk, Themes) shows its view in place of the layout below too. */}
+      <ScreenTabView
+        tab={activeTab()}
+        theme={theme()}
+        onChange={(screen) => appTabs.patchScreen(activeTabId(), screen)}
+        onLinkSymbol={pushLinkSymbol}
+        onOpenChart={openSymbolInChartTab}
+      />
       <div
         class="ot-panel-row flex flex-1 flex-row"
-        style={{ "min-height": 0, "min-width": 0, position: "relative", display: activeTab().editor ? "none" : undefined }}
+        style={{ "min-height": 0, "min-width": 0, position: "relative", display: activeTab().editor || activeTab().screen ? "none" : undefined }}
       >
       <div
         class="flex flex-1 flex-col"
