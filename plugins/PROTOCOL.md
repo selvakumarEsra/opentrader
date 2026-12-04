@@ -371,6 +371,79 @@ charts' requests). Answer:
 
 Answer `-32602` for a market you do not serve.
 
+### Stock panel
+
+The right rail's **Stock** panel shows a stock's quote and valuation values, its trades, money flow and sector. Each
+part is a request of its own; answer those your source has. A plugin answering "unknown method" (-32601) for one is not
+asked it again until it connects again, and the panel says that part is not given. Values your source doesn't have
+are left out (not 0). Percentages are in percent (`0.89` is 0.89%).
+
+#### `data.quoteDetail` (app → plugin, request)
+
+`{"ticker":"US:NVDA"}` →
+
+```json
+{"price":151.72,"time":1764709200,"prevClose":156.42,"open":153.1,"high":153.43,"low":149.22,
+ "volume":206440000,"turnover":31330000000,"high52w":242.982,"low52w":124.301,"highest":242.982,"lowest":0.03,
+ "bidAskRatio":-69.23,"lotSize":1,"volumeRatio":0.63,"turnoverRate":0.89,"rangePercent":2.69,"avgPrice":151.785,
+ "peTtm":16.3,"peLfy":30.96,"peForward":10.66,"pb":13.711,"dividendTtm":0.52,"dividendYieldTtm":0.34,
+ "marketCap":3.66e12,"floatMarketCap":3.54e12,"shares":24.1e9,"floatShares":23.33e9,"iv":57.93,"ivRank":47,"beta":2.118,
+ "extended":{"session":"pre","price":150.46,"change":-1.26,"changePercent":-0.83,"time":1764669000},
+ "futures":{"price":151.23,"change":-0.93,"changePercent":-0.61,"premium":0.77}}
+```
+
+`highest` and `lowest` are the all-time high and low; `bidAskRatio` the order book's (bids − asks) ÷ (bids + asks), in
+percent; `volumeRatio` the volume against its average at this time of day; `rangePercent` (high − low) ÷ previous close.
+`extended` is the session outside regular hours the stock is in now or was in last (`pre`, `post` or `overnight`),
+left out during the regular session. `time` is UNIX seconds. The app asks again every 60 s while the panel shows the
+stock; the live values in between come from `data.quote`.
+
+#### `data.trades` (app → plugin, request)
+
+`{"ticker":"US:NVDA","count":1000}` → `{"trades":[[1764709200000,151.72,2136,1,0],…]}`: the newest `count` trades
+(at most 1000), oldest first. A trade is `[timeMs, price, volume, direction, special]`: `direction` 1 when the buyer
+took the offer, -1 when the seller hit the bid, 0 when neither or not known; `special` 1 for a trade outside the
+regular matching (odd lot, late or out-of-sequence report).
+
+#### `data.watchTrades` (app → plugin, notification)
+
+`{"tickers":["US:NVDA"]}`: the whole set of tickers whose trades a Stock panel shows. Send each new trade of them as
+`data.trade`. An empty list stops them. Sent again after each `hello`.
+
+#### `data.trade` (plugin → app, notification)
+
+`{"ticker":"US:NVDA","trades":[[1764709201250,151.73,700,-1,0]]}`: new trades, in order, a few messages per second at
+most.
+
+#### `data.moneyFlow` (app → plugin, request)
+
+`{"ticker":"US:NVDA","period":"month"}` →
+
+```json
+{"inflow":{"xl":512.76e6,"l":1498.05e6,"m":1844.39e6,"s":2563.87e6},
+ "outflow":{"xl":581.18e6,"l":1686.16e6,"m":1975.57e6,"s":2660.94e6},"time":1764709200,
+ "flow":[[1756684800,-3.2e9,-1.1e9,-0.9e9,-0.7e9,-0.5e9],…]}
+```
+
+`inflow` and `outflow` are the day's money traded by buyers and sellers, by order size (extra large, large, medium,
+small), in the stock's currency. `flow` is the net inflow over `period`, oldest first, `[time, net, xl, l, m, s]`
+(`null` for a size not known): `intraday` the day's running total by minute, `day`, `week` and `month` one point per
+period, `time` its start in UNIX seconds.
+
+#### `data.sector` (app → plugin, request)
+
+`{"ticker":"US:NVDA"}` or `{"ticker":"US:NVDA","plate":"11:LIST20052"}` →
+
+```json
+{"plates":[{"id":"11:LIST20052","name":"Semiconductors","kind":"industry"},{"id":"11:LIST2121","name":"AI","kind":"concept"}],
+ "plate":"11:LIST20052","total":120,
+ "members":[{"ticker":"US:LAES","name":"SEALSQ Corp","price":3.01,"changePercent":35.59,"volume":92810000,"turnover":240600000},…]}
+```
+
+`plates` are the groups the stock belongs to (`kind` `industry`, `region`, `concept` or `other`), the industry first;
+`plate` the one whose `members` are listed: the one asked, or the first. `total` counts the plate's members when you
+list only some of them. Member tickers are named as in `data.search`.
+
 ## Broker plugins (`broker`)
 
 The user connects the app to one broker plugin at a time from **Trade > Connect broker…**. Requests are only sent to the connected plugin, and only its notifications are heard.
