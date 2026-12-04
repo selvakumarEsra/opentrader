@@ -1037,8 +1037,8 @@ function App() {
         {/* The drawing toolbar, and the tab on its edge that hides and shows it (also the main menu's Drawings panel). */}
         <Show when={!companyTab()}>
         <div class="drawing-toolbar-side">
-        <Show when={drawingPanelVisible()}>
         <DrawingToolbar
+          collapsed={!drawingPanelVisible()}
           armedTool={armedTool()}
           setArmedTool={setArmedTool}
           setArmedGlyph={setArmedGlyph}
@@ -1068,7 +1068,6 @@ function App() {
           syncMode={syncMode()}
           setSyncMode={setSyncMode}
         />
-        </Show>
         <EdgeToggle side="left" open={drawingPanelVisible()} onToggle={toggleDrawingPanel} name="drawing-toolbar-toggle" />
         </div>
         </Show>
