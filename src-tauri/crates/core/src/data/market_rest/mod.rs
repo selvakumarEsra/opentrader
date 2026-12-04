@@ -38,6 +38,7 @@ mod search;
 mod segments;
 mod series;
 mod snapshot;
+mod themes;
 mod ticks;
 
 pub use aggs::{daily_series_on_disk, daily_stored, fetch_daily_aggs, fetch_minute_aggs, fetch_second_aggs, fetch_second_tail, probe_oldest_bar};
@@ -62,6 +63,10 @@ pub use reference::{
 pub use search::{search_tickers, SymbolSearchResult};
 pub use segments::{fetch_revenue_breakdown, BreakdownGroup, BreakdownMember, BreakdownReport, BreakdownRole, RevenueBreakdown};
 pub use snapshot::{fetch_ticker_snapshot, Snapshot};
+pub use themes::{
+    fetch_theme_company, fetch_themes_index, PriceTheme, ThemeCategory, ThemeCompany, ThemeCompanyRow, ThemeLine, ThemeMarket, ThemeMembership,
+    ThemeMicro, ThemeMoves, ThemePriceLink, ThemeProduct, ThemeReport, ThemeTag, ThemeWeights, ThemesIndex,
+};
 pub use ticks::fetch_ticks;
 
 /// Process-wide memo keyed by `K`, each value stamped with the day it was
