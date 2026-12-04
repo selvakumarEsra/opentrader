@@ -11,6 +11,7 @@
  */
 pub mod broker;
 pub mod data;
+pub mod detail;
 pub mod events;
 pub mod fields;
 mod package;
@@ -188,6 +189,7 @@ pub struct Plugins {
     pub hub: Hub,
     pub data: data::PluginData,
     pub events: events::PluginEvents,
+    pub detail: detail::PluginDetail,
     pub fields: fields::PluginFields,
     pub broker: broker::PluginBroker,
     config: Mutex<Config>,
@@ -332,6 +334,7 @@ pub fn init(app: &AppHandle) {
         hub: Hub::new(),
         data: Default::default(),
         events: Default::default(),
+        detail: Default::default(),
         fields: Default::default(),
         broker: Default::default(),
         config: Mutex::new(read_config(app)),

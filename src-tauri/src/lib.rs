@@ -11,6 +11,7 @@ mod deep_link;
 mod host;
 mod network;
 mod plugins;
+mod short_data;
 mod window_session;
 
 // The data side lives in the core crate, shared with the web server.
@@ -167,6 +168,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             plugins::data::plugin_watchlists,
             plugins::data::plugin_scripts,
             plugins::events::plugin_events,
+            plugins::detail::plugin_quote_detail,
+            plugins::detail::plugin_trades,
+            plugins::detail::plugin_money_flow,
+            plugins::detail::plugin_sector,
+            plugins::detail::plugin_watch_trades,
+            short_data::short_volume,
+            short_data::short_interest,
             plugins::fields::plugin_symbol_fields,
             plugins::broker::broker_set_symbol_map,
             plugins::broker::broker_refresh_state,
@@ -196,6 +204,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             plugins::broker::BrokerQuote,
             plugins::broker::BrokerDepth,
             plugins::data::PluginTicks,
+            plugins::detail::PluginTrades,
             plugins::data::PluginWatchlistsChanged,
             plugins::data::PluginScriptsChanged,
             plugins::data::PluginSymbolInfoChanged,
@@ -302,6 +311,7 @@ pub fn run() {
             app.manage(provider);
             app.manage(screener::Screener::default());
             app.manage(app_menu::Zoom::default());
+            app.manage(short_data::ShortData::default());
             // Update check at startup, then hourly (app_update).
             app_update::init(app.handle());
             // Settings > Coding agents (listens only when turned on).
