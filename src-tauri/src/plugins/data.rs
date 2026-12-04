@@ -360,11 +360,13 @@ pub fn init(app: &AppHandle) {
                 Ok(HubEvent::Disconnected { plugin }) => {
                     forget(&app, &plugin);
                     super::events::forget(&app, &plugin, None);
+                    super::detail::disconnected(&app, &plugin);
                     state(&app).streaming.locked().remove(&plugin);
                     state(&app).tick_streaming.locked().remove(&plugin);
                 }
                 Ok(HubEvent::Notification { plugin, method, params }) if method == "data.quote" => on_quote(&app, &plugin, params),
                 Ok(HubEvent::Notification { plugin, method, params }) if method == "data.tick" => on_ticks(&app, &plugin, params),
+                Ok(HubEvent::Notification { plugin, method, params }) if method == "data.trade" => super::detail::on_trades(&app, &plugin, params),
                 Ok(HubEvent::Notification { plugin, method, params }) if method == "data.watchlists" => on_watchlists(&app, &plugin, params),
                 Ok(HubEvent::Notification { plugin, method, params }) if method == "data.scripts" => on_scripts(&app, &plugin, params),
                 Ok(HubEvent::Notification { plugin, method, params }) if method == "data.eventsChanged" => super::events::on_changed(&app, &plugin, params),
@@ -385,6 +387,7 @@ pub fn connected(app: &AppHandle, plugin: &str) {
     state(app).tick_streaming.locked().remove(plugin);
     push_subscriptions(app);
     push_tick_subscriptions(app);
+    super::detail::connected(app, plugin);
 }
 
 /// Drop the plugin's cached symbol infos (it connected again, maybe as a new version).

@@ -16,6 +16,7 @@ import { Watchlist } from "./Watchlist";
 import { WatchlistDetail } from "./WatchlistDetail";
 import { ObjectTreePanel } from "./ObjectTreePanel";
 import { AlertsPanel } from "./AlertsPanel";
+import { StockPanel } from "./stock/StockPanel";
 import { ScriptLogsPanel } from "../oakscript/logs/ScriptLogsPanel";
 import { SCRIPT_LOGS_PANEL } from "../oakscript/logs/script-logs";
 import { CommunityPanel } from "./community/CommunityPanel";
@@ -227,6 +228,9 @@ export function RightRail(props: Props) {
                 onMinHeight={growDetail}
               />
             </div>
+          </Match>
+          <Match when={props.activeTab === "stock"}>
+            <StockPanel symbol={props.activeSymbol} onSymbolSelect={props.onSymbolSelect} />
           </Match>
           <Match when={props.activeTab === "object_tree"}>
             <ObjectTreePanel

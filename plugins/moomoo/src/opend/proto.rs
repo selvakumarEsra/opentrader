@@ -13,6 +13,12 @@ pub const QOT_HISTORY_KL: u32 = 3103;
 pub const QOT_HISTORY_KL_QUOTA: u32 = 3104;
 pub const QOT_STATIC_INFO: u32 = 3202;
 pub const QOT_SECURITY_SNAPSHOT: u32 = 3203;
+pub const QOT_GET_TICKER: u32 = 3010;
+pub const QOT_UPDATE_TICKER: u32 = 3011;
+pub const QOT_GET_PLATE_SECURITY: u32 = 3205;
+pub const QOT_GET_OWNER_PLATE: u32 = 3207;
+pub const QOT_GET_CAPITAL_FLOW: u32 = 3211;
+pub const QOT_GET_CAPITAL_DISTRIBUTION: u32 = 3212;
 
 pub const TRD_GET_ACC_LIST: u32 = 2001;
 pub const TRD_SUB_ACC_PUSH: u32 = 2008;
@@ -28,13 +34,14 @@ pub const TRD_UPDATE_ORDER_FILL: u32 = 2218;
 pub const PACKET_ENC_NONE: i32 = -1;
 pub const PACKET_ENC_AES_CBC: i32 = 2;
 pub const SUB_BASIC: i32 = 1;
+pub const SUB_TICKER: i32 = 4;
 pub const SUB_KL_1MIN: i32 = 11;
 pub const REHAB_FORWARD: i32 = 1;
 pub const KL_1MIN: i32 = 1;
 
 /// Messages OpenD sends unasked.
 pub fn is_push(proto: u32) -> bool {
-    matches!(proto, QOT_UPDATE_BASIC | QOT_UPDATE_KL | TRD_UPDATE_ORDER | TRD_UPDATE_ORDER_FILL)
+    matches!(proto, QOT_UPDATE_BASIC | QOT_UPDATE_KL | QOT_UPDATE_TICKER | TRD_UPDATE_ORDER | TRD_UPDATE_ORDER_FILL)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
