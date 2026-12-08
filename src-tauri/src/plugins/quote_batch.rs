@@ -269,7 +269,7 @@ mod tests {
         let mut b = QuoteBatch::default();
         for i in 0..50 {
             let x = i as f64;
-            b.chart_quote(ChartQuote { symbol: "NSE:TCS".into(), time: x, bid: Some(10.0 + x), ask: Some(11.0 + x), bid_size: Some(x), ask_size: None });
+            b.chart_quote(ChartQuote { symbol: "NSE:TCS".into(), time: x, bid: Some(10.0 + x), ask: Some(11.0 + x), bid_size: Some(x), ask_size: None, bid_exchange: None, ask_exchange: None });
         }
         let quotes = b.take(Instant::now()).quotes;
         assert_eq!(quotes.len(), 1);

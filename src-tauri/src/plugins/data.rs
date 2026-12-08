@@ -1073,7 +1073,7 @@ fn on_quote(app: &AppHandle, plugin: &str, params: Value) {
     let price_of = |v: Option<f64>| v.filter(|p| p.is_finite() && *p > 0.0);
     let (bid, ask) = (price_of(q.bid), price_of(q.ask));
     let chart_quote = ((bid.is_some() || ask.is_some()) && (charted(app, &symbol) || level1(app, &symbol)))
-        .then(|| ChartQuote { symbol: symbol.clone(), time: time * 1000.0, bid, ask, bid_size: q.bid_size, ask_size: q.ask_size });
+        .then(|| ChartQuote { symbol: symbol.clone(), time: time * 1000.0, bid, ask, bid_size: q.bid_size, ask_size: q.ask_size, bid_exchange: None, ask_exchange: None });
     // A charted symbol's quote is also a trade of its seconds bars (#421), joined with the others of its second in the
     // quote batch (REQ-UPS-002).
     let second_trade = charted(app, &symbol).then(|| {
