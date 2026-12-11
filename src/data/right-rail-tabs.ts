@@ -19,6 +19,12 @@ export const TOP_TABS: Tab[] = [
     "iconName": "rr-base"
   },
   {
+    // The chart's stock as moomoo shows it: quote, money flow, short data, sector (specs/stock-panel.md).
+    "id": "stock",
+    "label": "Stock",
+    "iconName": "rr-stock"
+  },
+  {
     "id": "alerts",
     "label": "Alerts",
     "iconName": "rr-alerts"

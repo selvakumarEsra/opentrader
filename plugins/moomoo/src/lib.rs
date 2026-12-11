@@ -7,6 +7,7 @@
  */
 pub mod bars;
 pub mod cli;
+pub mod detail;
 pub mod history;
 pub mod hours;
 pub mod market;
@@ -66,6 +67,11 @@ struct Plugin {
     /// The screener's "USA (moomoo)" rows (`data.screen`).
     screen: opentrader_plugin_kit::screen::State,
     screen_pace: pace::Pace,
+    /// The Stock panel's OpenD rate limits (detail.rs).
+    paces: detail::Paces,
+    /// The tickers of `data.watchTrades`, and their Ticker subscriptions at OpenD.
+    trade_tickers: Mutex<BTreeSet<String>>,
+    trade_subs: tokio::sync::Mutex<Subscriptions>,
 }
 
 /// One session with the app: Ok when the app closed the connection, Err with the reason when it refused the plugin
@@ -98,6 +104,9 @@ pub async fn run_session_with(addr: &str, plugin: &str, token: &str, opend: &str
         out: out.clone(),
         screen: Default::default(),
         screen_pace: screen::pace(),
+        paces: detail::Paces::default(),
+        trade_tickers: Mutex::new(BTreeSet::new()),
+        trade_subs: tokio::sync::Mutex::new(Subscriptions::default()),
     });
     tokio::spawn(me.clone().pump(events));
     tokio::spawn(me.clone().release());
@@ -121,6 +130,29 @@ struct SearchParams {
 #[derive(Deserialize)]
 struct TickerParams {
     ticker: String,
+}
+
+#[derive(Deserialize)]
+struct TradesParams {
+    ticker: String,
+    #[serde(default = "default_trades")]
+    count: usize,
+}
+
+fn default_trades() -> usize {
+    detail::MAX_TRADES
+}
+
+#[derive(Deserialize)]
+struct MoneyFlowParams {
+    ticker: String,
+    period: String,
+}
+
+#[derive(Deserialize)]
+struct SectorParams {
+    ticker: String,
+    plate: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +206,24 @@ impl Plugin {
                 let ask = Ask { market, sec: &sec, symbol: &symbol, resolution: &p.resolution, from: p.from, to: p.to, count: p.count_back };
                 let bars = self.history.bars(ask, chrono::Utc::now().timestamp()).await?;
                 Ok(json!({ "bars": bars }))
+            }
+            "data.quoteDetail" => {
+                let p: TickerParams = params(method, p)?;
+                detail::read_quote_detail(&self.client, &self.paces, &p.ticker).await
+            }
+            "data.trades" => {
+                let p: TradesParams = params(method, p)?;
+                security_of(&p.ticker).ok_or_else(|| not_served(&p.ticker))?;
+                self.hold_trades(Some(&p.ticker)).await?;
+                detail::read_trades(&self.client, &p.ticker, p.count).await
+            }
+            "data.moneyFlow" => {
+                let p: MoneyFlowParams = params(method, p)?;
+                detail::read_money_flow(&self.client, &self.paces, &p.ticker, &p.period).await
+            }
+            "data.sector" => {
+                let p: SectorParams = params(method, p)?;
+                detail::read_sector(&self.client, &self.paces, &p.ticker, p.plate.as_deref()).await
             }
             _ => match self.broker.request(method, p).await {
                 Some(answer) => answer,
@@ -233,8 +283,36 @@ impl Plugin {
                 *locked(set) = p.tickers.into_iter().collect();
                 self.resubscribe().await;
             }
+            "data.watchTrades" => {
+                let Ok(p) = serde_json::from_value::<SubscribeParams>(p) else { return };
+                *locked(&self.trade_tickers) = p.tickers.into_iter().collect();
+                if let Err(e) = self.hold_trades(None).await {
+                    println!("[warn] live trades are off: {}", e.message);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Subscribes OpenD's trades (Ticker) of the `data.watchTrades` tickers, and of `also` (a `data.trades` asked
+    /// before its ticker is watched); the others are released once OpenD allows (REQ-STOCK-009.A3).
+    async fn hold_trades(&self, also: Option<&str>) -> Result<(), RpcError> {
+        let mut wanted = locked(&self.trade_tickers).clone();
+        let mut subs = self.trade_subs.lock().await;
+        if let Some(t) = also {
+            wanted.insert(t.to_string());
+        }
+        let new = subs.set(wanted, tokio::time::Instant::now());
+        drop(subs);
+        if new.is_empty() {
+            return Ok(());
+        }
+        let r = self.client.request(proto::QOT_SUB, stream::sub_request_of(&new, &[proto::SUB_TICKER], true)).await;
+        if let Err(e) = r {
+            self.trade_subs.lock().await.forget(&new);
+            return Err(RpcError::from(e));
+        }
+        Ok(())
     }
 
     /// Subscribes what the app asks for and the "Always record" symbols; the others are released once OpenD allows.
@@ -271,6 +349,16 @@ impl Plugin {
                     tokio::spawn(async move { me.subscribe(again).await });
                     let me = self.clone();
                     tokio::spawn(async move { me.broker.connected().await });
+                    let trades = self.trade_subs.lock().await.reconnected(tokio::time::Instant::now());
+                    if !trades.is_empty() {
+                        let me = self.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = me.client.request(proto::QOT_SUB, stream::sub_request_of(&trades, &[proto::SUB_TICKER], true)).await {
+                                println!("[warn] live trades of {} are off: {e}", trades.join(", "));
+                                me.trade_subs.lock().await.forget(&trades);
+                            }
+                        });
+                    }
                     // The whole US list: loaded on the first run, then when a day old (search.rs).
                     let me = self.clone();
                     tokio::spawn(async move {
@@ -304,6 +392,15 @@ impl Plugin {
                     };
                     self.send_quotes(sent);
                 }
+                Event::Push { proto: proto::QOT_UPDATE_TICKER, s2c } => {
+                    let symbol = s2c.get("security").and_then(|v| serde_json::from_value::<proto::Security>(v.clone()).ok()).and_then(|s| market::symbol_of(&s));
+                    if let Some(sym) = symbol.filter(|s| locked(&self.trade_tickers).contains(s)) {
+                        let list = detail::trades(&s2c);
+                        if !list.is_empty() {
+                            self.out.notify("data.trade", json!({ "ticker": sym, "trades": list }));
+                        }
+                    }
+                }
                 Event::Push { .. } => {}
             }
         }
@@ -322,6 +419,12 @@ impl Plugin {
             if !due.is_empty() {
                 if let Err(e) = self.client.request(proto::QOT_SUB, stream::sub_request(&due, false)).await {
                     println!("[warn] could not stop live prices of {}: {e}", due.join(", "));
+                }
+            }
+            let due = self.trade_subs.lock().await.due(tokio::time::Instant::now());
+            if !due.is_empty() {
+                if let Err(e) = self.client.request(proto::QOT_SUB, stream::sub_request_of(&due, &[proto::SUB_TICKER], false)).await {
+                    println!("[warn] could not stop live trades of {}: {e}", due.join(", "));
                 }
             }
         }
