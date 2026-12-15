@@ -108,3 +108,10 @@ describe("REQ-UPS-018 the fork's listings", () => {
     expect(isSpreadSymbol("NSE:IRFC-2")).toBe(false);
   });
 });
+
+describe("closed listings in formulas", () => {
+  it("takes a closed listing as one leg", () => {
+    expect(isSpreadSymbol("NASDAQ:DRAM~20170623")).toBe(false);
+    expect(isSpreadSymbol("NASDAQ:DRAM~20170623/NASDAQ:MU")).toBe(true);
+  });
+});

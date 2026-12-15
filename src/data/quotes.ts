@@ -16,7 +16,7 @@
  */
 import { createRoot, createEffect, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
-import { getTickerSnapshot, isEconomicSymbol, isLocalSymbol, onTradeTick, type TradeTick } from "./datafeed";
+import { getTickerSnapshot, isClosedSymbol, isEconomicSymbol, isLocalSymbol, onTradeTick, type TradeTick } from "./datafeed";
 import { setSubscription } from "./subscriptions";
 import { onAppEvent } from "./app-events";
 import { localSymbol } from "./local-series";
@@ -108,12 +108,27 @@ const ECONOMIC_REFRESH_MS = 30 * 60_000;
 const economicRead = new Set<string>();
 const [economicTick, setEconomicTick] = createSignal(0);
 
-function loadEconomic(symbol: string): void {
+/** A symbol's last value, read once: an economic or imported series' (no day fields), or with `day` a ticker's whole
+ *  snapshot (a closed listing's last session). */
+function loadEconomic(symbol: string, day = false): void {
   const key = symbol.toUpperCase();
   if (economicRead.has(key)) return;
   economicRead.add(key);
   getTickerSnapshot(key)
-    .then((s) => setQuotes(key, { last: s.last, change: s.change, changePercent: s.changePercent, extChangePercent: null, volume: null, dayHigh: null, dayLow: null, time: null, receivedMs: Date.now(), source: "prev" }))
+    .then((s) =>
+      setQuotes(key, {
+        last: s.last,
+        change: s.change,
+        changePercent: s.changePercent,
+        extChangePercent: day ? s.extChangePercent : null,
+        volume: day ? s.dayVolume : null,
+        dayHigh: day ? s.dayHigh : null,
+        dayLow: day ? s.dayLow : null,
+        time: null,
+        receivedMs: Date.now(),
+        source: "prev",
+      }),
+    )
     .catch(() => {
       economicRead.delete(key);
       // An imported series is read from this computer: a failure means it is gone (deleted, renamed, emptied), so
@@ -140,10 +155,14 @@ createRoot(() => {
     const rows = a ? [...a.groups.flatMap((g) => g.rows), ...a.extras] : [];
     const symbols = [...new Set(rows.map((r) => r.ticker.toUpperCase()))];
     setSubscription("watchlist", symbols);
-    // Economic and imported series have no live feed: their last value, read
-    // when listed and again every half hour.
+    // Economic and imported series and closed listings have no live feed:
+    // their last value, read when listed and again every half hour.
     void economicTick();
-    for (const sym of symbols) if (isEconomicSymbol(sym) || isLocalSymbol(sym)) loadEconomic(sym);
+    for (const sym of symbols) {
+      if (isEconomicSymbol(sym) || isLocalSymbol(sym)) loadEconomic(sym);
+      // A closed listing: its last session, with its day fields.
+      else if (isClosedSymbol(sym)) loadEconomic(sym, true);
+    }
   });
   setInterval(() => { economicRead.clear(); setEconomicTick((n) => n + 1); }, ECONOMIC_REFRESH_MS);
 

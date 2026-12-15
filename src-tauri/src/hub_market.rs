@@ -379,6 +379,7 @@ fn search_rows(w: WireRows) -> Vec<SymbolSearchResult> {
                 locale: Some("in".into()),
                 exchange: Some(exchange.to_string()),
                 r#type: Some(kind).filter(|k| !k.is_empty()),
+                closed: None,
             })
         })
         .collect()

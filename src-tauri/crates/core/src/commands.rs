@@ -223,9 +223,10 @@ fn is_economic_symbol(symbol: &str) -> bool {
     symbol.split_once(':').is_some_and(|(ex, _)| economics::is_economic(ex))
 }
 
-/// The symbol a chart streams, normalised as every [`Symbol`]; none for an economic series.
+/// The symbol a chart streams, normalised as every [`Symbol`]; none for an
+/// economic series or a closed listing (data/listings.rs).
 pub fn live_symbol(symbol: Option<String>) -> Option<String> {
-    symbol.map(|s| Symbol::parse(&s).to_string()).filter(|s| !is_economic_symbol(s))
+    symbol.map(|s| Symbol::parse(&s)).filter(|s| s.closed().is_none()).map(|s| s.to_string()).filter(|s| !is_economic_symbol(s))
 }
 
 /// The symbols a watchlist streams (see [`live_symbol`]).
