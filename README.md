@@ -104,6 +104,41 @@ The first run is slow (cold Rust build, a few minutes). Later runs take seconds.
 
 `src/bindings.ts` is written on each debug run of the app. For a release build from a fresh clone, generate it first with `cargo test --lib export_bindings` in `src-tauri/`. Do not edit it by hand.
 
+### Windows, step by step
+
+The same build in PowerShell, from a machine with nothing installed.
+
+1. Install the tools, then open a new terminal so they are on the `PATH`. WebView2 already ships with Windows 10 and 11.
+
+   ```powershell
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   winget install Rustlang.Rustup
+   winget install OpenJS.NodeJS
+   winget install Git.Git
+   ```
+
+2. Clone both repositories side by side, with the drawing core at the release the app is tested against (`config.drawingRef` in `package.json`):
+
+   ```powershell
+   git clone https://github.com/deepentropy/opentrader.git
+   git clone https://github.com/deepentropy/lightweight-charts-drawing.git
+   cd opentrader
+   git -C ..\lightweight-charts-drawing checkout (node -p "require('./package.json').config.drawingRef")
+   npm ci
+   ```
+
+3. Optional: the market data token in `.env` (see above).
+
+4. Generate the bindings, then build. The frontend build needs more than the default 4 GB of JS heap.
+
+   ```powershell
+   cd src-tauri; cargo test --lib export_bindings; cd ..
+   $env:NODE_OPTIONS = "--max-old-space-size=6144"
+   npm run tauri build -- --no-sign
+   ```
+
+The installers are in `src-tauri\target\release\bundle\`: `nsis\OpenTrader_<version>_x64-setup.exe` and `msi\OpenTrader_<version>_x64_en-US.msi`.
+
 ## Layout
 
 ```
