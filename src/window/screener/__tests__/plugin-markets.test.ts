@@ -20,7 +20,7 @@ describe("plugin screener markets", () => {
     m.pluginMarkets();
     await tick();
     expect([m.USA, ...m.pluginMarkets().map(m.viewOf)].map((v) => v.title)).toEqual(["USA", "India", "USA (moomoo)"]);
-    expect(m.activeView({ market: "zerodha:IN" })).toMatchObject({ title: "India", flag: "scr-flag-in" });
+    expect(m.activeView({ market: "zerodha:IN" })).toMatchObject({ title: "India", flag: "in" });
   });
 
   /** REQ-SCREEN-MKT-001.A3: a saved market whose plugin is off shows USA, with the reason. */

@@ -40,6 +40,15 @@ import { FilterEditor } from "./FilterEditor";
 import { PopItem, Popover } from "./Popover";
 import { USA, activeView, pluginMarkets, viewOf, type MarketView } from "./plugin-markets";
 import { translate, translatePlural, translateWith } from "../../i18n/translator";
+import usFlag from "flag-icons/flags/1x1/us.svg?url";
+import inFlag from "flag-icons/flags/1x1/in.svg?url";
+
+/** Flag of a market, an 18 px disc (open-source "flag-icons" set, MIT; see data/country-flags). */
+const MarketFlag = (p: { code: MarketView["flag"] }) => (
+  <span aria-hidden="true" style={{ display: "inline-flex", width: "18px", height: "18px", "border-radius": "50%", overflow: "hidden" }}>
+    <img src={p.code === "in" ? inFlag : usFlag} width="18" height="18" alt="" draggable={false} />
+  </span>
+);
 
 type Props = {
   has: (field: string) => boolean;
@@ -261,7 +270,7 @@ export function FilterPills(props: Props) {
           aria-expanded={openId() === "market"}
           onClick={() => toggle("market")}
         >
-          <span class="scr-pill-flag"><Icon name={marketShown().flag} size={18} /></span>
+          <span class="scr-pill-flag"><MarketFlag code={marketShown().flag} /></span>
           <span class="scr-pill-text">{marketShown().short}</span>
           <Show when={primary()}>
             <span class="scr-pill-icon"><Icon name="scr-market-primary" size={18} /></span>
@@ -323,7 +332,7 @@ export function FilterPills(props: Props) {
               <PopItem
                 title={m.title}
                 selected={m.key === marketShown().key}
-                right={<Icon name={m.flag} size={18} />}
+                right={<MarketFlag code={m.flag} />}
                 onClick={() => pickMarket(m.key)}
               />
             )}

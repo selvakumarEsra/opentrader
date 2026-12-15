@@ -14,6 +14,7 @@ import { ErrorBanner, PostingCheckPrompt, errorText } from "../community-shared/
 import { plain } from "./Home";
 import { go, navigate } from "./router";
 import { Pills, STATUS_LABEL, StatusTag, UserLink, age, signInPath } from "./ui";
+import { IconSvg } from "../components/Icon";
 
 const FILTERS: { id: SuggestionFilter; label: string }[] = [
   { id: "open", label: "Open" },
@@ -47,7 +48,7 @@ export function SupportButton(props: { count: number; on: boolean; disabled?: bo
       title={props.on ? "You support this. Click to withdraw." : "I need this too"}
       onClick={() => props.onToggle()}
     >
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
+      <IconSvg name="ui-caret-up-16-b" />
       <strong>{props.count}</strong>
       <span class="cs-support-l">{props.on ? "Supported" : "Support"}</span>
     </button>

@@ -31,9 +31,9 @@ export const pluginMarketsLoaded = (): boolean => (pluginMarkets(), list() !== n
 
 /** A market as the picker shows it: its name, the pill's text and its flag icon; the choices its filters offer and
  *  the currency of its money values (REQ-SCREEN-MKT-006). */
-export type MarketView = { key: string | null; title: string; short: string; flag: string; filters: FilterMarket; currency: "USD" | "INR" };
+export type MarketView = { key: string | null; title: string; short: string; flag: "us" | "in"; filters: FilterMarket; currency: "USD" | "INR" };
 
-export const USA: MarketView = { key: null, title: "USA", short: "US", flag: "scr-flag-us", filters: "US", currency: "USD" };
+export const USA: MarketView = { key: null, title: "USA", short: "US", flag: "us", filters: "US", currency: "USD" };
 
 /** A market's name: India, USA (moomoo) (the dictionaries have these), or `USA (<plugin>)`. */
 function marketName(market: string, plugin: string, pluginName: string): string {
@@ -45,7 +45,7 @@ function marketName(market: string, plugin: string, pluginName: string): string 
 export function viewOf(m: PluginMarket): MarketView {
   const title = marketName(m.market, m.plugin, m.pluginName);
   const filters = filterMarketOf(m.key);
-  return { key: m.key, title, short: title, flag: m.market === "IN" ? "scr-flag-in" : "scr-flag-us", filters, currency: marketCurrencyOf(filters) };
+  return { key: m.key, title, short: title, flag: m.market === "IN" ? "in" : "us", filters, currency: marketCurrencyOf(filters) };
 }
 
 /** The plugin market a screen shows: its saved market while a plugin serves it, else null (the app's USA). */

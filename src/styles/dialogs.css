@@ -27,9 +27,9 @@
   max-width: calc(100vw - 32px);
   padding: 40px 0 40px;
   border-radius: 6px;
-  background: var(--color-bg-primary);
+  background: var(--ot-surface-raised);
   box-shadow: 0 2px 4px var(--ot-shadow-40);
-  color: var(--color-text-primary);
+  color: var(--ot-text);
   font-family: var(--font-family-base);
   font-size: 14px;
 }
@@ -57,7 +57,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  color: var(--color-text-primary);
+  color: var(--ot-text);
   cursor: default;
 }
 .ot-dlg-content {
@@ -78,7 +78,7 @@
 }
 .ot-dlg-label {
   display: block;
-  color: var(--color-text-secondary);
+  color: var(--ot-text-muted);
   font-size: 14px;
   line-height: 21px;
 }
@@ -90,12 +90,12 @@
   align-items: center;
   height: 34px;
   padding: 2px;
-  border: 1px solid var(--color-border-hover);
+  border: 1px solid var(--ot-line-hover);
   border-radius: 8px;
 }
 .ot-dlg-input-box:focus-within {
   border-color: transparent;
-  box-shadow: inset 0 0 0 2px var(--color-brand);
+  box-shadow: inset 0 0 0 2px var(--ot-accent);
 }
 .ot-dlg-input {
   flex: 1;
@@ -106,7 +106,7 @@
   border: 0;
   outline: none;
   background: transparent;
-  color: var(--color-text-primary);
+  color: var(--ot-text);
   font-family: inherit;
   font-size: 16px;
   line-height: 24px;
@@ -119,10 +119,10 @@
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  color: var(--color-text-secondary);
+  color: var(--ot-text-muted);
   cursor: default;
 }
-.ot-dlg-list-btn:hover { background: var(--color-container-fill-primary-neutral-light); }
+.ot-dlg-list-btn:hover { background: var(--ot-surface-press); }
 .ot-dlg-list-btn.is-open svg { transform: rotate(180deg); }
 .ot-dlg-suggestions {
   position: absolute;
@@ -133,12 +133,12 @@
   overflow-y: auto;
   padding: 10px 0;
   border-radius: 3px;
-  background: var(--color-bg-primary);
+  background: var(--ot-surface-raised);
   box-shadow: 0 1px 2px 1px rgba(0, 0, 0, 0.275);
 }
 .ot-dlg-suggestion {
   padding: 10px 15px;
-  color: var(--color-text-primary);
+  color: var(--ot-text);
   font-size: 13px;
   line-height: 15px;
   white-space: nowrap;
@@ -146,7 +146,7 @@
   text-overflow: ellipsis;
   cursor: default;
 }
-.ot-dlg-suggestion:hover { background: var(--color-bg-primary-hover); }
+.ot-dlg-suggestion:hover { background: var(--ot-surface-hover); }
 .ot-dlg-footer {
   display: flex;
   justify-content: flex-end;
@@ -168,11 +168,11 @@
   line-height: 24px;
   cursor: default;
 }
-.ot-dlg-btn.is-secondary { border-color: var(--color-divider); color: var(--ot-text-max); }
-.ot-dlg-btn.is-neutral { background: var(--color-container-fill-primary-neutral-extra-bold); border-color: var(--ot-strong); color: var(--ot-text-inverse); }
-.ot-dlg-btn.is-success { background: var(--color-minty-green-500); border-color: var(--color-minty-green-500); color: var(--color-white); }
-.ot-dlg-btn.is-danger { background: var(--color-ripe-red-500); border-color: var(--color-ripe-red-500); color: var(--color-white); }
-.ot-dlg-btn.is-main[aria-disabled="true"] { background: var(--color-container-fill-primary-neutral-light); border-color: var(--color-divider-line-primary); color: var(--color-text-disabled); }
+.ot-dlg-btn.is-secondary { border-color: var(--ot-line-rule); color: var(--ot-text-max); }
+.ot-dlg-btn.is-neutral { background: var(--ot-surface-contrast); border-color: var(--ot-strong); color: var(--ot-text-inverse); }
+.ot-dlg-btn.is-success { background: var(--ot-teal-500); border-color: var(--ot-teal-500); color: var(--ot-white); }
+.ot-dlg-btn.is-danger { background: var(--ot-red-500); border-color: var(--ot-red-500); color: var(--ot-white); }
+.ot-dlg-btn.is-main[aria-disabled="true"] { background: var(--ot-surface-press); border-color: var(--ot-line); color: var(--ot-text-off); }
 
 /* "Don't show again" under a confirm text: 16 px gap above, 18 px box, 8 px
    to the 16 / 24 px label. */
@@ -183,7 +183,7 @@
   margin-top: 16px;
   font-size: 16px;
   line-height: 24px;
-  color: var(--color-text-primary);
+  color: var(--ot-text);
   cursor: default;
   width: fit-content;
 }
@@ -202,13 +202,13 @@
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  color: var(--color-content-secondary-neutral-medium);
+  color: var(--ot-text-medium);
   cursor: default;
 }
 .ot-emoji-select-btn:hover,
 .ot-emoji-select-btn.is-open {
-  color: var(--color-text-primary);
-  background: var(--color-bg-primary-hover);
+  color: var(--ot-text);
+  background: var(--ot-surface-hover);
 }
 .ot-emoji-select-glyph { font-size: 18px; line-height: 20px; }
 .ot-emoji-select + .ot-dlg-input { padding: 0 2px; }
@@ -220,7 +220,7 @@
   display: flex;
   flex-direction: column;
   border-radius: 6px;
-  background: var(--color-popup-background);
+  background: var(--ot-surface-raised);
   box-shadow: 0 2px 4px var(--ot-shadow-40);
   outline: none;
   overflow: hidden;
@@ -229,14 +229,14 @@
   display: flex;
   flex: none;
   padding: 6px 6px 3px;
-  border-bottom: 1px solid var(--color-popup-menu-separator);
+  border-bottom: 1px solid var(--ot-line-rule);
 }
 .ot-emoji-tab {
   all: unset;
   position: relative;
   width: 38px;
   height: 38px;
-  color: var(--color-content-secondary-neutral-medium);
+  color: var(--ot-text-medium);
   cursor: default;
 }
 .ot-emoji-tab-icon {
@@ -247,14 +247,14 @@
   justify-content: center;
   border-radius: 4px;
 }
-.ot-emoji-tab:hover .ot-emoji-tab-icon { background: var(--color-popup-menu-item-hover-bg); color: var(--color-popup-element-text); }
+.ot-emoji-tab:hover .ot-emoji-tab-icon { background: var(--ot-surface-hover); color: var(--ot-text); }
 .ot-emoji-tab.is-active::after {
   content: "";
   position: absolute;
   inset-inline: 0;
   bottom: -4px;
   height: 4px;
-  background: var(--color-brand);
+  background: var(--ot-accent);
 }
 .ot-emoji-list {
   flex: 1;
@@ -267,7 +267,7 @@
   height: 30px;
   padding-block: 6px 0;
   padding-inline: 18px 6px;
-  color: var(--color-popup-element-secondary-text);
+  color: var(--ot-text-gray);
   font-size: 11px;
   line-height: 24px;
   text-transform: uppercase;
@@ -287,10 +287,10 @@
   border-radius: 4px;
   font-size: 22px;
   line-height: 24px;
-  color: var(--color-text-secondary);
+  color: var(--ot-text-muted);
   cursor: default;
 }
-.ot-emoji-cell:hover { background: var(--color-popup-menu-item-hover-bg); }
+.ot-emoji-cell:hover { background: var(--ot-surface-hover); }
 html.theme-dark .ot-emoji-picker { background: #131313; }
 html.theme-dark .ot-emoji-tabs { border-bottom-color: #464646; }
 .ot-leading-emoji { margin-inline-end: 2px; }
@@ -310,7 +310,7 @@ html.theme-dark .ot-emoji-tabs { border-bottom-color: #464646; }
   border-radius: 8px;
   background: var(--trd-toast-bg);
   box-shadow: 0 2px 4px var(--trd-toast-shadow);
-  color: var(--color-text-primary);
+  color: var(--ot-text);
   font-size: 14px;
   white-space: nowrap;
 }
@@ -322,8 +322,8 @@ html.theme-dark .ot-emoji-tabs { border-bottom-color: #464646; }
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--color-brand);
+  color: var(--ot-accent);
   font: inherit;
   cursor: pointer;
 }
-.ot-saved-toast-btn:hover { background: var(--color-container-fill-primary-neutral-normal); }
+.ot-saved-toast-btn:hover { background: var(--ot-surface-mark); }

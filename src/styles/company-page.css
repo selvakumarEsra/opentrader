@@ -7,7 +7,7 @@
   display: flex;
   flex-direction: column;
   background: var(--ot-chart-bg);
-  color: var(--color-text-primary);
+  color: var(--ot-text);
   font-size: 13px;
   outline: none;
 }
@@ -19,21 +19,21 @@
   gap: 12px;
   padding: 0 20px;
   min-height: 44px;
-  background: var(--color-container-fill-primary-neutral-extra-light);
-  border-bottom: 1px solid var(--color-border-primary-neutral-light);
+  background: var(--ot-surface-hover);
+  border-bottom: 1px solid var(--ot-line-rule);
 }
 
 .ot-company-badge {
   margin-inline-start: auto;
   padding: 3px 8px;
   border-radius: 4px;
-  background: var(--color-container-fill-primary-neutral-light);
-  color: var(--color-content-secondary-neutral);
+  background: var(--ot-surface-press);
+  color: var(--ot-text-dim);
   font-size: 12px;
 }
 
 .ot-company-link {
-  color: var(--color-brand);
+  color: var(--ot-accent);
   background: none;
   border: 0;
   padding: 0;
@@ -41,7 +41,7 @@
   cursor: pointer;
 }
 .ot-company-link:hover { text-decoration: underline; }
-.ot-company-muted { color: var(--color-content-secondary-neutral); }
+.ot-company-muted { color: var(--ot-text-dim); }
 .ot-company-strong { font-weight: 600; }
 
 .ot-company-scroll {
@@ -76,16 +76,16 @@
 .ot-company-btn {
   height: 36px;
   padding: 0 16px;
-  border: 1px solid var(--color-border-primary-neutral-light);
+  border: 1px solid var(--ot-line-rule);
   border-radius: 6px;
   background: none;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
-.ot-company-btn:hover:not(:disabled) { background: var(--color-bg-primary-hover); }
+.ot-company-btn:hover:not(:disabled) { background: var(--ot-surface-hover); }
 .ot-company-btn:disabled { opacity: 0.55; cursor: default; }
-.ot-company-btn.is-primary { background: var(--color-brand); border-color: var(--color-brand); color: var(--color-white); font-weight: 600; }
+.ot-company-btn.is-primary { background: var(--ot-accent); border-color: var(--ot-accent); color: var(--ot-white); font-weight: 600; }
 
 .ot-company-tabs {
   position: sticky;
@@ -95,7 +95,7 @@
   gap: 22px;
   overflow-x: auto;
   background: var(--ot-chart-bg);
-  border-bottom: 1px solid var(--color-border-primary-neutral-light);
+  border-bottom: 1px solid var(--ot-line-rule);
 }
 .ot-company-tab {
   padding: 12px 2px;
@@ -103,15 +103,15 @@
   background: none;
   border: 0;
   border-bottom: 2px solid transparent;
-  color: var(--color-content-secondary-neutral);
+  color: var(--ot-text-dim);
   font: inherit;
   cursor: pointer;
 }
-.ot-company-tab.is-current { color: var(--color-text-primary); font-weight: 600; border-bottom-color: var(--color-brand); }
+.ot-company-tab.is-current { color: var(--ot-text); font-weight: 600; border-bottom-color: var(--ot-accent); }
 
 .ot-company-card {
-  background: var(--color-container-fill-primary-neutral-extra-light);
-  border: 1px solid var(--color-border-primary-neutral-light);
+  background: var(--ot-surface-hover);
+  border: 1px solid var(--ot-line-rule);
   border-radius: 8px;
   padding: 20px 24px;
   display: flex;
@@ -121,8 +121,8 @@
 }
 .ot-company-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
 .ot-company-card-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
-.ot-company-caption { color: var(--color-content-secondary-neutral); }
-.ot-company-loading { color: var(--color-content-secondary-neutral); padding: 12px 0; }
+.ot-company-caption { color: var(--ot-text-dim); }
+.ot-company-loading { color: var(--ot-text-dim); padding: 12px 0; }
 .ot-company-summary-loading { grid-column: 1 / -1; }
 .ot-company-note p { margin: 0; }
 .ot-company-note .ot-company-btn { align-self: flex-start; }
@@ -139,7 +139,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 10px 0;
-  border-bottom: 1px solid var(--color-border-primary-neutral-light);
+  border-bottom: 1px solid var(--ot-line-rule);
 }
 .ot-company-tile-value { font-weight: 600; font-variant-numeric: tabular-nums; }
 
@@ -154,34 +154,34 @@
 .ot-company-table th,
 .ot-company-table td {
   padding: 9px 8px;
-  border-bottom: 1px solid var(--color-border-primary-neutral-light);
+  border-bottom: 1px solid var(--ot-line-rule);
   white-space: nowrap;
   text-align: end;
   font-weight: 400;
 }
-.ot-company-table thead th { color: var(--color-content-secondary-neutral); font-weight: 500; font-size: 12px; }
+.ot-company-table thead th { color: var(--ot-text-dim); font-weight: 500; font-size: 12px; }
 .ot-company-table tbody tr:last-child > * { border-bottom: 0; }
 .ot-company-table .ot-company-label {
   position: sticky;
   inset-inline-start: 0;
   width: 20%;
   text-align: start;
-  background: var(--color-container-fill-primary-neutral-extra-light);
+  background: var(--ot-surface-hover);
 }
 .ot-company-table tr.is-strong > * { font-weight: 600; }
-.ot-company-table td.is-missing { color: var(--color-content-secondary-neutral); }
-.ot-company-table td.is-negative { color: var(--color-ripe-red-400); }
+.ot-company-table td.is-missing { color: var(--ot-text-dim); }
+.ot-company-table td.is-negative { color: var(--ot-red-400); }
 
 .ot-company-chart { display: block; width: 100%; height: auto; }
-.ot-company-chart .grid { stroke: var(--color-border-primary-neutral-light); }
-.ot-company-chart .axis { fill: var(--color-content-secondary-neutral); font-size: 11px; }
-.ot-company-chart .line { fill: none; stroke: var(--color-brand); stroke-width: 2; }
-.ot-company-chart .dot { fill: var(--color-brand); }
-.ot-company-chart .is-now .dot { fill: var(--color-text-primary); }
+.ot-company-chart .grid { stroke: var(--ot-line-rule); }
+.ot-company-chart .axis { fill: var(--ot-text-dim); font-size: 11px; }
+.ot-company-chart .line { fill: none; stroke: var(--ot-accent); stroke-width: 2; }
+.ot-company-chart .dot { fill: var(--ot-accent); }
+.ot-company-chart .is-now .dot { fill: var(--ot-text); }
 .ot-company-chart .value {
-  fill: var(--color-text-primary);
+  fill: var(--ot-text);
   font-size: 11px;
-  stroke: var(--color-container-fill-primary-neutral-extra-light);
+  stroke: var(--ot-surface-hover);
   stroke-width: 3;
   paint-order: stroke;
 }
@@ -190,12 +190,12 @@
 .scr-ticker-name.is-company-link,
 .scr-ticker-chip.is-company-link { cursor: pointer; }
 .scr-ticker-name.is-company-link:hover,
-.scr-ticker-chip.is-company-link:hover { text-decoration: underline; color: var(--color-brand); }
+.scr-ticker-chip.is-company-link:hover { text-decoration: underline; color: var(--ot-accent); }
 
 .app-settings-hub-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.app-settings-hub-test.is-ok { color: var(--color-minty-green-400); }
+.app-settings-hub-test.is-ok { color: var(--ot-teal-400); }
 .app-settings-hub-test.is-token_rejected,
-.app-settings-hub-test.is-unreachable { color: var(--color-ripe-red-400); }
+.app-settings-hub-test.is-unreachable { color: var(--ot-red-400); }
 
 /* Markets (REQ-FUND-VIEW-011): the Screen browser's frame, with market tabs and a market cap per company. */
 .ot-markets { height: 640px; }
@@ -206,28 +206,28 @@
   gap: 6px;
   height: 32px;
   padding: 0 12px;
-  border: 1px solid var(--color-border-primary-neutral-light);
+  border: 1px solid var(--ot-line-rule);
   border-radius: 6px;
   background: none;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
-.ot-markets-tab.is-current { border-color: var(--color-brand); color: var(--color-brand); }
+.ot-markets-tab.is-current { border-color: var(--ot-accent); color: var(--ot-accent); }
 /* REQ-FUND-VIEW-012: the exchanges a company is listed on. */
 .ot-exchange-badges { display: inline-flex; gap: 4px; }
 .ot-exchange-badge {
   display: inline-block;
   margin-inline-start: 6px;
   padding: 0 5px;
-  border: 1px solid var(--color-border-primary-neutral-normal);
+  border: 1px solid var(--ot-line-plain);
   border-radius: 3px;
   font-size: 11px;
   line-height: 16px;
-  color: var(--color-content-secondary-neutral);
+  color: var(--ot-text-dim);
 }
 .ot-exchange-badges .ot-exchange-badge { margin-inline-start: 0; }
 .ot-markets-row { gap: 12px; }
-.ot-markets-row:hover .ot-markets-name { color: var(--color-brand); text-decoration: underline; }
-.ot-markets-cap { margin-inline-start: auto; color: var(--color-content-secondary-neutral); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ot-markets-row:hover .ot-markets-name { color: var(--ot-accent); text-decoration: underline; }
+.ot-markets-cap { margin-inline-start: auto; color: var(--ot-text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ot-markets-note { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px 20px; }
