@@ -123,7 +123,7 @@ export interface WlMenuAction {
 export const WL_MENU_GROUPS: { actions?: WlMenuAction[]; recentlyUsed?: boolean }[] = [
   {
     actions: [
-      { value: 'add-alert', label: 'Add alert on the list…', icon: WL_MENU_ICONS.addAlert },
+      { value: 'add-alert', label: 'Create an alert for the list…', icon: WL_MENU_ICONS.addAlert },
       { value: 'make-copy', label: 'Make a copy…', icon: WL_MENU_ICONS.makeCopy },
       { value: 'rename', label: 'Rename', icon: WL_MENU_ICONS.rename },
       { value: 'add-section', label: 'Add section', icon: WL_MENU_ICONS.addSection },
