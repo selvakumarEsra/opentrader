@@ -86,6 +86,8 @@
   background: var(--ot-surface-press, #2a2e39); color: var(--ot-text); border: 0;
   border-radius: 4px; font-size: 12px; padding: 2px 6px; cursor: pointer;
 }
+/* The app's select (components/form/Select.tsx) as the toolbar's small chip. */
+.cp3-select.stock-select { width: auto; height: 22px; gap: 2px; }
 .stock-link { background: none; border: 0; color: var(--sp-muted); cursor: pointer; font-size: 12px; }
 .stock-th {
   background: none; border: 0; padding: 0; color: var(--sp-muted); font: inherit; font-size: 11px; cursor: pointer;
