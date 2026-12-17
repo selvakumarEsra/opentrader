@@ -194,6 +194,11 @@ const GROUPS: Record<string, string[]> = {
   ],
   "window/blbr/blbr-records.ts RECORD_COLUMNS, the Blbr records panel's RSI columns": ["RSI (14)", "Gain", "Loss", "Avg Gain", "Avg Loss"],
   "window/screener/plugin-markets.ts marketName, the Stock Screener's markets served by data plugins": ["India", "USA (moomoo)"],
+  "window/themes/CompanyTable.tsx purityHint, the title of the Purity column by the group shown": [
+    "Share of the business in its main subtheme",
+    "Share of the business in the subthemes of the price theme",
+    "Share of the business in this group",
+  ],
 };
 
 export const RUN_TIME_TEXTS: FoundText[] = Object.entries(GROUPS).flatMap(([at, texts]) => texts.map((text) => ({ text, at: `run time: ${at}` })));
