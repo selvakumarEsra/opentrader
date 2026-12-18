@@ -1245,6 +1245,7 @@ function App() {
               panes={tab().panes}
               activePane={tab().activePane}
               setActivePane={setActivePaneIndex}
+              onCompareSymbols={addCompareFromList}
               maximized={maximizedTabs().has(tabId)}
               onToggleMaximize={toggleMaximize}
               sizes={tab().layoutSizes?.[tab().layout]}
