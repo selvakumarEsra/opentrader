@@ -3019,6 +3019,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "keyring",
+ "libc",
  "minisign-verify",
  "openssl",
  "opentrader-core",
