@@ -107,6 +107,11 @@ pub fn file_name(ticker: &str) -> String {
             _ => s.push_str(&format!("~{:x}", ch as u32)),
         }
     }
+    // A company whose per-session folder was shared with another one's preferred share (market_rest/cache.rs
+    // ONCE_SHARED): its series may have been seeded with the other's sessions, so it is built again once.
+    if super::cache::ONCE_SHARED.contains(&s.as_str()) {
+        s.push_str("_2");
+    }
     s
 }
 
@@ -362,5 +367,8 @@ mod tests {
         assert_ne!(file_name("BACpB"), file_name("BACPB"));
         assert_eq!(file_name("BRK.B"), "BRK.B");
         assert_eq!(file_name("X/Y"), "X~2fY");
+        // Seeded from a folder shared with a preferred share: a new name, read again once.
+        assert_eq!(file_name("TPC"), "TPC_2");
+        assert_eq!(file_name("TpC"), "T_PC");
     }
 }

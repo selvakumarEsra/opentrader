@@ -1,6 +1,6 @@
 //! Unit tests of the disk cache sentinels and the split epoch.
 use super::*;
-use super::cache::empty_sentinel_days;
+use super::cache::{empty_sentinel_days, ticker_folder};
 use super::corporate_actions::epoch_of;
 
 fn c(time: i64, close: f64, volume: f64) -> Candle {
@@ -79,4 +79,20 @@ fn epochs_of_the_splits_since_the_cache_exists_are_not_the_old_ones() {
 fn a_correction_of_the_bars_is_a_new_epoch() {
     let corrected = Some("2026-11-25T18:00:00Z".to_string());
     assert_eq!(epoch_of(&Splits { list: Vec::new(), corrected }), "none_c20261125180000");
+}
+
+#[test]
+fn each_ticker_has_its_own_cache_folder() {
+    // The files of the other tickers stay where they are.
+    for t in ["AAPL", "BRK.B", "SNAP", "UBER", "BF-B"] {
+        assert_eq!(ticker_folder(t), t);
+    }
+    assert_eq!(ticker_folder("BACpB"), "BAC_PB");
+    assert_eq!(ticker_folder("DCOMp"), "DCOM_P");
+    // Not told apart by case alone (Windows, macOS), nor in the folder both used before.
+    for (preferred, company) in [("TpC", "TPC"), ("BCpC", "BCPC"), ("INNpF", "INNPF")] {
+        let (a, b) = (ticker_folder(preferred), ticker_folder(company));
+        assert_ne!(a.to_uppercase(), b.to_uppercase());
+        assert!(a != company && b != company, "{a} {b}");
+    }
 }

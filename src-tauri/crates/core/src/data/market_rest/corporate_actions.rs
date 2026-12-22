@@ -1,6 +1,6 @@
 //! Splits and dividends: the per-day memos, the chart event markers and
 //! the split epoch the disk cache is namespaced by.
-use super::cache::{rest_cache_root, REST_CACHE_DIR};
+use super::cache::{rest_cache_root, ticker_folder, REST_CACHE_DIR};
 use super::{get_json, DayMemo, TICKER_MEMO_CAP};
 use crate::data::gateway::ApiError;
 use crate::data::trading_calendar;
@@ -266,7 +266,7 @@ pub(super) fn epoch_of(splits: &Splits) -> String {
 /// directory or any per-entry failure is ignored — cleanup is best-effort.
 async fn prune_stale_epochs(ticker: &str, current_epoch: &str) {
     // The per-session files and the daily series file (`series.rs`) of the past epochs.
-    for dir in [rest_cache_root().join(REST_CACHE_DIR).join(ticker.to_uppercase()), rest_cache_root().join(super::series::CACHE_DIR).join(super::series::file_name(ticker))] {
+    for dir in [rest_cache_root().join(REST_CACHE_DIR).join(ticker_folder(ticker)), rest_cache_root().join(super::series::CACHE_DIR).join(super::series::file_name(ticker))] {
         prune_other_epochs(&dir, current_epoch).await;
     }
 }
