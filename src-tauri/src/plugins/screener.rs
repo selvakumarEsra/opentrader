@@ -125,6 +125,8 @@ pub fn table_of(version: u32, a: &Answer, today: NaiveDate) -> Table {
             num.entry(k.clone()).or_insert_with(|| vec![None; n])[i] = v.filter(|v| v.is_finite());
         }
     }
+    // The state's compact columns (core screener/state.rs).
+    let num = num.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect();
     let state = StateFile { version: STATE_VERSION, asof: today, tickers: a.rows.iter().map(|r| r.ticker.clone()).collect(), num, text: HashMap::new() };
     let rows = a
         .rows
