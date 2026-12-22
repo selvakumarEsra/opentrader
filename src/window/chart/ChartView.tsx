@@ -55,7 +55,7 @@ import { PriceScaleWatch } from "./scale-watch";
 import { type IndicatorLegendRow } from "./indicators/indicator-controller";
 import { isStrategyId } from "./indicators/strategy-entries";
 import { strategyTester } from "../../data/strategy-tester-store";
-import { registerChartState, unregisterChartState, type ChartBar } from "../../data/chart-state-registry";
+import { registerChartState, type ChartBar } from "../../data/chart-state-registry";
 import { ChartContextMenu } from "./ChartContextMenu";
 import { type Coords } from "../drawings/coords";
 import { DrawingsOverlay } from "../drawings/DrawingsOverlay";
@@ -608,7 +608,7 @@ export function ChartView(props: ChartViewProps) {
   createEffect(() => {
     const key = (props.symbol ?? "").toUpperCase();
     if (!key) return;
-    registerChartState(key, {
+    onCleanup(registerChartState(key, {
       lastPrice: () => cx.latestBar()?.close ?? null,
       lastBarTime: () => {
         const t = cx.latestBar()?.time;
@@ -621,8 +621,7 @@ export function ChartView(props: ChartViewProps) {
       bars: () => (cx.replayActive ? cx.raw : cx.allBars) as ChartBar[],
       compares: () => cx.compareSources(),
       loading: () => cx.swapping,
-    });
-    onCleanup(() => unregisterChartState(key));
+    }));
   });
 
   // The BL/BR marks while the Blbr screen is open (specs/blbr.md REQ-BLBR-008): drawn again when the bars change (a
