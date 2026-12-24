@@ -220,6 +220,12 @@ Years without a price are left out. A company with no year-end prices shows only
 
 implementations:
   - src/window/company/PriceCard.tsx:PriceCard
+  - src/window/company/derive.ts:pricePoints
+  - src/window/company/derive.ts:priceAxis
+
+verifies:
+  - src/window/company/__tests__/company-page.e2e.test.ts:reqFund004A1
+  - src/window/company/__tests__/company-page.e2e.test.ts:reqFund004A2
 
 ## Acceptance
 <!-- id: REQ-FUND-004.A1 -->

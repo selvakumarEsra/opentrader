@@ -202,3 +202,57 @@ describe("REQ-FUND-001 the Company page opens full-width for an Indian symbol an
   });
   it("REQ-FUND-001.A3 NSE:POLYCAB → BSE:506906 while open: Saptak's name and figures, nothing of POLYCAB", reqFund001A3);
 });
+
+/** The Price card of the open page, once the company has loaded. */
+async function openPriceCard(symbol: string): Promise<HTMLElement> {
+  current = openWindow([symbol]);
+  emitAppEvent("open-company");
+  await vi.waitFor(() => expect(page()!.querySelector("section#chart")).not.toBeNull());
+  return page()!.querySelector<HTMLElement>("section#chart")!;
+}
+
+const xLabels = (card: HTMLElement) => [...card.querySelectorAll("svg text.price-x")].map((t) => t.textContent);
+const valueLabels = (card: HTMLElement) => [...card.querySelectorAll("svg text.price-value")].map((t) => t.textContent);
+
+async function reqFund004A1() {
+  const card = await openPriceCard("BSE:506906");
+  expect(card.querySelector("h2")!.textContent).toBe("Price");
+  expect(card.querySelector(".company-muted")!.textContent).toBe("Year-end price, Mar 2018 to Mar 2026, and the current price (₹)");
+  const svg = card.querySelector("svg")!;
+  expect(svg.getAttribute("viewBox")).toBe("0 0 1000 250");
+  expect(svg.getAttribute("aria-label")).toBe("Year-end share price, March 2018 to March 2026, and the current price");
+  expect(svg.querySelectorAll("circle")).toHaveLength(10);
+  expect(xLabels(card)).toEqual([
+    "Mar 2018", "Mar 2019", "Mar 2020", "Mar 2021", "Mar 2022", "Mar 2023", "Mar 2024", "Mar 2025", "Mar 2026", "Now",
+  ]);
+  expect(valueLabels(card)).toEqual(["14.87", "6.12", "2.95", "2.87", "2.87", "2.82", "3.75", "3.20", "44.03", "32.62"]);
+  // The geometry of the design's snapshot: the series and the value axis 0…50 in steps of 10.
+  expect(svg.querySelector("path.price-series")!.getAttribute("d")).toBe(
+    "M95.0 156.5 L191.1 188.0 L287.2 199.4 L383.3 199.7 L479.4 199.7 L575.6 199.8 L671.7 196.5 L767.8 198.5 L863.9 51.5 L960.0 92.6",
+  );
+  expect([...svg.querySelectorAll("text.price-axis")].map((t) => t.textContent)).toEqual(["0", "10", "20", "30", "40", "50"]);
+}
+
+async function reqFund004A2() {
+  const saptakCard = await openPriceCard("BSE:506906");
+  // Saptak's first stored year, Mar 2017, has no price: the chart starts at Mar 2018.
+  expect(xLabels(saptakCard)).not.toContain("Mar 2017");
+  expect(xLabels(saptakCard)[0]).toBe("Mar 2018");
+  closeCompany();
+  current!.dispose();
+
+  // A company with no year-end prices at all: only the "Now" point.
+  const standalone = saptak.financials.standalone!;
+  const noPrices: CompanyFundamentals = { ...saptak, financials: { standalone: { ...standalone, market: [] } } };
+  hub.companies.set("BSE:000001", JSON.stringify(noPrices));
+  const card = await openPriceCard("BSE:000001");
+  expect(card.querySelectorAll("svg circle")).toHaveLength(1);
+  expect(xLabels(card)).toEqual(["Now"]);
+  expect(valueLabels(card)).toEqual(["32.62"]);
+  expect(card.querySelector(".company-muted")!.textContent).toBe("Year-end price and the current price (₹)");
+}
+
+describe("REQ-FUND-004 the Price card charts the year-end prices and the current price", () => {
+  it("REQ-FUND-004.A1 Saptak price chart: 10 points, Mar 2018 14.87 … Mar 2026 44.03, then Now 32.62", reqFund004A1);
+  it("REQ-FUND-004.A2 no point for a year without a price (Saptak's Mar 2017)", reqFund004A2);
+});

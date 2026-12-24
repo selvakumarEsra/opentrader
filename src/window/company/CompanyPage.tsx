@@ -7,6 +7,7 @@ import { Match, Show, Switch, type JSX } from "solid-js";
 import type { CompanyState } from "../../data/company-store";
 import { CompanyDataNotice } from "./CompanyDataNotice";
 import { availableBases } from "./derive";
+import { PriceCard } from "./PriceCard";
 import { StatementSections } from "./StatementSections";
 import type { CompanyFundamentals } from "./types";
 
@@ -55,6 +56,7 @@ export function CompanyPage(props: { symbol: string | null; load: CompanyState; 
                     <h1 class="company-name" data-no-translate>{companyName(l().data)}</h1>
                   </div>
                   {/* Section nav and Summary (REQ-FUND-003) and the Price chart (REQ-FUND-004) mount here. */}
+                  <PriceCard data={l().data} />
                   <StatementSections data={l().data} />
                 </>
               )}
