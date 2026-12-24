@@ -4,13 +4,13 @@
  * with round gridlines. The geometry is the design's: a 1000 × 250 viewBox, points from x 95 to x 960, the value axis
  * from y 210 (0) to y 30 (its top), gridlines from x 60 to x 960.
  *
- * The prices are those of the basis the page opens on (availableBases()[0], the statement tables' default): the page
- * does not share the tables' basis switch with the card. A year-end price is a market price, the same for both bases.
+ * A year-end price is a market price, the same for both bases: the card takes the prices of the basis the page opens
+ * on (availableBases()[0]) or, when that basis stores none, of the other basis (priceBasis).
  */
 import { For, Show } from "solid-js";
 import { dateText, numberText } from "../../i18n/format";
 import { translate, translateWith } from "../../i18n/translator";
-import { availableBases, cellText, periodHeader, priceAxis, pricePoints, type PricePoint } from "./derive";
+import { cellText, priceBasis, periodHeader, priceAxis, pricePoints, type PricePoint } from "./derive";
 import type { CompanyFundamentals } from "./types";
 import "./statement-table.css";
 
@@ -26,7 +26,7 @@ const monthLong = (month: number) =>
 const at = (n: number) => n.toFixed(1);
 
 export function PriceCard(props: { data: CompanyFundamentals }) {
-  const points = (): PricePoint[] => pricePoints(props.data, availableBases(props.data)[0] ?? "consolidated");
+  const points = (): PricePoint[] => pricePoints(props.data, priceBasis(props.data));
   const years = () => points().filter((p): p is { month: number; value: number } => p.month !== null);
   const axis = () => priceAxis(Math.max(0, ...points().map((p) => p.value)));
   const x = (i: number) => {

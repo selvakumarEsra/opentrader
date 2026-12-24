@@ -283,6 +283,13 @@ export type PricePoint = { month: number | null; value: number };
  * The Price chart's points, oldest first: one per stored year-end price of the basis, then the current price. A year
  * with no stored price has no point (REQ-FUND-004.A2); it is not drawn at 0.
  */
+/** The basis whose year-end prices the Price card draws: the page's opening basis, or the other one when it has none. */
+export function priceBasis(data: CompanyFundamentals): Basis {
+  const hasPrices = (b: Basis) => (data.financials[b]?.market ?? []).some((r) => r.item === "year_end_price");
+  const bases = availableBases(data);
+  return bases.find(hasPrices) ?? (["consolidated", "standalone"] as Basis[]).find(hasPrices) ?? bases[0] ?? "consolidated";
+}
+
 export function pricePoints(data: CompanyFundamentals, basis: Basis): PricePoint[] {
   const years = (data.financials[basis]?.market ?? [])
     .filter((r) => r.item === "year_end_price")

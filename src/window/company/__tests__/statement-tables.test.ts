@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { createRoot } from "solid-js";
-import { annualRows, basisText, cellText, quarterlyRows, ratio, ratioRows, statementTables, switchText, type StatementTableModel } from "../derive";
+import { annualRows, priceBasis, pricePoints, basisText, cellText, quarterlyRows, ratio, ratioRows, statementTables, switchText, type StatementTableModel } from "../derive";
 import { createStatementBasis } from "../statement-basis";
 import type { CompanyFundamentals } from "../types";
 import { bothBases } from "./fixtures/both-bases";
@@ -114,5 +114,15 @@ describe("REQ-FUND-005 statement tables", () => {
 
   it("leaves the TTM Dividend Payout as —", () => {
     expect(shown(annualRows(saptak, "standalone"), "Dividend Payout %", "TTM")).toBe("—");
+  });
+});
+
+describe("REQ-FUND-004 the Price card's basis", () => {
+  it("takes the other basis's prices when the opening basis stores none", () => {
+    const both: CompanyFundamentals = structuredClone(saptak);
+    both.financials.consolidated = { results_annual: structuredClone(saptak.financials.standalone!.results_annual) };
+    both.companies = [...both.companies, { ...both.companies[0], basis: "consolidated" }];
+    expect(priceBasis(both)).toBe("standalone");
+    expect(pricePoints(both, priceBasis(both)).length).toBe(10);
   });
 });
