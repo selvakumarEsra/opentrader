@@ -224,6 +224,19 @@ implementations:
   - src/window/company/derive.ts:balanceRows
   - src/window/company/derive.ts:cashFlowRows
   - src/window/company/derive.ts:ratioRows
+  - src/window/company/derive.ts:statementTables
+  - src/window/company/derive.ts:cellText
+  - src/window/company/derive.ts:ratio
+  - src/window/company/derive.ts:availableBases
+  - src/window/company/statement-basis.ts:createStatementBasis
+  - src/window/company/StatementSections.tsx:StatementSections
+
+verifies:
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A1
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A2
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A3
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A4
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A5
 
 ## Acceptance
 <!-- id: REQ-FUND-005.A1 -->
@@ -239,6 +252,8 @@ implementations:
 - For the POLYCAB fixture, Profit & Loss Sales for Mar 2026 is 28,883.79 and Quarterly Sales for Sep 2026 is 9,898.90.
 <!-- id: REQ-FUND-005.A4 -->
 - A fixture with only standalone data shows "Standalone Figures in Rs. Crores" and no "View Consolidated" link. A fixture with both bases switches every table when the link is used.
+<!-- id: REQ-FUND-005.A5 -->
+- A period with no value for any line of a table shows — in every row of that table. Inside a period that has values, a missing line counts as 0. For Saptak, Profit & Loss Mar 2018 Other Income shows 0.00, and the quarters Jun, Sep and Dec 2024 show — everywhere.
 
 <!-- id: REQ-FUND-006 -->
 ## The header actions MUST add to the watchlist, export the tables, and open the chart
