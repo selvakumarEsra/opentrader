@@ -1,0 +1,87 @@
+/* The Company page's cards and statement tables: values from specs/fundamentals-view.design.html. */
+.company-card {
+  background: #131416;
+  border: 1px solid #222429;
+  border-radius: 8px;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.company-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.company-card-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.company-muted {
+  color: #9096a1;
+}
+
+.company-link {
+  font: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+  color: #7aa7ff;
+}
+
+.company-link:hover {
+  color: #a9c5ff;
+}
+
+/* Below 900 px the table scrolls sideways. */
+.company-table-scroll {
+  overflow-x: auto;
+}
+
+.company-table {
+  width: 100%;
+  min-width: 900px;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: clip;
+  font-variant-numeric: tabular-nums;
+}
+
+.company-table th,
+.company-table td {
+  padding: 9px 8px;
+  border-bottom: 1px solid #222429;
+  white-space: nowrap;
+  font-weight: 400;
+}
+
+.company-table thead th {
+  color: #9096a1;
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.company-table tbody tr:last-child td,
+.company-table tbody tr:last-child th {
+  border-bottom: 0;
+}
+
+.company-table-label {
+  width: 20%;
+  text-align: start;
+}
+
+.company-table-num {
+  text-align: end;
+}
+
+.company-table tbody tr.company-table-total th,
+.company-table tbody tr.company-table-total td {
+  font-weight: 600;
+}

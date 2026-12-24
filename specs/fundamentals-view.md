@@ -3,7 +3,7 @@ id: FUND-DOC
 title: Company fundamentals page (from the owner's market-data hub)
 owner: "@selvakumar"
 priority: medium
-design: "Company fundamentals (Claude Design export, 2026-12-25) — snapshot in specs/fundamentals-view.design.html"
+design: specs/fundamentals-view.design.md
 ---
 
 <!-- id: FUND-DOC -->
@@ -213,7 +213,7 @@ The percentages and ratios are:
 - Tax % = Tax ÷ Profit before tax;
 - Dividend Payout % = Dividend Amount ÷ Net Profit.
 
-A ratio shows "—" when its denominator is zero or, for OPM % and Debtor Days, when Sales is negative. Tax % and Dividend Payout % show 0% when the numerator is 0. The TTM Dividend Payout is "—".
+A ratio shows "—" when its denominator is zero or, for OPM % and Debtor Days, when Sales is negative. Tax % and Dividend Payout % show 0% when the numerator is 0, even when the denominator is 0 too. Year-end price is not a line that adds up: a year with no stored price shows "—" in Ratios. The TTM Dividend Payout is "—".
 
 The Profit & Loss, Balance Sheet, Cash Flows and Ratios headers read "{Consolidated|Standalone} Figures in Rs. Crores" for the basis shown. When the hub has the other basis too, a "View Standalone" (or "View Consolidated") link beside the header switches every table to it.
 
@@ -224,6 +224,22 @@ implementations:
   - src/window/company/derive.ts:balanceRows
   - src/window/company/derive.ts:cashFlowRows
   - src/window/company/derive.ts:ratioRows
+  - src/window/company/derive.ts:statementTables
+  - src/window/company/derive.ts:cellText
+  - src/window/company/derive.ts:ratio
+  - src/window/company/derive.ts:availableBases
+  - src/window/company/derive.ts:periodHeader
+  - src/window/company/derive.ts:basisText
+  - src/window/company/derive.ts:switchText
+  - src/window/company/statement-basis.ts:createStatementBasis
+  - src/window/company/StatementSections.tsx:StatementSections
+
+verifies:
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A1
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A2
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A3
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A4
+  - src/window/company/__tests__/statement-tables.test.ts:reqFund005A5
 
 ## Acceptance
 <!-- id: REQ-FUND-005.A1 -->
@@ -241,6 +257,8 @@ implementations:
 - For the Saptak fixture, Quarterly Results shows "—" in every row for Jun, Sep and Dec 2024, which have no data. Profit & Loss Mar 2018 shows Other Income 0.00, a line absent from that year's data.
 <!-- id: REQ-FUND-005.A4 -->
 - A fixture with only standalone data shows "Standalone Figures in Rs. Crores" and no "View Consolidated" link. A fixture with both bases switches every table when the link is used.
+<!-- id: REQ-FUND-005.A5 -->
+- A period with no value for any line of a table shows — in every row of that table. Inside a period that has values, a missing line counts as 0. For Saptak, Profit & Loss Mar 2018 Other Income shows 0.00, and the quarters Jun, Sep and Dec 2024 show — everywhere.
 
 <!-- id: REQ-FUND-006 -->
 ## The header actions MUST add to the watchlist, export the tables, and open the chart
