@@ -40,7 +40,10 @@ Regions, top to bottom:
 - **Price chart** (SVG) — grid lines `stroke="#1c1e22"` from x 60 to 960; y-axis labels at x 50, `text-anchor="end"`, `fill="#9096a1"`, `font-size="11"`; series `path` `fill="none" stroke="#7aa7ff" stroke-width="2"`; points `circle r="3" fill="#7aa7ff"`; point value labels 9 units above the point, `fill="#d1d4dc" font-size="11" stroke="#131416" stroke-width="3" paint-order="stroke"`; x labels at y 236, `fill="#9096a1" font-size="11"`, the last one "Now".
 - **Statement table** — `table.t` (`width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; font-variant-numeric: tabular-nums`), cells `padding: 9px 8px; border-bottom: 1px solid #222429; white-space: nowrap`, header cells `color: #9096a1; font-weight: 500; font-size: 12px`, last body row has no bottom border. First column `th` `width: 20%; text-align: left` (header "₹ crore"; empty `<br>` for Ratios); period columns `text-align: right`, width `8.00%` (10 periods) or `7.27%` (11 columns incl. TTM in Profit & Loss). Row header `th scope="row"` left-aligned. Total rows (Operating Profit, Net Profit, Total Liabilities, Total Assets, Net Cash Flow) use `font-weight: 600` on header and cells; others `font-weight: 400`.
 - **Missing value** — a cell with no figure renders `<span style="color: #9096a1">—</span>`.
-- Loading and error states are not drawn in this design.
+- Loading and error states are not drawn in this design. In the app, while the company loads the content column shows "Loading…", and on an error the "no company" notice (`CompanyDataNotice`), both in the existing `.company-data-notice` style (`#9096a1`, 14px, centred, `padding: 48px 16px`).
+- **Indian stocks only** — not drawn. The Company command on a symbol that is not `NSE:…` or `BSE:…` opens the app's own notice dialog (title "Company", text "Company pages are available for Indian stocks only.") and the page does not open. If the chart moves to such a symbol while the page is open, the content column shows that text in the `.company-data-notice` style under the top bar.
+- **Entry points** — not drawn. A "Company" row in the account menu (after "Drawings panel"), a "Company" row in the chart's main series menu (after "Symbol info…"), and a "Company" text button at the end of the Stock panel's title line (muted, 12px). All three run the same command on the active chart's symbol.
+- **Page in the app** — the page takes the place of the drawing toolbar and the chart pane (the charts stay mounted, hidden), fills that area and scrolls; the artboard's `min-height: 2790px` and the Inter font are not carried over (the spec uses the app's UI font). Until REQ-FUND-003 the company header holds only the `h1` name (`margin: 0; font-size: 26px; font-weight: 600`).
 
 ## Interactions & motion
 
@@ -1456,3 +1459,4 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 
 - 2026-12-24: created from `specs/fundamentals-view.design.html`.
 - 2026-12-25: authored sections filled in from the snapshot and the spec now points at this design.md (REQ-FUND-005).
+- 2026-12-25: Company page top bar and entry points built (REQ-FUND-001): Components & states now cover the loading, Indian-stocks-only and entry-point states and how the page sits in the app.

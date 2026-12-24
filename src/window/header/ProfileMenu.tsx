@@ -15,6 +15,7 @@ import { createSignal, For, Show } from "solid-js";
 import { Icon } from "../../components/Icon";
 import { drawingPanelVisible, toggleDrawingPanel } from "../../data/drawing-panel";
 import { setOnboardingOpen, setShortcutsOpen } from "../shell/app-dialogs";
+import { emitAppEvent } from "../../data/app-events";
 import { isTauri } from "../shell/window-bridge";
 import { currentLanguage, currentLanguageLabel, menuLanguages, setLanguage } from "../../i18n/language";
 import { createPopover } from "../../components/popover";
@@ -39,13 +40,16 @@ const ONBOARDING_ROW: Row = { type: "item", label: "App onboarding...", icon: "m
 /** The language list's width (`.profile-menu-languages`). */
 const LANGUAGES_WIDTH = 148;
 const DRAWINGS_ROW: Row ={ type: "item", label: "Drawings panel", icon: "profile-drawings", toggle: true };
+/** The Company page of the active chart's stock (REQ-FUND-001). */
+const COMPANY_ROW: Row = { type: "item", label: "Company", action: "company" };
 const SHORTCUTS_ROW: Row = { type: "item", label: "Keyboard shortcuts", icon: "profile-keyboard", hotkey: "Ctrl + /", action: "keyboard-shortcuts" };
 
-/** App settings…, App onboarding... (desktop app), Drawings panel, Language, Keyboard shortcuts. */
+/** App settings…, App onboarding... (desktop app), Drawings panel, Company, Language, Keyboard shortcuts. */
 function rows(): Row[] {
   const out: Row[] = [SETTINGS_ROW];
   if (isTauri()) out.push(ONBOARDING_ROW);
   out.push(DRAWINGS_ROW);
+  out.push(COMPANY_ROW);
   out.push({ type: "item", label: "Language", icon: "profile-language", value: currentLanguageLabel(), submenu: true, action: "language" });
   out.push(SHORTCUTS_ROW);
   return out;
@@ -120,6 +124,7 @@ export function ProfileMenu(props: Props) {
                   }
                   if (item().action === "app-onboarding") setOnboardingOpen(true);
                   else if (item().action === "keyboard-shortcuts") setShortcutsOpen(true);
+                  else if (item().action === "company") emitAppEvent("open-company");
                   else if (item().action) props.onAction?.(item().action!);
                   props.onClose();
                 }}

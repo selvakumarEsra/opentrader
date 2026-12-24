@@ -8,3 +8,22 @@
 .company-data-notice-message { margin: 0; }
 .company-data-notice-link { padding: 0; border: 0; background: none; color: #7aa7ff; font: inherit; cursor: pointer; }
 .company-data-notice-link:hover { text-decoration: underline; }
+
+/* The page in place of the charts (CompanyPage.tsx). The design's artboard height (min-height: 2790px) is not
+   carried over: the page fills the chart area and scrolls. */
+/* The drawing toolbar and the charts in one flex row, as they were in the chart-area row; the page lies over them. */
+.company-area { position: relative; display: flex; flex: 1; flex-direction: row; min-width: 0; min-height: 0; }
+.company-charts { display: contents; }
+.company-page { position: absolute; inset: 0; z-index: 1; overflow: auto; background: #0f0f0f; color: #d1d4dc; font-size: 13px; }
+
+/* Top bar */
+.company-topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 0 20px; min-height: 44px; background: #1a1b1e; border-bottom: 1px solid #222429; }
+.company-back { font: inherit; color: #7aa7ff; background: none; border: 0; cursor: pointer; padding: 12px 0; }
+.company-label { color: #9096a1; }
+.company-ticker { font-weight: 600; }
+.company-badge { margin-left: auto; padding: 3px 8px; border-radius: 4px; background: #23252a; color: #9096a1; font-size: 12px; }
+
+/* Content column and the company header (its name; the rest is REQ-FUND-003) */
+.company-content { max-width: 1240px; margin: 0 auto; padding: 24px 20px 48px; display: flex; flex-direction: column; gap: 16px; }
+.company-header { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
+.company-name { margin: 0; font-size: 26px; font-weight: 600; }

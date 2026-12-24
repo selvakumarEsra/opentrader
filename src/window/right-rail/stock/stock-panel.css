@@ -35,6 +35,9 @@
 .stock-title { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
 .stock-code { font-weight: 700; }
 .stock-name { color: var(--sp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* "Company": the Company page of the stock (REQ-FUND-001), at the title's end. */
+.stock-company { margin-left: auto; flex: none; padding: 0; background: none; border: 0; color: var(--sp-muted); cursor: pointer; font-size: 12px; }
+.stock-company:hover { color: inherit; }
 .stock-price-row { display: flex; gap: 6px; align-items: baseline; margin-top: 4px; }
 .stock-price { font-size: 26px; font-weight: 700; }
 .stock-arrow { font-size: 18px; font-weight: 700; }

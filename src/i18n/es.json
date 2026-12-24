@@ -873,8 +873,10 @@
 "Community proposal: {0}": "Propuesta de la comunidad: {0}",
 "Compact stats mode": "Modo de estadísticas compacto",
 "Companies with the most cash on hand": "Empresas con más efectivo disponible",
+"Company": "Empresa",
 "Company data": "Datos de empresa",
 "Company data is not set up.": "Los datos de empresa no están configurados.",
+"Company pages are available for Indian stocks only.": "Las páginas de empresa solo están disponibles para acciones indias.",
 "Compare symbols": "Comparar símbolos",
 "Compared with": "Comparado con",
 "Comparison of growth and decline periods": "Comparación de los períodos de subida y de bajada",
@@ -1533,6 +1535,7 @@
 "From": "Desde",
 "From journal, self-reported": "Del diario, autodeclarado",
 "From journal, self-reported: the post says so, and it never counts in your track record. Your notes stay in the journal.": "Del diario, autodeclarado: la publicación lo indica y nunca cuenta en tu historial de resultados. Tus notas se quedan en el diario.",
+"From your database": "De su base de datos",
 "Full circles": "Círculos completos",
 "Full recalculation": "Recálculo completo",
 "Fullscreen mode": "Modo de pantalla completa",
@@ -4368,5 +4371,6 @@
 "· this chart": "· este gráfico",
 "•••••••• (set: type to replace)": "•••••••• (establecido: escribe para reemplazarlo)",
 "‹ Back": "‹ Atrás",
-"₹ crore": "Crores de ₹"
+"₹ crore": "Crores de ₹",
+"← Chart": "← Gráfico"
 }

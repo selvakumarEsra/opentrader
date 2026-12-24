@@ -27,3 +27,13 @@ export type CompanyFundamentals = {
   companies: CompanyRow[];
   financials: Partial<Record<Basis, Partial<Record<Statement, LineItem[]>>>>;
 };
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The hub's answer (fetchCompanyData) as the page reads it, or null when it is not a company: a body without its
+ *  company rows or statements. The values themselves are the hub's, passed on as they are. */
+export function parseCompany(raw: unknown): CompanyFundamentals | null {
+  if (!isObject(raw) || !Array.isArray(raw.companies) || !isObject(raw.financials)) return null;
+  if (!raw.companies.every((c) => isObject(c) && typeof c.company_name === "string")) return null;
+  return raw as CompanyFundamentals;
+}

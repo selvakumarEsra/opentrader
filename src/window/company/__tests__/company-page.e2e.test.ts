@@ -1,0 +1,204 @@
+/*
+ * The Company page end to end in jsdom (specs/fundamentals-view.md REQ-FUND-001): the window's Company command
+ * ("open-company", as the account menu, the main series menu and the Stock panel send it) on the active chart's
+ * symbol, the page in place of the charts, ← Chart, and the page following the chart's symbol. The hub is a stub
+ * of the one command the page calls; the charts are a stand-in grid with panes and an active pane of its own.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createComponent, createRoot, createSignal, For, type Setter } from "solid-js";
+import { insert } from "solid-js/web";
+import { closeCompany, companyStore, connectCompanyCommand, isIndianSymbol } from "../../../data/company-store";
+import { emitAppEvent } from "../../../data/app-events";
+import { DialogHost } from "../../../components/Dialogs";
+import { CompanyArea } from "../CompanyArea";
+import { annualRows, cellText } from "../derive";
+import type { CompanyFundamentals } from "../types";
+import { polycab } from "./fixtures/polycab";
+import { saptak } from "./fixtures/saptak";
+
+type HubAnswer = { status: "ok"; data: string };
+
+const hub = vi.hoisted(() => ({
+  /** The stub hub's answers by symbol; a symbol held back answers when `release` is called. */
+  companies: new Map<string, string>(),
+  held: new Map<string, () => void>(),
+  calls: [] as string[],
+}));
+
+vi.mock("../../../bindings", () => ({
+  commands: new Proxy(
+    {},
+    {
+      get: (_t, name) =>
+        name === "fetchCompany"
+          ? (symbol: string) => {
+              hub.calls.push(symbol);
+              const body = hub.companies.get(symbol);
+              const answer: HubAnswer = { status: "ok", data: body ?? "{}" };
+              if (!hub.held.has(symbol)) return Promise.resolve(answer);
+              return new Promise<HubAnswer>((resolve) => hub.held.set(symbol, () => resolve(answer)));
+            }
+          : () => Promise.reject(new Error(`stub hub: ${String(name)} is not part of this test`)),
+    },
+  ),
+  events: new Proxy({}, { get: () => ({ listen: () => Promise.resolve(() => {}), emit: () => Promise.resolve() }) }),
+}));
+
+hub.companies.set("NSE:POLYCAB", JSON.stringify(polycab));
+hub.companies.set("BSE:506906", JSON.stringify(saptak));
+
+/** A stand-in chart grid: one cell per pane, the active one marked; a click makes a pane active. */
+function ChartGrid(props: { panes: string[]; active: number; onPick: (i: number) => void }) {
+  const grid = document.createElement("div");
+  grid.dataset.name = "chart-grid";
+  const cells = createComponent(For<string[], HTMLElement>, {
+    get each() {
+      return props.panes;
+    },
+    children: (p, i) => {
+      const cell = document.createElement("button");
+      cell.dataset.pane = p;
+      cell.textContent = p;
+      cell.addEventListener("click", () => props.onPick(i()));
+      insert(cell, () => (i() === props.active ? " (active)" : ""), null);
+      return cell;
+    },
+  });
+  insert(grid, cells);
+  return grid;
+}
+
+type Window = { root: HTMLElement; setActive: Setter<number>; setSymbols: Setter<string[]>; dispose: () => void };
+
+/** The window as App.tsx builds it: the command wired to the active pane's symbol, the charts inside CompanyArea. */
+function openWindow(symbols: string[], active = 0): Window {
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  return createRoot((dispose) => {
+    const [panes, setSymbols] = createSignal(symbols);
+    const [activePane, setActive] = createSignal(active);
+    connectCompanyCommand(() => panes()[activePane()]);
+    const charts = createComponent(ChartGrid, {
+      get panes() {
+        return panes();
+      },
+      get active() {
+        return activePane();
+      },
+      onPick: setActive,
+    });
+    insert(root, createComponent(CompanyArea, { children: charts }));
+    insert(root, createComponent(DialogHost, {}));
+    return { root, setActive, setSymbols, dispose: () => { dispose(); root.remove(); } };
+  });
+}
+
+const page = () => document.querySelector<HTMLElement>("[data-name=company-page]");
+const grid = () => document.querySelector<HTMLElement>("[data-name=chart-grid]");
+const count = (text: string) => document.body.textContent!.split(text).length - 1;
+
+let current: Window | null = null;
+afterEach(() => {
+  closeCompany();
+  current?.dispose();
+  current = null;
+  hub.calls.length = 0;
+  hub.held.clear();
+});
+
+async function reqFund001A1() {
+  current = openWindow(["NSE:POLYCAB", "BSE:506906"]);
+  // The second pane becomes the active chart, as a click on it does.
+  grid()!.querySelector<HTMLElement>("[data-pane='BSE:506906']")!.click();
+  const gridBefore = grid()!;
+  const cellsBefore = [...gridBefore.children];
+  expect(gridBefore.textContent).toBe("NSE:POLYCABBSE:506906 (active)");
+
+  emitAppEvent("open-company");
+
+  const bar = page()!.querySelector(".company-topbar")!;
+  expect(bar.querySelector("button")!.textContent!.trim()).toBe("← Chart");
+  expect(bar.querySelector(".company-label")!.textContent).toBe("Company");
+  expect(bar.querySelector(".company-ticker")!.textContent).toBe("BSE:506906");
+  expect(bar.querySelector(".company-badge")!.textContent).toBe("From your database");
+  // The charts are hidden under the page, not taken down.
+  expect(gridBefore.isConnected).toBe(true);
+  const hiddenCharts = gridBefore.closest(".company-charts") as HTMLElement;
+  // Laid out at their size (not display: none, which would resize every chart to 0×0), only invisible.
+  expect(hiddenCharts.style.display).toBe("");
+  expect(hiddenCharts.style.visibility).toBe("hidden");
+  await vi.waitFor(() => expect(page()!.querySelector(".company-name")?.textContent).toBe("SAPTAK CHEM & BUSINESS LTD"));
+  expect(hub.calls).toEqual(["BSE:506906"]);
+
+  (bar.querySelector("button") as HTMLButtonElement).click();
+
+  expect(page()).toBeNull();
+  expect(companyStore.open()).toBe(false);
+  // The same grid, the same panes and the same active pane as before the page opened.
+  expect(grid()).toBe(gridBefore);
+  expect([...grid()!.children]).toEqual(cellsBefore);
+  expect(grid()!.textContent).toBe("NSE:POLYCABBSE:506906 (active)");
+  expect((grid()!.closest(".company-charts") as HTMLElement).style.visibility).toBe("visible");
+}
+
+async function reqFund001A2() {
+  current = openWindow(["US:NVDA"]);
+  const before = count("Company pages are available for Indian stocks only.");
+
+  emitAppEvent("open-company");
+  await Promise.resolve();
+
+  expect(count("Company pages are available for Indian stocks only.")).toBe(before + 1);
+  expect(page()).toBeNull();
+  expect(companyStore.open()).toBe(false);
+  expect(hub.calls).toHaveLength(0);
+}
+
+/** The P&L figures the page shows for a company, as their cell texts. */
+function plFigures(data: CompanyFundamentals): string[] {
+  const basis = data.companies[0].basis;
+  return annualRows(data, basis).rows.flatMap((r) => r.values.filter((v) => v !== null).map((v) => cellText(v, r.kind)));
+}
+
+async function reqFund001A3() {
+  current = openWindow(["NSE:POLYCAB"]);
+  emitAppEvent("open-company");
+  await vi.waitFor(() => expect(page()!.querySelector(".company-name")?.textContent).toBe("POLYCAB INDIA LTD"));
+  expect(page()!.textContent).toContain(plFigures(polycab).slice(-1)[0]);
+
+  current.setSymbols(["BSE:506906"]);
+  await vi.waitFor(() => expect(page()!.querySelector(".company-name")?.textContent).toBe("SAPTAK CHEM & BUSINESS LTD"));
+  checkSaptakOnly();
+
+  // An answer that arrives after the chart moved on is not shown: POLYCAB is held back, the chart goes to Saptak,
+  // then POLYCAB's answer comes in.
+  hub.held.set("NSE:POLYCAB", () => {});
+  current.setSymbols(["NSE:POLYCAB"]);
+  expect(page()!.querySelector(".company-name")).toBeNull();
+  current.setSymbols(["BSE:506906"]);
+  await vi.waitFor(() => expect(page()!.querySelector(".company-name")?.textContent).toBe("SAPTAK CHEM & BUSINESS LTD"));
+  hub.held.get("NSE:POLYCAB")!();
+  await new Promise((r) => setTimeout(r, 0));
+  checkSaptakOnly();
+  expect(hub.calls).toEqual(["NSE:POLYCAB", "BSE:506906", "NSE:POLYCAB", "BSE:506906"]);
+}
+
+function checkSaptakOnly() {
+  const text = page()!.textContent!;
+  expect(page()!.querySelector(".company-ticker")!.textContent).toBe("BSE:506906");
+  expect(text).not.toContain("POLYCAB");
+  // Saptak's figures (P&L Sales, Mar 2018) are on the page; none of POLYCAB's own P&L figures is.
+  expect(text).toContain("1.33");
+  const saptakFigures = new Set(plFigures(saptak));
+  for (const f of plFigures(polycab).filter((f) => !saptakFigures.has(f))) expect(text).not.toContain(f);
+}
+
+describe("REQ-FUND-001 the Company page opens full-width for an Indian symbol and returns to the chart", () => {
+  it("REQ-FUND-001.A1 BSE:506906: the top bar reads Company, BSE:506906, From your database; ← Chart restores the layout", reqFund001A1);
+  it("REQ-FUND-001.A2 US:NVDA: the Indian-stocks-only notice once, and no request to the hub", reqFund001A2);
+  it("an exchange with no ticker (NSE:, BSE:) is not a stock: no page, no request", () => {
+    for (const s of ["NSE:", "BSE:", "NSE: "]) expect(isIndianSymbol(s)).toBe(false);
+    expect(isIndianSymbol("NSE:POLYCAB")).toBe(true);
+  });
+  it("REQ-FUND-001.A3 NSE:POLYCAB → BSE:506906 while open: Saptak's name and figures, nothing of POLYCAB", reqFund001A3);
+});

@@ -1,4 +1,5 @@
 import { defineConfig } from "vitest/config";
+import solid from "vite-plugin-solid";
 // @ts-expect-error node builtin (the project has no @types/node)
 import { fileURLToPath } from "node:url";
 // @ts-expect-error node builtin (the project has no @types/node)
@@ -30,6 +31,9 @@ const bindingsStub = existsSync(fileURLToPath(new URL("./src/bindings.ts", impor
 
 // Unit tests of the logic layer (pure TypeScript, node environment; a test that needs the DOM opts in with a
 // `// @vitest-environment jsdom` comment). Tests live in `__tests__` folders next to the code they cover.
+// End-to-end tests of a screen (`*.e2e.test.ts`) render its components in jsdom: their own project compiles the .tsx
+// with the Solid plugin, which the node tests must not get (its browser build of solid-js reads `window`).
+const E2E = "src/**/__tests__/**/*.e2e.test.ts";
 export default defineConfig({
   plugins: [indicatorManifest()],
   resolve: {
@@ -40,9 +44,11 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ["src/**/__tests__/**/*.test.ts"],
-    environment: "node",
     // The golden backtests run ~200 strategy runs; the other files are fast.
     testTimeout: 60_000,
+    projects: [
+      { extends: true, test: { name: "unit", include: ["src/**/__tests__/**/*.test.ts"], exclude: [E2E], environment: "node" } },
+      { extends: true, plugins: [solid()], test: { name: "e2e", include: [E2E], environment: "jsdom" } },
+    ],
   },
 });

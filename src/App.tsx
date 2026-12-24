@@ -79,6 +79,8 @@ import { createAppTabs } from "./window/shell/app-tabs";
 import { createTabLinkSync } from "./window/shell/tab-link-sync";
 import { createSavedLayouts } from "./window/shell/saved-layouts";
 import { LayoutNamingDialog, SavedLayoutDialogs } from "./window/shell/SavedLayoutDialogs";
+import { CompanyArea } from "./window/company/CompanyArea";
+import { connectCompanyCommand } from "./data/company-store";
 import { createUndoHistory, type PaneFields } from "./window/shell/undo-history";
 import { createChartEdits } from "./window/shell/chart-edits";
 import { installKeyboardShortcuts } from "./window/shell/keyboard-shortcuts";
@@ -510,6 +512,9 @@ function App() {
   const SymbolInfoDialog = lazy(() => import("./window/chart/SymbolInfoDialog").then((m) => ({ default: m.SymbolInfoDialog })));
   const [symbolInfoFor, setSymbolInfoFor] = createSignal<string | null>(null);
   onCleanup(onAppEvent("chart-open-symbol-info", (d) => { if (d?.symbol) setSymbolInfoFor(d.symbol); }));
+
+  // The Company command: the Company page of the active chart's stock, which it then follows (REQ-FUND-001).
+  connectCompanyCommand(() => activeFullSymbol() ?? symbol());
 
   // Legend "Source code": the script becomes the editor's current one and the
   // panel opens (an open panel switches to it itself).
@@ -978,6 +983,8 @@ function App() {
           "border-top": "4px solid var(--color-widget-border)",
         }}
       >
+        {/* The Company page takes the drawing toolbar's and the charts' place while open; they stay mounted. */}
+        <CompanyArea>
         <Show when={drawingPanelVisible()}>
         <DrawingToolbar
           armedTool={armedTool()}
@@ -1141,6 +1148,7 @@ function App() {
             timeZone={{ label: timezone().label, iana: displayTimeZone(timezone().label, timezone().iana, activeFullSymbol() ?? symbol()) }}
           />
         </div>
+        </CompanyArea>
         {/* activeSymbol falls back to the bare ticker: most watchlist symbols
             aren't in the static SYMBOLS set, so activeFullSymbol() is undefined
             for them — without this the WatchlistDetail panel gets no symbol and

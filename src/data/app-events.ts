@@ -66,6 +66,9 @@ export interface AppEvents {
   "chart-open-indicators": { parent?: ChildStudyParent } | undefined;
   /** Main series / compared symbol menu "Symbol info…": the dialog on that symbol. */
   "chart-open-symbol-info": { symbol: string };
+  /** The Company command (account menu, main series menu, Stock panel): the Company page of the active chart's
+   *  symbol (REQ-FUND-001). */
+  "open-company": undefined;
   /** Study / compared-symbol menu "Add this … to entire layout" (the
    *  focused chart's source to every other chart of the layout). */
   "chart-add-to-layout": AddToLayoutDetail;

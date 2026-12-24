@@ -5,6 +5,7 @@
 import { translateWith } from "../../../i18n/translator";
 import { For, Show, createSignal } from "solid-js";
 import * as kv from "../../../data/kv";
+import { emitAppEvent } from "../../../data/app-events";
 import { DASH, against, compact, fixed, percent, priceDigits, toneClass, type QuoteDetail } from "../../../data/stock-detail";
 
 const OPEN_KEY = "ot:stock:headerOpen";
@@ -108,6 +109,9 @@ export function StockHeader(props: Props) {
       <div class="stock-title">
         <span class="stock-code" data-no-translate>{code()}</span>
         <span class="stock-name" data-no-translate>{props.name}</span>
+        <button type="button" class="stock-company" data-name="stock-company" onClick={() => emitAppEvent("open-company")}>
+          Company
+        </button>
       </div>
       <Show
         when={d()}

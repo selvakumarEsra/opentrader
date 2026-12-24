@@ -71,6 +71,22 @@ For any other symbol, the command says, once, that company pages are available f
 implementations:
   - src/window/company/CompanyPage.tsx:CompanyPage
   - src/data/company-store.ts:companyStore
+  - src/data/company-store.ts:isIndianSymbol
+  - src/data/company-store.ts:openCompany
+  - src/data/company-store.ts:closeCompany
+  - src/data/company-store.ts:followSymbol
+  - src/data/company-store.ts:connectCompanyCommand
+  - src/window/company/types.ts:parseCompany
+  - src/window/company/CompanyArea.tsx:CompanyArea
+  - src/window/chart/view/menus.tsx:companyRow
+  - src/window/header/ProfileMenu.tsx:rows
+  - src/window/header/ProfileMenu.tsx:ProfileMenu
+  - src/window/right-rail/stock/StockHeader.tsx:StockHeader
+
+verifies:
+  - src/window/company/__tests__/company-page.e2e.test.ts:reqFund001A1
+  - src/window/company/__tests__/company-page.e2e.test.ts:reqFund001A2
+  - src/window/company/__tests__/company-page.e2e.test.ts:reqFund001A3
 
 ## Acceptance
 <!-- id: REQ-FUND-001.A1 -->

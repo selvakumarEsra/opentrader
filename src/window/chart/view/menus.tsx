@@ -367,6 +367,7 @@ export function createMenus(cx: ChartCx): MenusApi {
         onSelect: () => emitAppEvent("chart-open-indicators") },
       { kind: "separator" },
       symbolInfoRow(full),
+      companyRow(),
       { kind: "separator" },
       { kind: "item", id: "copy-price", label: translateWith("Copy price {0}", localNumber(p)),
         onSelect: () => { if (last != null) void navigator.clipboard?.writeText(p); } },
@@ -640,6 +641,11 @@ export function createMenus(cx: ChartCx): MenusApi {
   /** "Symbol info…" row of the main series and compared-symbol menus. */
   function symbolInfoRow(symbol: string): CtxNode {
     return { kind: "item", id: "symbol-info", label: "Symbol info…", icon: CtxIcons.info, onSelect: () => emitAppEvent("chart-open-symbol-info", { symbol }) };
+  }
+
+  /** "Company" row of the main series menu: the Company page of this chart's stock (REQ-FUND-001). */
+  function companyRow(): CtxNode {
+    return { kind: "item", id: "company", label: "Company", onSelect: () => emitAppEvent("open-company") };
   }
 
   /** Paste the in-app clipboard (same as Ctrl+V): a copied drawing is placed

@@ -1014,8 +1014,10 @@
 "Community proposal: {0}": "社区提案：{0}",
 "Compact stats mode": "紧凑统计模式",
 "Companies with the most cash on hand": "现金最多的公司",
+"Company": "公司",
 "Company data": "公司数据",
 "Company data is not set up.": "尚未设置公司数据。",
+"Company pages are available for Indian stocks only.": "公司页面仅适用于印度股票。",
 "Compare symbols": "比较交易品种",
 "Compared with": "对比",
 "Comparison of growth and decline periods": "涨跌周期对比",
@@ -1763,6 +1765,7 @@
 "From": "从",
 "From journal, self-reported": "来自日志，自行申报",
 "From journal, self-reported: the post says so, and it never counts in your track record. Your notes stay in the journal.": "来自日志，自行申报：帖子会注明这一点，且永远不计入您的业绩记录。您的备注保留在日志中。",
+"From your database": "来自您的数据库",
 "Full circles": "完整圆",
 "Full recalculation": "完整重新计算",
 "Fullscreen mode": "全屏模式",
@@ -5092,5 +5095,6 @@
 "· this chart": "· 当前图表",
 "•••••••• (set: type to replace)": "••••••••（已设置：输入以替换）",
 "‹ Back": "‹ 返回",
-"₹ crore": "₹ 千万"
+"₹ crore": "₹ 千万",
+"← Chart": "← 图表"
 }

@@ -873,8 +873,10 @@
 "Community proposal: {0}": "コミュニティの提案：{0}",
 "Compact stats mode": "統計のコンパクト表示",
 "Companies with the most cash on hand": "手元現金が最も多い企業",
+"Company": "企業",
 "Company data": "企業データ",
 "Company data is not set up.": "企業データが設定されていません。",
+"Company pages are available for Indian stocks only.": "企業ページはインド株のみ利用できます。",
 "Compare symbols": "シンボルを比較",
 "Compared with": "比較対象",
 "Comparison of growth and decline periods": "上昇期間と下落期間の比較",
@@ -1533,6 +1535,7 @@
 "From": "開始",
 "From journal, self-reported": "ジャーナルより（自己申告）",
 "From journal, self-reported: the post says so, and it never counts in your track record. Your notes stay in the journal.": "ジャーナルからの自己申告：投稿にその旨が表示され、実績には一切計上されません。メモはジャーナルに残ります。",
+"From your database": "あなたのデータベースから",
 "Full circles": "完全な円",
 "Full recalculation": "完全な再計算",
 "Fullscreen mode": "全画面モード",
@@ -4368,5 +4371,6 @@
 "· this chart": "· このチャート",
 "•••••••• (set: type to replace)": "••••••••（設定済み：入力すると置き換え）",
 "‹ Back": "‹ 戻る",
-"₹ crore": "₹ 千万"
+"₹ crore": "₹ 千万",
+"← Chart": "← チャート"
 }
