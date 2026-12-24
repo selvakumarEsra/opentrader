@@ -99,6 +99,19 @@ describe("REQ-FUND-005 statement tables", () => {
     expect(cellText(ratio(1, -2), "pct")).toBe("-50%");
   });
 
+  it("shows Tax % and Dividend Payout % as 0% when nothing was paid, even with no profit", () => {
+    const pl = annualRows(saptak, "standalone");
+    for (const y of ["Mar 2017", "Mar 2022"]) {
+      expect(shown(pl, "Tax %", y)).toBe("0%");
+      expect(shown(pl, "Dividend Payout %", y)).toBe("0%");
+    }
+  });
+
+  it("shows — for a year with no stored year-end price", () => {
+    expect(shown(ratioRows(saptak, "standalone"), "Year-end price (₹)", "Mar 2017")).toBe("—");
+    expect(shown(ratioRows(saptak, "standalone"), "Year-end price (₹)", "Mar 2018")).toBe("14.87");
+  });
+
   it("leaves the TTM Dividend Payout as —", () => {
     expect(shown(annualRows(saptak, "standalone"), "Dividend Payout %", "TTM")).toBe("—");
   });

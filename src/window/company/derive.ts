@@ -39,6 +39,11 @@ export function ratio(num: Cell, den: Cell, negativeDenIsDash = false): Cell {
   return num / den;
 }
 
+/** A share of a total (Tax %, Dividend Payout %): 0 when nothing was paid, whatever the total; else ratio(). */
+function share(num: Cell, den: Cell): Cell {
+  return num === 0 ? 0 : ratio(num, den);
+}
+
 /** The text of a cell: money with 2 decimals, whole percentages and days, "—" for no value. */
 export function cellText(cell: Cell, kind: RowKind): string {
   if (cell === null) return "—";
@@ -85,8 +90,8 @@ function linesOf(data: CompanyFundamentals, basis: Basis): Lines {
 /** The items a table reads, by statement: a period has values for the table when any of them is stored there. */
 type Sources = [Statement, readonly string[]][];
 
-/** A line's value at one column: the getter gives each raw item, 0 when missing. */
-type Get = (item: string) => number;
+/** A line's value at one column: the getter gives each raw item, 0 when missing; `has` tells whether it is stored. */
+type Get = ((item: string) => number) & { has: (item: string) => boolean };
 type Line = { label: string; kind: RowKind; total?: boolean; at: (get: Get) => Cell };
 
 function hasValues(lines: Lines, sources: Sources, month: number): boolean {
@@ -95,13 +100,15 @@ function hasValues(lines: Lines, sources: Sources, month: number): boolean {
 
 /** A getter over the table's sources summing the given months (one month for a period, four quarters for TTM). */
 function getter(lines: Lines, sources: Sources, months: readonly number[]): Get {
-  return (item) => {
+  const get = (item: string): number => {
     for (const [s] of sources) {
       const byMonth = lines.get(s)?.get(item);
       if (byMonth) return months.reduce((sum, m) => sum + (byMonth.get(m) ?? 0), 0);
     }
     return 0;
   };
+  const has = (item: string): boolean => sources.some(([s]) => months.some((m) => lines.get(s)?.get(item)?.has(m)));
+  return Object.assign(get, { has });
 }
 
 /** A column of a table: every line's value, or "—" throughout when none of the months has a value. */
@@ -127,7 +134,7 @@ function resultLines(expenses: (get: Get) => number): Line[] {
     { label: "Interest", kind: "money", at: (g) => g("interest") },
     { label: "Depreciation", kind: "money", at: (g) => g("depreciation") },
     { label: "Profit before tax", kind: "money", at: (g) => g("profit_before_tax") },
-    { label: "Tax %", kind: "pct", at: (g) => ratio(g("tax"), g("profit_before_tax")) },
+    { label: "Tax %", kind: "pct", at: (g) => share(g("tax"), g("profit_before_tax")) },
     { label: "Net Profit", kind: "money", total: true, at: (g) => g("net_profit") },
   ];
 }
@@ -142,7 +149,7 @@ const ANNUAL_EXPENSES = (g: Get) =>
   g("selling_and_admin") + g("other_expenses");
 const ANNUAL_LINES: Line[] = [
   ...resultLines(ANNUAL_EXPENSES),
-  { label: "Dividend Payout %", kind: "pct", at: (g) => ratio(g("dividend_amount"), g("net_profit")) },
+  { label: "Dividend Payout %", kind: "pct", at: (g) => share(g("dividend_amount"), g("net_profit")) },
 ];
 const ANNUAL_SOURCES: Sources = [
   ["results_annual", [
@@ -193,7 +200,8 @@ const RATIO_LINES: Line[] = [
   stored("Receivables", "receivables"),
   stored("Inventory", "inventory"),
   stored("Cash & Bank", "cash_and_bank"),
-  stored("Year-end price (₹)", "year_end_price"),
+  // A price is not a line that adds up: a year with no stored price is "—", not 0.00 (REQ-FUND-004.A2).
+  { label: "Year-end price (₹)", kind: "money", at: (g) => (g.has("year_end_price") ? g("year_end_price") : null) },
 ];
 const RATIO_SOURCES: Sources = [
   ["balance_sheet", ["receivables", "inventory", "cash_and_bank"]],
