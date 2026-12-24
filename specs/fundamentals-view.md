@@ -99,8 +99,38 @@ There are no retry loops.
 
 implementations:
   - src-tauri/src/company_data.rs:fetch_company
+  - src-tauri/src/company_data.rs:fetch_company_from
+  - src-tauri/src/company_data.rs:hub_get
+  - src-tauri/src/company_data.rs:pick_listing
+  - src-tauri/src/company_data.rs:HubError
+  - src-tauri/src/company_data.rs:get_company_data_settings
   - src-tauri/src/company_data.rs:set_company_data_settings
-  - src/window/settings/CompanyDataSettings.tsx:CompanyDataSettings
+  - src-tauri/src/company_data.rs:test_company_data
+  - src-tauri/src/company_data.rs:reset_company_data
+  - src-tauri/src/company_data.rs:CompanyDataSettings
+  - src-tauri/src/company_data.rs:Keychain
+  - src-tauri/src/company_data.rs:save
+  - src-tauri/src/company_data.rs:connection
+  - src-tauri/src/company_data.rs:test_from
+  - src/window/header/app-settings/io.ts:loadCompanyData
+  - src/window/header/app-settings/io.ts:saveCompanyData
+  - src/window/header/app-settings/io.ts:testCompanyData
+  - src/window/header/app-settings/CompanyDataTab.tsx:CompanyDataSettings
+  - src/window/header/app-settings/company-data-form.ts:createCompanyDataForm
+  - src/window/header/app-settings/io.ts:hubErrorMessage
+  - src/window/company/company-data.ts:fetchCompanyData
+  - src/window/company/company-data.ts:companyDataNotice
+  - src/window/company/CompanyDataNotice.tsx:CompanyDataNotice
+
+verifies:
+  - src-tauri/src/company_data.rs:req_fund_002_a1_token_not_in_file_or_dto
+  - src-tauri/src/company_data.rs:req_fund_002_a2_401
+  - src-tauri/src/company_data.rs:req_fund_002_a2_404
+  - src-tauri/src/company_data.rs:req_fund_002_a2_closed_port
+  - src-tauri/src/company_data.rs:req_fund_002_a3_not_set_up_no_request
+  - src/window/header/app-settings/__tests__/company-data.test.ts:reqFund002A1
+  - src/window/header/app-settings/__tests__/company-data.test.ts:reqFund002A2
+  - src/window/header/app-settings/__tests__/company-data.test.ts:reqFund002A3
 
 ## Acceptance
 <!-- id: REQ-FUND-002.A1 -->

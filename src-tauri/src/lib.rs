@@ -7,6 +7,7 @@ mod local_model;
 mod app_update;
 mod commands;
 mod community;
+mod company_data;
 mod deep_link;
 mod host;
 mod network;
@@ -32,6 +33,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             network::get_proxy_settings,
             network::set_proxy_settings,
             network::reset_proxy_settings,
+            company_data::get_company_data_settings,
+            company_data::set_company_data_settings,
+            company_data::test_company_data,
+            company_data::fetch_company,
+            company_data::reset_company_data,
             community::community_auth_listen,
             community::community_auth_wait,
             community::community_auth_cancel,

@@ -1,0 +1,10 @@
+/*
+ * Company page (src/window/company, REQ-FUND-*). Colours from the design "Company fundamentals"
+ * (specs/fundamentals-view.design.html): muted text #9096a1, links #7aa7ff.
+ */
+
+/* No company to show (CompanyDataNotice.tsx) */
+.company-data-notice { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 16px; color: #9096a1; font-size: 14px; text-align: center; }
+.company-data-notice-message { margin: 0; }
+.company-data-notice-link { padding: 0; border: 0; background: none; color: #7aa7ff; font: inherit; cursor: pointer; }
+.company-data-notice-link:hover { text-decoration: underline; }

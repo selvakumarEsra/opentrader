@@ -1,7 +1,7 @@
 /*
  * AppSettingsDialog — the desktop "App settings" modal. Solid port of the
  * reference mock's dialog: a left tab rail (General · Tabs · Video & Audio ·
- * Alerts · Service · Network · Coding agents · Plugins · Local data · About) + a page section; settings apply live
+ * Alerts · Service · Network · Coding agents · Plugins · Local data · Company data · About) + a page section; settings apply live
  * (no footer).
  *
  * Every control persists: alerts via alert-settings.ts, tab-title parts via
@@ -21,6 +21,7 @@ import { isTauri } from "../shell/window-bridge";
 import { AboutTab } from "./app-settings/AboutTab";
 import { AgentsTab } from "./app-settings/AgentsTab";
 import { AlertsTab } from "./app-settings/AlertsTab";
+import { CompanyDataSettings } from "./app-settings/CompanyDataTab";
 import { GeneralTab } from "./app-settings/GeneralTab";
 import { LocalDataTab } from "./app-settings/LocalDataTab";
 import { NetworkTab } from "./app-settings/NetworkTab";
@@ -33,7 +34,7 @@ export { crosshairSyncSetting } from "./app-settings/store";
 export { ThemePicker } from "./app-settings/GeneralTab";
 
 export type AppSettingsTabId =
-  | "general" | "tabs" | "alerts" | "service" | "network" | "agents" | "plugins" | "local-data" | "about";
+  | "general" | "tabs" | "alerts" | "service" | "network" | "agents" | "plugins" | "local-data" | "company-data" | "about";
 
 type Props = {
   onClose: () => void;
@@ -60,6 +61,8 @@ const TABS: { id: AppSettingsTabId; label: string; icon: string }[] = [
   ...(isTauri() ? [{ id: "plugins" as const, label: "Plugins", icon: "settings-plugins" }] : []),
   // Folders of CSV files kept in sync with the imported series (desktop app only: they need the disk).
   ...(isTauri() ? [{ id: "local-data" as const, label: "Local data", icon: "settings-local-data" }] : []),
+  // The owner's market-data hub behind the Company page (desktop app only: its token is in the system's credential store).
+  ...(isTauri() ? [{ id: "company-data" as const, label: "Company data", icon: "settings-company-data" }] : []),
   { id: "about", label: "About", icon: "settings-about" },
 ];
 
@@ -75,6 +78,7 @@ export function AppSettingsDialog(props: Props) {
       case "agents": return <AgentsTab />;
       case "plugins": return <PluginsTab />;
       case "local-data": return <LocalDataTab />;
+      case "company-data": return <CompanyDataSettings />;
       case "about": return <AboutTab />;
       default: return <GeneralTab themeSetting={props.themeSetting} onThemeChange={props.onThemeChange} />;
     }

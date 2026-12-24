@@ -3,7 +3,8 @@
  * logs what it does not.
  */
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { commands, events, type AgentServerStatus, type Capability, type CatalogEntry, type PackagePreview, type PluginsStatus, type ProxySettings } from "../../../bindings";
+import { commands, events, type AgentServerStatus, type Capability, type CatalogEntry, type CompanyDataSettings, type HubError, type PackagePreview, type PluginsStatus, type ProxySettings } from "../../../bindings";
+import { translateWith } from "../../../i18n/translator";
 
 /** Opens a link in the system browser. */
 export function openLink(url: string, what: string): void {
@@ -27,6 +28,12 @@ export async function factoryReset(): Promise<void> {
     try {
       // The proxy and its password in the system's credential store.
       await commands.resetProxySettings();
+    } catch {
+      /* the rest of the reset still runs */
+    }
+    try {
+      // The company-data hub and its token in the system's credential store.
+      await commands.resetCompanyData();
     } catch {
       /* the rest of the reset still runs */
     }
@@ -100,3 +107,34 @@ export const plugins = {
   /** A broker plugin's chart symbol → ticker mapping. */
   setSymbolMap: (id: string, map: Record<string, string>): Promise<Result<PluginsStatus>> => commands.brokerSetSymbolMap(id, map),
 };
+
+/** Settings > Company data (src-tauri/src/company_data.rs): the owner's market-data hub. The token goes to the
+ *  system's credential store and never comes back: the webview only learns whether one is saved. */
+export const loadCompanyData = (): Promise<CompanyDataSettings> => commands.getCompanyDataSettings();
+
+/** Saves the hub's URL and, when given, a new token (`null` keeps the saved one). `notStored`: the token could not go
+ *  to the system's credential store. */
+export async function saveCompanyData(baseUrl: string, token: string | null): Promise<{ settings: CompanyDataSettings | null; notStored: boolean }> {
+  const r = await commands.setCompanyDataSettings(baseUrl, token);
+  if (r.status === "ok") return { settings: r.data, notStored: false };
+  console.warn("[settings] company data", r.error);
+  return { settings: null, notStored: r.error.startsWith("credential store") };
+}
+
+/** One request to the hub; null when it answered. */
+export async function testCompanyData(): Promise<HubError | null> {
+  const r = await commands.testCompanyData();
+  return r.status === "ok" ? null : r.error;
+}
+
+const HUB_ERROR_TEXT: Record<Exclude<HubError["kind"], "other">, string> = {
+  not_set_up: "Company data is not set up.",
+  token_refused: "The token was refused.",
+  no_data: "No company data for this stock.",
+  unreachable: "The hub is unreachable.",
+};
+
+/** What a failed hub request is called on screen. */
+export function hubErrorMessage(e: HubError): string {
+  return e.kind === "other" ? translateWith("The hub could not answer: {0}", e.message) : HUB_ERROR_TEXT[e.kind];
+}
