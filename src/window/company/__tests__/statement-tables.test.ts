@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { createRoot } from "solid-js";
-import { annualRows, basisText, cellText, quarterlyRows, ratio, ratioRows, statementTables, switchText, type StatementTableModel } from "../derive";
+import { annualRows, basisText, cellText, quarterlyRows, ratio, ratioRows, statementTables, summaryText, summaryValues, switchText, type StatementTableModel } from "../derive";
 import { createStatementBasis } from "../statement-basis";
 import type { CompanyFundamentals } from "../types";
 import { bothBases } from "./fixtures/both-bases";
@@ -114,5 +114,35 @@ describe("REQ-FUND-005 statement tables", () => {
 
   it("leaves the TTM Dividend Payout as —", () => {
     expect(shown(annualRows(saptak, "standalone"), "Dividend Payout %", "TTM")).toBe("—");
+  });
+});
+
+describe("REQ-FUND-003 Summary values", () => {
+  it("TTM net profit is the Profit & Loss TTM figure", () => {
+    const pl = annualRows(saptak, "standalone");
+    expect(summaryText(summaryValues(saptak, "standalone").ttmProfit, "crore")).toBe(`₹ ${shown(pl, "Net Profit", "TTM")} Cr`);
+  });
+
+  it("missing inputs are —, never 0; P/E is — for a negative or zero TTM", () => {
+    const empty: CompanyFundamentals = {
+      listing_id: 2,
+      as_of: "2026-12-24T00:00:00.000Z",
+      companies: [{ company_name: "EMPTY", basis: "standalone", as_of: "2026-12-24T00:00:00.000Z" } as CompanyFundamentals["companies"][0]],
+      financials: {},
+    };
+    const v = summaryValues(empty, "standalone");
+    expect(v).toEqual({
+      marketCap: null, price: null, faceValue: null, pe: null, ttmProfit: null,
+      netWorth: null, borrowings: null, cash: null, periodLabel: null,
+    });
+    expect(summaryText(v.netWorth, "crore")).toBe("—");
+    expect(summaryValues(saptak, "standalone").pe).toBeNull();
+    const zero: CompanyFundamentals = {
+      ...empty,
+      companies: [{ ...saptak.companies[0], market_cap: 100 }],
+      financials: { standalone: { results_quarterly: [{ item: "net_profit", period_end: "2026-09-30", value: 0, unit: "inr_crore" }] } },
+    };
+    expect(summaryValues(zero, "standalone").ttmProfit).toBe(0);
+    expect(summaryValues(zero, "standalone").pe).toBeNull();
   });
 });

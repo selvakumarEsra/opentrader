@@ -23,7 +23,7 @@
 .company-ticker { font-weight: 600; }
 .company-badge { margin-left: auto; padding: 3px 8px; border-radius: 4px; background: #23252a; color: #9096a1; font-size: 12px; }
 
-/* Content column and the company header (its name; the rest is REQ-FUND-003) */
+/* Content column and the company header (its price line and actions: window/company/company-page.css) */
 .company-content { max-width: 1240px; margin: 0 auto; padding: 24px 20px 48px; display: flex; flex-direction: column; gap: 16px; }
 .company-header { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
 .company-name { margin: 0; font-size: 26px; font-weight: 600; }

@@ -7,7 +7,8 @@
  * values, a missing line counts as 0 (REQ-FUND-005.A5).
  */
 import { dateText, numberText } from "../../i18n/format";
-import type { Basis, CompanyFundamentals, LineItem, Statement } from "./types";
+import { translateWith } from "../../i18n/translator";
+import type { Basis, CompanyFundamentals, CompanyRow, LineItem, Statement } from "./types";
 
 /** A value of a table, or null for "—". */
 export type Cell = number | null;
@@ -249,11 +250,16 @@ export function quarterlyRows(data: CompanyFundamentals, basis: Basis): Statemen
   return table(lines, "quarters", "Quarterly Results", QUARTER_LINES, QUARTER_SOURCES, quarterMonths(lines));
 }
 
+/** The TTM column: the latest four quarters summed, per quarterly line (Profit & Loss and the Summary share it). */
+function ttmColumn(lines: Lines): Cell[] {
+  return column(lines, QUARTER_SOURCES, QUARTER_LINES, quarterMonths(lines).slice(-4));
+}
+
 /** Profit & Loss: one column per year, then TTM, the latest four quarters summed (its Dividend Payout is "—"). */
 export function annualRows(data: CompanyFundamentals, basis: Basis): StatementTableModel {
   const lines = linesOf(data, basis);
   const years = table(lines, "pl", "Profit & Loss", ANNUAL_LINES, ANNUAL_SOURCES, annualMonths(lines));
-  const ttm = [...column(lines, QUARTER_SOURCES, QUARTER_LINES, quarterMonths(lines).slice(-4)), null];
+  const ttm = [...ttmColumn(lines), null];
   return {
     ...years,
     headers: [...years.headers, "TTM"],
@@ -279,4 +285,74 @@ export function ratioRows(data: CompanyFundamentals, basis: Basis): StatementTab
 /** The five statement tables of the page, in page order, for one basis. */
 export function statementTables(data: CompanyFundamentals, basis: Basis): StatementTableModel[] {
   return [quarterlyRows, annualRows, balanceRows, cashFlowRows, ratioRows].map((f) => f(data, basis));
+}
+
+/** The Summary's values (REQ-FUND-003): the company row's figures, TTM net profit, and the latest year's balance sheet. */
+export type SummaryValues = {
+  marketCap: Cell;
+  price: Cell;
+  faceValue: Cell;
+  pe: Cell;
+  ttmProfit: Cell;
+  netWorth: Cell;
+  borrowings: Cell;
+  cash: Cell;
+  /** The latest annual period, "Mar 2026", or null when the company has no annual data. */
+  periodLabel: string | null;
+};
+
+/** The basis the page opens on: consolidated when the hub has it, as the statement tables do. */
+export function openingBasis(data: CompanyFundamentals): Basis {
+  return availableBases(data)[0] ?? data.companies[0]?.basis ?? "consolidated";
+}
+
+/** The company row of a basis (the first row when that basis has none of its own). */
+export function companyRow(data: CompanyFundamentals, basis: Basis): CompanyRow | undefined {
+  return data.companies.find((c) => c.basis === basis) ?? data.companies[0];
+}
+
+const known = (v: unknown): Cell => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+const SUMMARY_BALANCE_LINES: Line[] = [
+  { label: "Net Worth", kind: "money", at: (g) => g("equity_share_capital") + g("reserves") },
+  stored("Borrowings", "borrowings"),
+  stored("Cash & Bank", "cash_and_bank"),
+];
+/** The balance sheet's lines, the Balance Sheet table's and the Ratios table's: a year has a balance sheet when any is stored. */
+const SUMMARY_BALANCE_SOURCES: Sources = [
+  ["balance_sheet", [...BALANCE_SOURCES[0][1], "receivables", "inventory", "cash_and_bank"]],
+];
+
+/**
+ * The Summary's figures for one basis. TTM net profit is the Profit & Loss TTM figure; the balance sheet figures are
+ * the latest year's, by the tables' rule (a year without a balance sheet is "—", a line missing inside one is 0).
+ * Stock P/E is market cap ÷ TTM net profit, "—" when that profit is zero or negative.
+ */
+export function summaryValues(data: CompanyFundamentals, basis: Basis): SummaryValues {
+  const lines = linesOf(data, basis);
+  const row = companyRow(data, basis);
+  const marketCap = known(row?.market_cap);
+  const ttmProfit = ttmColumn(lines)[QUARTER_LINES.findIndex((l) => l.label === "Net Profit")];
+  const years = annualMonths(lines);
+  const last = years.length > 0 ? years[years.length - 1] : undefined;
+  const [netWorth, borrowings, cash] =
+    last === undefined ? [null, null, null] : column(lines, SUMMARY_BALANCE_SOURCES, SUMMARY_BALANCE_LINES, [last]);
+  return {
+    marketCap,
+    price: known(row?.current_price),
+    faceValue: known(row?.face_value),
+    pe: ttmProfit !== null && ttmProfit > 0 ? ratio(marketCap, ttmProfit) : null,
+    ttmProfit,
+    netWorth,
+    borrowings,
+    cash,
+    periodLabel: last === undefined ? null : periodHeader(last),
+  };
+}
+
+/** A Summary value as shown: "₹ 10.02 Cr" (crore), "₹ 32.62" (rupees), "20.00" (a ratio), "—" for no value. */
+export function summaryText(cell: Cell, unit: "crore" | "rupees" | "ratio"): string {
+  if (cell === null) return "—";
+  const n = cellText(cell, "money");
+  return unit === "crore" ? translateWith("₹ {0} Cr", n) : unit === "rupees" ? `₹ ${n}` : n;
 }

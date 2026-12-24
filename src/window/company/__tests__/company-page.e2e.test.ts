@@ -13,6 +13,7 @@ import { DialogHost } from "../../../components/Dialogs";
 import { CompanyArea } from "../CompanyArea";
 import { annualRows, cellText } from "../derive";
 import type { CompanyFundamentals } from "../types";
+import { peTwenty } from "./fixtures/pe-twenty";
 import { polycab } from "./fixtures/polycab";
 import { saptak } from "./fixtures/saptak";
 
@@ -46,6 +47,7 @@ vi.mock("../../../bindings", () => ({
 
 hub.companies.set("NSE:POLYCAB", JSON.stringify(polycab));
 hub.companies.set("BSE:506906", JSON.stringify(saptak));
+hub.companies.set("NSE:PETWENTY", JSON.stringify(peTwenty));
 
 /** A stand-in chart grid: one cell per pane, the active one marked; a click makes a pane active. */
 function ChartGrid(props: { panes: string[]; active: number; onPick: (i: number) => void }) {
@@ -201,4 +203,89 @@ describe("REQ-FUND-001 the Company page opens full-width for an Indian symbol an
     expect(isIndianSymbol("NSE:POLYCAB")).toBe(true);
   });
   it("REQ-FUND-001.A3 NSE:POLYCAB → BSE:506906 while open: Saptak's name and figures, nothing of POLYCAB", reqFund001A3);
+});
+
+/** The Summary's rows as "label: value". */
+const summaryRows = () =>
+  [...page()!.querySelectorAll("#summary .summary-row")].map((r) => [...r.children].map((c) => c.textContent).join(": "));
+
+/** Opens the Company page for a symbol and waits for its Summary. */
+async function openCompany(symbol: string) {
+  current = openWindow([symbol]);
+  emitAppEvent("open-company");
+  await vi.waitFor(() => expect(page()!.querySelector("#summary")).not.toBeNull());
+}
+
+async function reqFund003A1() {
+  await openCompany("BSE:506906");
+  const header = page()!.querySelector(".company-header")!;
+  expect(header.querySelector("h1")!.textContent).toBe("SAPTAK CHEM & BUSINESS LTD");
+  expect(header.querySelector(".company-price")!.textContent).toBe("₹ 32.62");
+  expect(header.querySelector(".company-listing")!.textContent).toBe("BSE: 506906 · Face value ₹ 10.00");
+  expect([...header.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Add to watchlist", "Export to Excel", "Open chart"]);
+  expect([...page()!.querySelectorAll("nav[aria-label=Sections] a")].map((a) => a.textContent)).toEqual([
+    "Summary", "Chart", "Quarters", "Profit & Loss", "Balance Sheet", "Cash Flow", "Ratios",
+  ]);
+  expect(summaryRows()).toEqual([
+    "Market Cap: ₹ 10.02 Cr",
+    "Current Price: ₹ 32.62",
+    "Face Value: ₹ 10.00",
+    "Stock P/E: —",
+    "Net Profit (TTM): ₹ -0.29 Cr",
+    "Net Worth (Mar 2026): ₹ -1.51 Cr",
+    "Borrowings (Mar 2026): ₹ 2.65 Cr",
+    "Cash & Bank (Mar 2026): ₹ 0.25 Cr",
+  ]);
+}
+
+async function reqFund003A2() {
+  await openCompany("NSE:PETWENTY");
+  expect(summaryRows()).toContain("Net Profit (TTM): ₹ 50.00 Cr");
+  expect(summaryRows()).toContain("Stock P/E: 20.00");
+}
+
+async function reqFund003A3() {
+  /** The page's observer, stubbed: the test says which sections are in view. */
+  const observers: { callback: IntersectionObserverCallback; targets: Element[] }[] = [];
+  class StubObserver {
+    targets: Element[] = [];
+    constructor(callback: IntersectionObserverCallback) {
+      observers.push({ callback, targets: this.targets });
+    }
+    observe(el: Element) {
+      this.targets.push(el);
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  vi.stubGlobal("IntersectionObserver", StubObserver);
+  try {
+    await openCompany("BSE:506906");
+    const tabs = () => [...page()!.querySelectorAll<HTMLAnchorElement>("nav[aria-label=Sections] a")];
+    const currentTabs = () => tabs().filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.textContent);
+    expect(currentTabs()).toEqual(["Summary"]);
+    const o = observers[observers.length - 1];
+    expect(o.targets.map((t) => t.id)).toEqual(["summary", "quarters", "pl", "bs", "cf", "ratios"]);
+
+    // The Balance Sheet scrolls into view; the Summary scrolls out.
+    const entry = (id: string, isIntersecting: boolean) =>
+      ({ target: page()!.querySelector(`#${id}`)!, isIntersecting }) as IntersectionObserverEntry;
+    o.callback([entry("summary", false), entry("bs", true)], {} as IntersectionObserver);
+
+    expect(currentTabs()).toEqual(["Balance Sheet"]);
+    const bs = tabs().find((a) => a.textContent === "Balance Sheet")!;
+    expect(bs.classList.contains("company-nav-tab-active")).toBe(true);
+    expect(tabs().filter((a) => a.classList.contains("company-nav-tab-active"))).toEqual([bs]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
+describe("REQ-FUND-003 the header and Summary show the company's key values", () => {
+  it("REQ-FUND-003.A1 Saptak: header price line, actions, section nav and the eight Summary values", reqFund003A1);
+  it("REQ-FUND-003.A2 market cap 1000 and TTM net profit 50: Stock P/E 20.00", reqFund003A2);
+  it("REQ-FUND-003.A3 the Balance Sheet scrolled into view is the current nav entry", reqFund003A3);
 });

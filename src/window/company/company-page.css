@@ -1,0 +1,103 @@
+/* The Company page's header, section nav and Summary (REQ-FUND-003): values from specs/fundamentals-view.design.md. */
+
+/* Company header: the name, price and listing line on the left, the actions on the right */
+.company-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.company-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.company-price {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.company-listing {
+  color: #9096a1;
+}
+
+.company-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.company-action {
+  font: inherit;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+  height: 44px;
+  padding: 0 16px;
+  border: 1px solid #2e3138;
+  border-radius: 6px;
+}
+
+.company-action.company-action-primary {
+  padding: 0 18px;
+  border: 0;
+  background: #2962ff;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* Section nav */
+.company-nav {
+  display: flex;
+  gap: 22px;
+  overflow-x: auto;
+  border-bottom: 1px solid #222429;
+}
+
+.company-nav-tab {
+  padding: 12px 2px;
+  text-decoration: none;
+  white-space: nowrap;
+  color: #9096a1;
+}
+
+.company-nav-tab:hover {
+  color: #a9c5ff;
+}
+
+.company-nav-tab.company-nav-tab-active {
+  color: #d1d4dc;
+  font-weight: 600;
+  border-bottom: 2px solid #7aa7ff;
+}
+
+/* Summary */
+.company-summary {
+  background: #131416;
+  border: 1px solid #222429;
+  border-radius: 8px;
+  padding: 10px 24px 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  column-gap: 40px;
+}
+
+.summary-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #222429;
+}
+
+.summary-label {
+  color: #9096a1;
+}
+
+.summary-value {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}

@@ -6,15 +6,11 @@
 import { Match, Show, Switch, type JSX } from "solid-js";
 import type { CompanyState } from "../../data/company-store";
 import { CompanyDataNotice } from "./CompanyDataNotice";
-import { availableBases } from "./derive";
+import { CompanyHeader } from "./CompanyHeader";
+import { openingBasis } from "./derive";
+import { SectionNav } from "./SectionNav";
 import { StatementSections } from "./StatementSections";
-import type { CompanyFundamentals } from "./types";
-
-/** The company row the page names: the one of the basis the tables open on. */
-function companyName(data: CompanyFundamentals): string {
-  const basis = availableBases(data)[0];
-  return (data.companies.find((c) => c.basis === basis) ?? data.companies[0])?.company_name ?? "";
-}
+import { SummaryCard } from "./SummaryCard";
 
 function Status(props: { text: string }) {
   return (
@@ -50,11 +46,10 @@ export function CompanyPage(props: { symbol: string | null; load: CompanyState; 
             <Match when={props.load.status === "ok" && props.load}>
               {(l) => (
                 <>
-                  {/* The company header: its name here; the price line and the actions are REQ-FUND-003 / -006. */}
-                  <div class="company-header">
-                    <h1 class="company-name" data-no-translate>{companyName(l().data)}</h1>
-                  </div>
-                  {/* Section nav and Summary (REQ-FUND-003) and the Price chart (REQ-FUND-004) mount here. */}
+                  <CompanyHeader data={l().data} symbol={props.symbol ?? ""} />
+                  <SectionNav />
+                  <SummaryCard data={l().data} basis={openingBasis(l().data)} />
+                  {/* The Price chart (REQ-FUND-004) mounts here. */}
                   <StatementSections data={l().data} />
                 </>
               )}

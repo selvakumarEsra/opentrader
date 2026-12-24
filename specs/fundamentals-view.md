@@ -189,6 +189,12 @@ implementations:
   - src/window/company/CompanyHeader.tsx:CompanyHeader
   - src/window/company/SummaryCard.tsx:SummaryCard
   - src/window/company/derive.ts:summaryValues
+  - src/window/company/SectionNav.tsx:SectionNav
+
+verifies:
+  - src/window/company/__tests__/company-page.e2e.test.ts:reqFund003A1
+  - src/window/company/__tests__/company-page.e2e.test.ts:reqFund003A2
+  - src/window/company/__tests__/company-page.e2e.test.ts:reqFund003A3
 
 ## Acceptance
 <!-- id: REQ-FUND-003.A1 -->
