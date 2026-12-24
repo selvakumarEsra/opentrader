@@ -190,7 +190,7 @@ Each table:
 - has one column per period, oldest first, headed `Mon YYYY` through `src/i18n/format.ts`;
 - scrolls sideways below 900 px.
 
-A missing value shows a muted "—". Totals rows (Operating Profit, Net Profit, Total Liabilities, Total Assets, Net Cash Flow) are bold. All money values have 2 decimals and percentages are whole.
+A period with no value for any of the table's lines shows a muted "—" in every row. Inside a period that has values, a line with no value counts as 0 (the data leaves zero lines out), as the design shows for Saptak's 2018 Other Income and Interest. Totals rows (Operating Profit, Net Profit, Total Liabilities, Total Assets, Net Cash Flow) are bold. All money values have 2 decimals and percentages are whole.
 
 - **Quarterly Results** has the latest 10 quarters and the rows Sales, Expenses, **Operating Profit**, OPM %, Other Income, Interest, Depreciation, Profit before tax, Tax %, **Net Profit**.
 - **Profit & Loss** has one column per year plus **TTM**, and the same rows plus Dividend Payout %. The annual rows are computed as:
@@ -237,6 +237,8 @@ implementations:
 - For the Saptak fixture, Ratios shows Debtor Days 319 for Mar 2017 and — for Mar 2020, where Sales is 0.
 <!-- id: REQ-FUND-005.A3 -->
 - For the POLYCAB fixture, Profit & Loss Sales for Mar 2026 is 28,883.79 and Quarterly Sales for Sep 2026 is 9,898.90.
+<!-- id: REQ-FUND-005.A5 -->
+- For the Saptak fixture, Quarterly Results shows "—" in every row for Jun, Sep and Dec 2024, which have no data. Profit & Loss Mar 2018 shows Other Income 0.00, a line absent from that year's data.
 <!-- id: REQ-FUND-005.A4 -->
 - A fixture with only standalone data shows "Standalone Figures in Rs. Crores" and no "View Consolidated" link. A fixture with both bases switches every table when the link is used.
 
