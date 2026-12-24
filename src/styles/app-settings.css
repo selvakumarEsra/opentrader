@@ -655,3 +655,8 @@
 .app-settings-plugin-entry .app-settings-btn { flex: none; white-space: nowrap; }
 .app-settings-plugin-map-row { display: flex; align-items: center; gap: 8px; }
 .app-settings-plugin-map-row .app-settings-input { flex: 1; min-width: 0; }
+
+/* Company data (CompanyDataTab.tsx) */
+.app-settings-company-data-note { margin-inline: 0; }
+.app-settings-company-data-actions { display: flex; gap: 8px; }
+.app-settings-company-data-ok { font-size: 13px; color: var(--color-content-secondary-neutral); }
