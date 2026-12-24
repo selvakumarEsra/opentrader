@@ -11,7 +11,7 @@ import { closeCompany, companyStore, connectCompanyCommand, isIndianSymbol } fro
 import { emitAppEvent } from "../../../data/app-events";
 import { DialogHost } from "../../../components/Dialogs";
 import { CompanyArea } from "../CompanyArea";
-import { annualRows, cellText } from "../derive";
+import { annualRows, cellText, summaryValues } from "../derive";
 import type { CompanyFundamentals } from "../types";
 import { peTwenty } from "./fixtures/pe-twenty";
 import { polycab } from "./fixtures/polycab";
@@ -245,46 +245,55 @@ async function reqFund003A2() {
 }
 
 async function reqFund003A3() {
-  /** The page's observer, stubbed: the test says which sections are in view. */
-  const observers: { callback: IntersectionObserverCallback; targets: Element[] }[] = [];
-  class StubObserver {
-    targets: Element[] = [];
-    constructor(callback: IntersectionObserverCallback) {
-      observers.push({ callback, targets: this.targets });
-    }
-    observe(el: Element) {
-      this.targets.push(el);
-    }
-    unobserve() {}
-    disconnect() {}
-    takeRecords() {
-      return [];
-    }
-  }
-  vi.stubGlobal("IntersectionObserver", StubObserver);
-  try {
-    await openCompany("BSE:506906");
-    const tabs = () => [...page()!.querySelectorAll<HTMLAnchorElement>("nav[aria-label=Sections] a")];
-    const currentTabs = () => tabs().filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.textContent);
-    expect(currentTabs()).toEqual(["Summary"]);
-    const o = observers[observers.length - 1];
-    expect(o.targets.map((t) => t.id)).toEqual(["summary", "quarters", "pl", "bs", "cf", "ratios"]);
+  await openCompany("BSE:506906");
+  const scroller = page()!.closest<HTMLElement>(".company-page") ?? page()!;
+  const tabs = () => [...page()!.querySelectorAll<HTMLAnchorElement>("nav[aria-label=Sections] a")];
+  const currentTabs = () => tabs().filter((a) => a.getAttribute("aria-current") === "true").map((a) => a.textContent);
+  expect(currentTabs()).toEqual(["Summary"]);
 
-    // The Balance Sheet scrolls into view; the Summary scrolls out.
-    const entry = (id: string, isIntersecting: boolean) =>
-      ({ target: page()!.querySelector(`#${id}`)!, isIntersecting }) as IntersectionObserverEntry;
-    o.callback([entry("summary", false), entry("bs", true)], {} as IntersectionObserver);
+  // A 600 px scroll area; the sections laid out so the Balance Sheet heading sits 100 px from its top, filling the
+  // screen, while the end of the tall Profit & Loss section is still in the top half.
+  const tops: Record<string, number> = { summary: -2400, chart: -2000, quarters: -1500, pl: -900, bs: 100, cf: 1200, ratios: 1800 };
+  const rect = (top: number) => ({ top, bottom: top + 500, left: 0, right: 0, width: 0, height: 500, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+  vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(rect(0));
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+  for (const [id, top] of Object.entries(tops)) {
+    const el = page()!.querySelector<HTMLElement>(`#${id}`);
+    if (el) vi.spyOn(el, "getBoundingClientRect").mockReturnValue(rect(top));
+  }
+  try {
+    scroller.dispatchEvent(new Event("scroll"));
 
     expect(currentTabs()).toEqual(["Balance Sheet"]);
     const bs = tabs().find((a) => a.textContent === "Balance Sheet")!;
     expect(bs.classList.contains("company-nav-tab-active")).toBe(true);
     expect(tabs().filter((a) => a.classList.contains("company-nav-tab-active"))).toEqual([bs]);
   } finally {
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   }
 }
 
+/** A Summary value with a missing input is "—", never 0 or a partial sum. */
+function summaryMissingInputs() {
+  const base = saptak as CompanyFundamentals;
+  const without = (statement: string, item: string, last: boolean) => {
+    const d = structuredClone(base);
+    const rows = d.financials.standalone![statement as "balance_sheet"]!;
+    const ends = rows.filter((r) => r.item === item).map((r) => r.period_end).sort();
+    const drop = last ? ends[ends.length - 1] : ends[ends.length - 2];
+    d.financials.standalone![statement as "balance_sheet"] = rows.filter((r) => !(r.item === item && r.period_end === drop));
+    return summaryValues(d, "standalone");
+  };
+  expect(without("balance_sheet", "borrowings", true).borrowings).toBeNull();
+  expect(without("balance_sheet", "cash_and_bank", true).cash).toBeNull();
+  expect(without("balance_sheet", "reserves", true).netWorth).toBeNull();
+  const gap = without("results_quarterly", "net_profit", false);
+  expect(gap.ttmProfit).toBeNull();
+  expect(gap.pe).toBeNull();
+}
+
 describe("REQ-FUND-003 the header and Summary show the company's key values", () => {
+  it("a Summary value with a missing input is — (borrowings, cash, reserves, a quarter's net profit)", summaryMissingInputs);
   it("REQ-FUND-003.A1 Saptak: header price line, actions, section nav and the eight Summary values", reqFund003A1);
   it("REQ-FUND-003.A2 market cap 1000 and TTM net profit 50: Stock P/E 20.00", reqFund003A2);
   it("REQ-FUND-003.A3 the Balance Sheet scrolled into view is the current nav entry", reqFund003A3);

@@ -140,9 +140,19 @@ describe("REQ-FUND-003 Summary values", () => {
     const zero: CompanyFundamentals = {
       ...empty,
       companies: [{ ...saptak.companies[0], market_cap: 100 }],
-      financials: { standalone: { results_quarterly: [{ item: "net_profit", period_end: "2026-09-30", value: 0, unit: "inr_crore" }] } },
+      financials: {
+        standalone: {
+          results_quarterly: ["2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"].map((period_end, i) => ({
+            item: "net_profit", period_end, value: [1, -1, 2, -2][i], unit: "inr_crore",
+          })),
+        },
+      },
     };
     expect(summaryValues(zero, "standalone").ttmProfit).toBe(0);
     expect(summaryValues(zero, "standalone").pe).toBeNull();
+    // Fewer than four quarters stored: no TTM, rather than a partial sum.
+    const three = structuredClone(zero);
+    three.financials.standalone!.results_quarterly = three.financials.standalone!.results_quarterly!.slice(1);
+    expect(summaryValues(three, "standalone").ttmProfit).toBeNull();
   });
 });

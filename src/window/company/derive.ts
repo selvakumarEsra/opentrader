@@ -313,39 +313,38 @@ export function companyRow(data: CompanyFundamentals, basis: Basis): CompanyRow 
 
 const known = (v: unknown): Cell => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-const SUMMARY_BALANCE_LINES: Line[] = [
-  { label: "Net Worth", kind: "money", at: (g) => g("equity_share_capital") + g("reserves") },
-  stored("Borrowings", "borrowings"),
-  stored("Cash & Bank", "cash_and_bank"),
-];
-/** The balance sheet's lines, the Balance Sheet table's and the Ratios table's: a year has a balance sheet when any is stored. */
-const SUMMARY_BALANCE_SOURCES: Sources = [
-  ["balance_sheet", [...BALANCE_SOURCES[0][1], "receivables", "inventory", "cash_and_bank"]],
-];
+/** A stored value of one item at one month, or null: the Summary shows "—" for a missing input, never 0. */
+function storedAt(lines: Lines, statement: Statement, item: string, month: number | undefined): Cell {
+  if (month === undefined) return null;
+  return lines.get(statement)?.get(item)?.get(month) ?? null;
+}
 
 /**
- * The Summary's figures for one basis. TTM net profit is the Profit & Loss TTM figure; the balance sheet figures are
- * the latest year's, by the tables' rule (a year without a balance sheet is "—", a line missing inside one is 0).
- * Stock P/E is market cap ÷ TTM net profit, "—" when that profit is zero or negative.
+ * The Summary's figures for one basis. Unlike the tables (where a line missing inside a period with data counts as 0),
+ * a Summary value whose inputs are not all stored is "—", never 0 or a partial sum:
+ * - Net Profit (TTM): net profit of the latest four quarters, each of the four stored;
+ * - Net Worth: equity capital + reserves, Borrowings, Cash & Bank: the latest year's stored values.
  */
 export function summaryValues(data: CompanyFundamentals, basis: Basis): SummaryValues {
   const lines = linesOf(data, basis);
   const row = companyRow(data, basis);
   const marketCap = known(row?.market_cap);
-  const ttmProfit = ttmColumn(lines)[QUARTER_LINES.findIndex((l) => l.label === "Net Profit")];
+  const quarters = quarterMonths(lines).slice(-4);
+  const profits = quarters.map((m) => storedAt(lines, "results_quarterly", "net_profit", m));
+  const ttmProfit = quarters.length === 4 && profits.every((p) => p !== null) ? profits.reduce<number>((a, p) => a + (p ?? 0), 0) : null;
   const years = annualMonths(lines);
   const last = years.length > 0 ? years[years.length - 1] : undefined;
-  const [netWorth, borrowings, cash] =
-    last === undefined ? [null, null, null] : column(lines, SUMMARY_BALANCE_SOURCES, SUMMARY_BALANCE_LINES, [last]);
+  const equity = storedAt(lines, "balance_sheet", "equity_share_capital", last);
+  const reserves = storedAt(lines, "balance_sheet", "reserves", last);
   return {
     marketCap,
     price: known(row?.current_price),
     faceValue: known(row?.face_value),
     pe: ttmProfit !== null && ttmProfit > 0 ? ratio(marketCap, ttmProfit) : null,
     ttmProfit,
-    netWorth,
-    borrowings,
-    cash,
+    netWorth: equity === null || reserves === null ? null : equity + reserves,
+    borrowings: storedAt(lines, "balance_sheet", "borrowings", last),
+    cash: storedAt(lines, "balance_sheet", "cash_and_bank", last),
     periodLabel: last === undefined ? null : periodHeader(last),
   };
 }

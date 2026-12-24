@@ -190,6 +190,11 @@ implementations:
   - src/window/company/SummaryCard.tsx:SummaryCard
   - src/window/company/derive.ts:summaryValues
   - src/window/company/SectionNav.tsx:SectionNav
+  - src/window/company/derive.ts:summaryText
+  - src/window/company/derive.ts:companyRow
+  - src/window/company/derive.ts:openingBasis
+  - src/window/company/derive.ts:ttmColumn
+  - src/window/company/CompanyPage.tsx:CompanyPage
 
 verifies:
   - src/window/company/__tests__/company-page.e2e.test.ts:reqFund003A1

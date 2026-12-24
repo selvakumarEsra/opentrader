@@ -2,8 +2,8 @@
  * The Company page's section nav (specs/fundamentals-view.md REQ-FUND-003): one tab per section, each scrolling to
  * its section; the section in view is the current tab (bold, #7aa7ff underline, aria-current).
  *
- * The section in view is the first one, in page order, crossing the top half of the page's scroll area, as an
- * IntersectionObserver reports it; where there is none, a scroll listener measures the sections instead.
+ * The section in view is the last one, in page order, whose top has reached the middle of the page's scroll area
+ * (measured on every scroll, so a tall section above one that has taken the screen does not stay current).
  */
 import { createSignal, For, onCleanup, onMount } from "solid-js";
 import "./company-page.css";
@@ -35,32 +35,16 @@ export function SectionNav() {
 
   onMount(() => {
     const scroller = nav.closest<HTMLElement>(".company-page");
-    const found = sections();
-    if (typeof IntersectionObserver === "function") {
-      const inView = new Set<Element>();
-      const observer = new IntersectionObserver(
-        (entries) => {
-          for (const e of entries) {
-            if (e.isIntersecting) inView.add(e.target);
-            else inView.delete(e.target);
-          }
-          const first = found.find((s) => inView.has(s.el));
-          if (first) setCurrent(first.id);
-        },
-        { root: scroller, rootMargin: "0px 0px -50% 0px" },
-      );
-      for (const s of found) observer.observe(s.el);
-      onCleanup(() => observer.disconnect());
-    } else if (scroller) {
-      const onScroll = () => {
-        const top = scroller.getBoundingClientRect().top + scroller.clientHeight / 2;
-        const passed = found.filter((s) => s.el.getBoundingClientRect().top <= top);
-        const last = passed[passed.length - 1];
-        if (last) setCurrent(last.id);
-      };
-      scroller.addEventListener("scroll", onScroll, { passive: true });
-      onCleanup(() => scroller.removeEventListener("scroll", onScroll));
-    }
+    if (!scroller) return;
+    // Seven rectangles a scroll: measured at once, no throttling needed.
+    const onScroll = () => {
+      const middle = scroller.getBoundingClientRect().top + scroller.clientHeight / 2;
+      const passed = sections().filter((s) => s.el.getBoundingClientRect().top <= middle);
+      const last = passed[passed.length - 1];
+      if (last) setCurrent(last.id);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    onCleanup(() => scroller.removeEventListener("scroll", onScroll));
   });
 
   const go = (event: MouseEvent, id: SectionId) => {
