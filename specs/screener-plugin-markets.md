@@ -21,8 +21,14 @@ The others are empty for it. Zerodha's API has quotes but no fundamentals (no ma
 India's technical columns are computed on this computer from the daily bars in the Zerodha plugin's bar store
 (REQ-INDIA-003). moomoo's snapshot has quotes and some fundamentals.
 
+Update (owner, 25/12/2026): the filters follow the chosen market. For India, Mkt cap uses AMFI's official
+categories in ₹ crore and Index offers the NSE and BSE indexes, all from the owner's market data hub (market-data-hub
+`specs/india-screener-reference.md`, ISR-DOC); two India
+filters are added, Segment (NSE, BSE, SME) and Instrument (equity, ETF, bond/debenture, REIT/InvIT). The India
+market stays cash-only (REQ-SCREEN-MKT-006 to REQ-SCREEN-MKT-010).
+
 Out of scope:
-- Fundamentals for India.
+- Fundamentals for India, except the market cap the India filters need (REQ-SCREEN-MKT-007).
 - Technical ratings (Recommend.*) and candlestick patterns for plugin markets.
 - Markets of other plugins (dhan).
 - Alerts and watchlist pages built on a plugin market.
@@ -188,3 +194,124 @@ verifies:
 - With OpenD closed, the last rows stay and the status says OpenD is not connected. When OpenD is back, the rows refresh without reopening the screener.
 <!-- id: REQ-SCREEN-MKT-005.A4 -->
 - The existing USA market's rows and columns are unchanged with the moomoo plugin enabled.
+
+<!-- id: REQ-SCREEN-MKT-006 -->
+## The filters MUST offer the chosen market's own choices
+
+A filter whose choices depend on the market (Mkt cap's bands, Index's list, Segment, Instrument) shows the choices
+of the market picked in the Market pill. USA keeps today's choices. A filter with no choice in a market, such as
+Index for USA (moomoo), is not offered there. Switching the market drops a filter value that the new market does not
+have, and the filter row says it was cleared; a value both markets have (a Price range, Chg %) stays. Money values
+show the market's currency.
+
+implementations:
+  - src/window/screener/FilterPills.tsx:FilterPills
+  - src/window/screener/FilterEditor.tsx:FilterEditor
+  - src/data/screener-catalog.ts:COLUMNS
+  - src/data/screener-store.ts:screenerStore
+
+## Acceptance
+<!-- id: REQ-SCREEN-MKT-006.A1 -->
+- With USA picked, Index lists S&P 500 … Russell 1000 and Mkt cap lists Mega … Nano in USD, as today.
+<!-- id: REQ-SCREEN-MKT-006.A2 -->
+- Picking India changes Index to the India list (REQ-SCREEN-MKT-008) and Mkt cap to its bands (REQ-SCREEN-MKT-007), and shows the Segment and Instrument filters.
+<!-- id: REQ-SCREEN-MKT-006.A3 -->
+- With Index = S&P 500 and Price ≥ 100 on USA, switching to India clears the Index value (the row says so) and keeps Price ≥ 100, read in INR.
+<!-- id: REQ-SCREEN-MKT-006.A4 -->
+- A saved India screen reopens with its India filter values.
+
+<!-- id: REQ-SCREEN-MKT-007 -->
+## India's Mkt cap filter MUST use AMFI's official cap categories, in ₹ crore
+
+India rows carry each company's market capitalization and its AMFI category, both from the hub's India screener
+reference (market-data-hub REQ-ISR-004), read when the India market opens. The Mkt cap column shows the market cap in
+₹ crore.
+
+The filter's presets are AMFI's categories from its latest half-yearly list (owner decision, 25/12/2026: AMFI's list,
+not a rank computed from live market caps):
+- **Large cap**: AMFI's Large Cap (ranks 1 to 100);
+- **Mid cap**: AMFI's Mid Cap (101 to 250);
+- **Small cap**: AMFI's Small Cap (251 and after).
+
+The filter names the list's period ("AMFI, Jul–Dec 2026"). A company's NSE and BSE rows share its category. A custom
+range in ₹ crore stays possible. A row without a category matches no preset; a row without a market cap matches no
+range.
+
+implementations:
+  - src/data/screener-catalog.ts:COLUMNS
+  - src/window/screener/FilterEditor.tsx:FilterEditor
+  - src-tauri/src/hub.rs:hub_status
+
+## Acceptance
+<!-- id: REQ-SCREEN-MKT-007.A1 -->
+- With India picked, Mkt cap offers Large cap, Mid cap and Small cap, names the AMFI period, and offers no Mega, Micro or Nano.
+<!-- id: REQ-SCREEN-MKT-007.A2 -->
+- Large cap matches exactly the rows the hub marks `large`; with Primary listing off, a company's BSE row matches when its NSE row does.
+<!-- id: REQ-SCREEN-MKT-007.A3 -->
+- A custom range of ₹20,000 Cr to ₹1,00,000 Cr matches the rows in that range, and the Mkt cap cells read in ₹ crore.
+<!-- id: REQ-SCREEN-MKT-007.A4 -->
+- A row the hub gives no category is in no preset; a row with no market cap has an empty Mkt cap cell.
+
+<!-- id: REQ-SCREEN-MKT-008 -->
+## India's Index filter MUST offer the NSE and BSE indexes, with members from the hub
+
+For India, Index lists, in this order: NIFTY 50, NIFTY Next 50, NIFTY 100, NIFTY 200, NIFTY 500, NIFTY Midcap 150,
+NIFTY Smallcap 250, SENSEX, BSE 100 and BSE 500. Each index's members are read from the hub's India screener
+reference (market-data-hub REQ-ISR-003, REQ-ISR-004). A stock matches the indexes it is a member of; checking several
+indexes matches a member of any of them. The Index column lists a row's indexes by name. With the hub not set, the
+filter says to set it in Settings > Market data hub and matches nothing.
+
+implementations:
+  - src/data/screener-catalog.ts:COLUMNS
+  - src/window/screener/FilterEditor.tsx:FilterEditor
+  - src-tauri/src/hub.rs:hub_status
+
+## Acceptance
+<!-- id: REQ-SCREEN-MKT-008.A1 -->
+- With India picked, Index lists the ten indexes above, and no US index.
+<!-- id: REQ-SCREEN-MKT-008.A2 -->
+- Checking NIFTY 50 matches the 50 members the hub lists; checking NIFTY 50 and SENSEX matches the members of either.
+<!-- id: REQ-SCREEN-MKT-008.A3 -->
+- NSE:RELIANCE's Index cell reads its indexes, NIFTY 50 among them.
+<!-- id: REQ-SCREEN-MKT-008.A4 -->
+- With no hub token, the Index filter shows the setup message with an Open Settings button.
+
+<!-- id: REQ-SCREEN-MKT-009 -->
+## India MUST offer a Segment filter: NSE, BSE and SME
+
+For India, a **Segment** filter (and column) gives each row's segment: **NSE** or **BSE** for the main boards, **SME**
+for a stock on an exchange's SME platform (NSE Emerge, BSE SME). Checking several segments matches any of them.
+The segment comes from the hub's India screener reference: its exchange, and its board `sme` (market-data-hub
+REQ-ISR-001). The filter is offered for
+India only.
+
+implementations:
+  - src/data/screener-catalog.ts:COLUMNS
+  - plugins/zerodha/src/screen.rs:member
+
+## Acceptance
+<!-- id: REQ-SCREEN-MKT-009.A1 -->
+- Segment = NSE matches `NSE:RELIANCE` and not `BSE:RELIANCE`; Segment = SME matches only SME-platform stocks.
+<!-- id: REQ-SCREEN-MKT-009.A2 -->
+- The Segment filter is not offered with USA or USA (moomoo) picked.
+
+<!-- id: REQ-SCREEN-MKT-010 -->
+## India MUST offer an Instrument filter by kind of security
+
+For India, an **Instrument** filter (and column) gives each row's kind: **Equity**, **ETF**, **Bond / debenture** or
+**REIT / InvIT**. The kind comes from the hub's India screener reference (market-data-hub REQ-ISR-001, its `kind`;
+REIT and InvIT both show as REIT / InvIT). A row of unknown kind, or one the hub does not list, shows "—" and matches no kind. Rows are matched to the
+hub's by exchange and symbol (`symbol` on NSE, `bse_symbol` on BSE). The India market still lists cash
+instruments only: no futures, options, commodities or currency (REQ-SCREEN-MKT-003).
+
+implementations:
+  - src/data/screener-catalog.ts:COLUMNS
+  - plugins/zerodha/src/screen.rs:member
+
+## Acceptance
+<!-- id: REQ-SCREEN-MKT-010.A1 -->
+- Instrument = Equity matches `NSE:RELIANCE` and not `NSE:NIFTYBEES` (an ETF).
+<!-- id: REQ-SCREEN-MKT-010.A2 -->
+- Instrument = Bond / debenture matches `BSE:0360OPL27`; Instrument = Equity does not.
+<!-- id: REQ-SCREEN-MKT-010.A3 -->
+- No `NFO:`, `MCX:` or `CDS:` row is listed whatever the Instrument filter.

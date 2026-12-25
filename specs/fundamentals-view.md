@@ -23,7 +23,12 @@ wide). Its parts are:
 
 The page is opened from the main menu's **Markets**: pick a market (India), then click a company's name
 (REQ-FUND-VIEW-011). A stock's name in the Stock Screener's India market opens it too (REQ-FUND-VIEW-003). The page
-shows in the chart's place, and "← Chart" brings the chart back.
+opens in its own tab, named after the stock, next to the chart tabs (REQ-FUND-VIEW-013); the chart tabs stay as they
+were.
+
+Update (owner, 25/12/2026): the page moved from the chart's place to its own app tab. Decisions: the tab reads the
+ticker; company tabs are restored with the window's tabs; a company tab keeps the screener and right rail of the tab
+it was opened from; Open chart shows the stock in the chart tab the page was opened from.
 
 **Data.** The values come from the owner's market data hub. The hub fetches them weekly into its tables
 `fundamentals_company` and `fundamentals_financials` (market-data-hub `specs/screener-fundamentals.md`,
@@ -135,19 +140,17 @@ verifies:
 - A `null` company value (for example `market_cap`) arrives as `null`, never as 0.
 
 <!-- id: REQ-FUND-VIEW-003 -->
-## Clicking a stock's name in the Screener's India market MUST open its company page in the chart's place
+## Clicking a stock's name in the Screener's India market MUST open its company page in a tab of its own
 
 In the Stock Screener table, when the market is India (REQ-SCREEN-MKT-001), a stock's **name text** opens its
 company page. It is styled as a link: underlined on hover, with a pointer cursor. A click anywhere else on the row
 keeps today's behaviour, switching the chart to that symbol. In USA and the other markets the name is plain text,
 as it is today.
 
-The page takes the place of the chart canvas. The header toolbar, the drawing toolbar, the bottom bar and the right
-rail stay. The chart is kept alive underneath, not rebuilt, so going back is instant and loses
-nothing.
-
-**"← Chart"** at the top of the page closes it and shows the chart again, unchanged. Esc does the same when focus is
-in the page. Clicking another India name while the page is open shows that company in the same page.
+The page opens in a new tab of the window's tab strip, placed right after the tab the click came from, and that tab
+becomes the active one. The chart tab the click came from is not changed: same symbol, interval, drawings and
+indicators, its bars not reloaded. A company already open in a tab of this window is not opened twice: its tab
+becomes the active one. Another company opens another tab.
 
 The page states the loading and failure outcomes of REQ-FUND-VIEW-002 in place, never as a blank page.
 
@@ -155,17 +158,17 @@ implementations:
   - src/window/screener/ScreenerTable.tsx:ScreenerTable
   - src/window/screener/ScreenerPanel.tsx:ScreenerPanel
   - src/data/company-page.ts:openCompanyPage
-  - src/data/company-page.ts:closeCompanyPage
+  - src/window/shell/app-tabs.ts:createAppTabs
   - src/window/company/CompanyPage.tsx:CompanyPage
   - src/App.tsx:App
 
 ## Acceptance
 <!-- id: REQ-FUND-VIEW-003.A1 -->
-- With the Screener on India, clicking "Polycab India Ltd" opens Polycab's company page in the chart pane. Clicking the same row's price cell switches the chart to NSE:POLYCAB and opens no page.
+- With the Screener on India, clicking "Polycab India Ltd" opens a new tab "POLYCAB" right after the current tab, showing Polycab's company page. Clicking the same row's price cell switches the chart to NSE:POLYCAB and opens no tab.
 <!-- id: REQ-FUND-VIEW-003.A2 -->
 - With the Screener on USA, a row's name is not a link, and clicking it switches the chart as before.
 <!-- id: REQ-FUND-VIEW-003.A3 -->
-- "← Chart" and Esc close the page. The chart shows the same symbol, interval, drawings and indicators as before, with no reload of its bars.
+- After opening Polycab's tab, the tab the click came from still shows the same symbol, interval, drawings and indicators, with no reload of its bars. Clicking "Polycab India Ltd" again switches to the existing POLYCAB tab: the window has one POLYCAB tab. Clicking another India name opens a second company tab.
 <!-- id: REQ-FUND-VIEW-003.A4 -->
 - Each outcome of REQ-FUND-VIEW-002 shows its own message in the page:
   - `not_configured` says to set the hub in Settings, with a button that opens that section;
@@ -175,6 +178,8 @@ implementations:
   - `unavailable` shows the hub's reference.
 <!-- id: REQ-FUND-VIEW-003.A5 -->
 - While the data loads, the page shows its header with the name from the screener row and a loading state in each section.
+<!-- id: REQ-FUND-VIEW-003.A6 -->
+- The page has no "← Chart" link and Esc does not close it: the tab closes like any tab (REQ-FUND-VIEW-013).
 
 <!-- id: REQ-FUND-VIEW-004 -->
 ## The header and Summary MUST show the company's profile and key figures
@@ -349,7 +354,8 @@ implementations:
 
 - **Add to watchlist** adds the listing (`EXCHANGE:SYMBOL`) to the active watchlist, through the watchlist store's
   `addSymbols`. When the listing is already there, the button reads "In watchlist" and is disabled.
-- **Open chart** closes the page and switches the active chart to the listing, at its current interval.
+- **Open chart** switches to the chart tab the page was opened from and shows the listing there, at that chart's
+  interval. When that tab is gone, the window's first chart tab is used. The company tab stays open.
 - **Export to Excel** saves an `.xlsx` workbook named `<code> fundamentals.xlsx` through the app's save flow
   (`saveFile`). It has one sheet per section: Summary, Quarters, Profit & Loss, Balance Sheet, Cash Flow and Ratios.
   Each sheet holds the values the page shows for the shown basis, the derived lines included, as numbers (not
@@ -365,7 +371,7 @@ implementations:
 <!-- id: REQ-FUND-VIEW-008.A1 -->
 - Add to watchlist on NSE:POLYCAB adds one row to the active watchlist. Clicking again is not possible: the button reads "In watchlist".
 <!-- id: REQ-FUND-VIEW-008.A2 -->
-- Open chart on BSE:506906 shows the chart with BSE:506906 at the interval it had before.
+- Open chart on BSE:506906's tab, opened from a chart tab on 1W, makes that chart tab active showing BSE:506906 on 1W; the BSE:506906 tab is still in the strip.
 <!-- id: REQ-FUND-VIEW-008.A3 -->
 - The exported workbook for the design's sample has 6 sheets. Its Profit & Loss sheet has Sales for Mar 2018 as the number 1.33, and an empty cell where the page shows "—".
 
@@ -450,7 +456,7 @@ verifies:
 
 ## Acceptance
 <!-- id: REQ-FUND-VIEW-011.A1 -->
-- Against a hub listing `BSE:ADVPETR-B` and `NSE:POLYCAB`, Markets › India shows "2 companies", ADVANCE PETROCHEMICALS LTD first. Clicking POLYCAB INDIA LTD closes the dialog and shows NSE:POLYCAB's company page.
+- Against a hub listing `BSE:ADVPETR-B` and `NSE:POLYCAB`, Markets › India shows "2 companies", ADVANCE PETROCHEMICALS LTD first. Clicking POLYCAB INDIA LTD closes the dialog and opens NSE:POLYCAB's company page in its own tab (REQ-FUND-VIEW-003, REQ-FUND-VIEW-013).
 <!-- id: REQ-FUND-VIEW-011.A2 -->
 - Typing "poly" leaves POLYCAB INDIA LTD only, and so does "india ltd". Typing "advpetr" leaves ADVANCE PETROCHEMICALS LTD only, and "zzz" reads "Nothing matches this search".
 <!-- id: REQ-FUND-VIEW-011.A3 -->
@@ -488,3 +494,38 @@ verifies:
 - A hub answer with no `exchanges` field is read without error, and the page and the rows show no badges.
 <!-- id: REQ-FUND-VIEW-012.A4 -->
 - `["BSE", "NSE"]` is shown as `NSE`, `BSE`. Any other entry, and a repeat, is not shown.
+
+<!-- id: REQ-FUND-VIEW-013 -->
+## A company tab MUST read its ticker and behave as a tab of the window
+
+A company tab sits in the window's tab strip with the chart tabs:
+- **Label.** The listing's ticker (`POLYCAB`, `506906`), with the company's name as its tooltip. The tab has no chart:
+  the header toolbar, drawing toolbar and bottom bar of a chart are not shown for it.
+- **Panels.** It opens with the screener and right rail of the tab it was opened from, so the next company is one
+  click away. Each tab keeps its own panels after that, as chart tabs do.
+- **Close and reopen.** It closes like any tab (its ×, the tab menu, the close-tab hotkey) and comes back with
+  "Reopen closed tab".
+- **Restore.** The window's company tabs are saved with its tabs and come back when the app starts, in their place,
+  each reading its company again from the hub (the 30-minute cache of REQ-FUND-VIEW-002 applies).
+- **Not a chart.** A company tab is not duplicated and not moved to another window. [needs review: moving it to
+  another window could come later] It is never the window's only chart: closing the last chart tab of a window that
+  still has company tabs opens a new chart tab, as for an editor tab.
+
+implementations:
+  - src/window/shell/tabs.ts:loadTabs
+  - src/window/shell/tabs.ts:saveTabs
+  - src/window/shell/app-tabs.ts:createAppTabs
+  - src/window/company/CompanyPage.tsx:CompanyPage
+  - src/App.tsx:App
+
+## Acceptance
+<!-- id: REQ-FUND-VIEW-013.A1 -->
+- NSE:POLYCAB's tab reads "POLYCAB" and its tooltip "POLYCAB INDIA LTD". The tab shows no chart toolbars.
+<!-- id: REQ-FUND-VIEW-013.A2 -->
+- Opened from a chart tab with the screener open on India, the POLYCAB tab shows the same screener. Closing the screener in the POLYCAB tab leaves it open in the chart tab.
+<!-- id: REQ-FUND-VIEW-013.A3 -->
+- Closing the POLYCAB tab and choosing "Reopen closed tab" brings it back in the same place, showing Polycab.
+<!-- id: REQ-FUND-VIEW-013.A4 -->
+- With tabs [chart, POLYCAB, 506906] open, restarting the app shows the same three tabs in that order, and the active one is the same.
+<!-- id: REQ-FUND-VIEW-013.A5 -->
+- The tab menu of a company tab offers no Duplicate and no Move to new window, and dragging it out of the strip does not open a window.
