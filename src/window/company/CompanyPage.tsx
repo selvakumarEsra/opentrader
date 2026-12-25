@@ -1,13 +1,13 @@
 /*
  * The company page (specs/fundamentals-view.md): an Indian company's fundamentals from the owner's market data hub,
- * shown in the chart canvas's place when a stock's name is clicked in the Screener's India market. The chart stays
- * alive underneath; "← Chart" and Esc bring it back unchanged.
+ * shown in a tab of its own when a stock's name is clicked in the Screener's India market (REQ-FUND-VIEW-003). The
+ * tab closes like any tab (REQ-FUND-VIEW-013); "Open chart" shows the company in the chart tab it came from.
  *
  * Layout from the Claude Design artboard "Company fundamentals": header, section tabs, Summary tiles, the price
  * chart, then the Quarters, Profit & Loss, Balance Sheet, Cash Flow and Ratios tables. Every figure is computed from
  * the hub's raw values by src/data/company-fundamentals.ts.
  */
-import { createEffect, createMemo, createResource, createSignal, For, Match, on, onMount, Show, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, Show, Switch, type JSX } from "solid-js";
 import { commands, type HubFailure, type HubFundamentals } from "../../bindings";
 import {
   annualResults,
@@ -25,7 +25,7 @@ import {
   type Table,
 } from "../../data/company-fundamentals";
 import { companyWorkbook, summarySheet, tableSheet, XLSX_TYPE } from "../../data/company-export";
-import { closeCompanyPage, croreText, dayText, DASH, periodLabel, rupeeText, type OpenCompany } from "../../data/company-page";
+import { companyHeaderName, croreText, dayText, DASH, failureNote, periodLabel, rupeeText, type OpenCompany } from "../../data/company-page";
 import { saveFile } from "../../data/save-file";
 import { watchlistStore } from "../../data/watchlist-store";
 import { numberText } from "../../i18n/format";
@@ -87,7 +87,7 @@ export function CompanyPage(props: { company: OpenCompany; onOpenChart: (listing
   });
 
   const [exchange, code] = props.company.listing.includes(":") ? props.company.listing.split(":") : ["", props.company.listing];
-  const name = () => view()?.company?.company_name ?? props.company.name;
+  const name = () => companyHeaderName(view()?.company?.company_name, props.company);
 
   // Section tabs: scroll to a section; the section in view is highlighted (REQ-FUND-VIEW-004.A4).
   let scroller!: HTMLDivElement;
@@ -110,16 +110,6 @@ export function CompanyPage(props: { company: OpenCompany; onOpenChart: (listing
     setCurrent(at);
   };
 
-  // Esc closes the page when focus is in it (REQ-FUND-VIEW-003.A3).
-  let root!: HTMLDivElement;
-  onMount(() => root.focus());
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      closeCompanyPage();
-    }
-  };
-
   // Header buttons (REQ-FUND-VIEW-008).
   const inWatchlist = () => {
     const id = watchlistStore.activeId();
@@ -128,10 +118,7 @@ export function CompanyPage(props: { company: OpenCompany; onOpenChart: (listing
   const addToWatchlist = () => {
     watchlistStore.addSymbols([{ ticker: props.company.listing, short: code, last: "—", changePercent: "0.00%", prePostChange: "0.00%", flag: null }], null);
   };
-  const openChart = () => {
-    closeCompanyPage();
-    props.onOpenChart(props.company.listing);
-  };
+  const openChart = () => props.onOpenChart(props.company.listing);
   const exportExcel = () => {
     const v = view();
     if (!v) return;
@@ -183,11 +170,8 @@ export function CompanyPage(props: { company: OpenCompany; onOpenChart: (listing
   createEffect(on(() => props.company.listing, () => scroller && (scroller.scrollTop = 0), { defer: true }));
 
   return (
-    <div class="ot-company" ref={root} tabindex="-1" onKeyDown={onKey} data-name="company-page">
+    <div class="ot-company" data-name="company-page">
       <div class="ot-company-bar">
-        <button type="button" class="ot-company-back ot-company-link" data-name="company-back" onClick={closeCompanyPage}>
-          <span class="ot-flip-rtl">←</span> {translate("Chart")}
-        </button>
         <span class="ot-company-muted">{translate("Company")}</span>
         <span class="ot-company-strong" data-no-translate>{props.company.listing}</span>
         <span class="ot-company-badge">{translate("From your database")}</span>
@@ -238,6 +222,8 @@ export function CompanyPage(props: { company: OpenCompany; onOpenChart: (listing
             <Match when={failure()}>{(f) => <FailureNote failure={f()} />}</Match>
             <Match when={res.loading || view()}>
               <section class="ot-company-card ot-company-summary" data-section="summary">
+                {/* Every section says it is loading (REQ-FUND-VIEW-003.A5), the figures here too. */}
+                <Show when={view()} fallback={<div class="ot-company-loading ot-company-summary-loading">{translate("Loading…")}</div>}>
                 <Tile label={translate("Market Cap")} value={croreText(view()?.summary.marketCap ?? null)} />
                 <Tile label={translate("Current Price")} value={rupeeText(view()?.summary.currentPrice ?? null)} />
                 <Tile label={translate("Face Value")} value={rupeeText(view()?.summary.faceValue ?? null)} />
@@ -246,6 +232,7 @@ export function CompanyPage(props: { company: OpenCompany; onOpenChart: (listing
                 <Tile label={translateWith("Net Worth ({0})", yearLabel())} value={croreText(view()?.summary.netWorth ?? null)} />
                 <Tile label={translateWith("Borrowings ({0})", yearLabel())} value={croreText(view()?.summary.borrowings ?? null)} />
                 <Tile label={translateWith("Cash & Bank ({0})", yearLabel())} value={croreText(view()?.summary.cashAndBank ?? null)} />
+                </Show>
               </section>
 
               <section class="ot-company-card" data-section="chart">
@@ -283,31 +270,24 @@ function Tile(props: { label: string; value: string }) {
 
 /** Each outcome of REQ-FUND-VIEW-002 in its own words (REQ-FUND-VIEW-003.A4). */
 function FailureNote(props: { failure: HubFailure }) {
+  const note = () => failureNote(props.failure);
   return (
     <section class="ot-company-card ot-company-note" data-name={`company-failure-${props.failure.code}`}>
-      <Switch fallback={
-        <>
-          <p>{translate("The market data hub could not give this company's fundamentals.")}</p>
-          <Show when={props.failure.detail}>{(d) => <p class="ot-company-muted" data-no-translate>{d()}</p>}</Show>
-        </>
-      }>
-        <Match when={props.failure.code === "not_configured"}>
-          <p>{translate("Company fundamentals come from your market data hub. Set its address and token in Settings.")}</p>
-          <button type="button" class="ot-company-btn is-primary" data-name="company-open-settings" onClick={() => setAppSettingsTab("hub")}>
+      <p>{translate(note().text)}</p>
+      <Show when={note().reference}>{(d) => <p class="ot-company-muted" data-no-translate>{d()}</p>}</Show>
+      <Show when={note().settings}>
+        {(kind) => (
+          <button
+            type="button"
+            class="ot-company-btn"
+            classList={{ "is-primary": kind() === "primary" }}
+            data-name="company-open-settings"
+            onClick={() => setAppSettingsTab("hub")}
+          >
             {translate("Open Settings")}
           </button>
-        </Match>
-        <Match when={props.failure.code === "token_rejected"}>
-          <p>{translate("The market data hub refused the token. Replace it in Settings.")}</p>
-          <button type="button" class="ot-company-btn" onClick={() => setAppSettingsTab("hub")}>{translate("Open Settings")}</button>
-        </Match>
-        <Match when={props.failure.code === "no_data"}>
-          <p>{translate("No fundamentals stored for this company yet.")}</p>
-        </Match>
-        <Match when={props.failure.code === "market_not_enabled"}>
-          <p>{translate("Company fundamentals are for Indian companies only.")}</p>
-        </Match>
-      </Switch>
+        )}
+      </Show>
     </section>
   );
 }

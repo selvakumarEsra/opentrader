@@ -41,8 +41,6 @@
   cursor: pointer;
 }
 .ot-company-link:hover { text-decoration: underline; }
-.ot-company-back { padding: 12px 0; }
-
 .ot-company-muted { color: var(--color-content-secondary-neutral); }
 .ot-company-strong { font-weight: 600; }
 
@@ -125,6 +123,7 @@
 .ot-company-card-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
 .ot-company-caption { color: var(--color-content-secondary-neutral); }
 .ot-company-loading { color: var(--color-content-secondary-neutral); padding: 12px 0; }
+.ot-company-summary-loading { grid-column: 1 / -1; }
 .ot-company-note p { margin: 0; }
 .ot-company-note .ot-company-btn { align-self: flex-start; }
 

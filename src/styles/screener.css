@@ -284,6 +284,13 @@
 .scr-pill.is-active::before {
   border: none;
 }
+/* A value the market switch emptied (REQ-SCREEN-MKT-006): the inactive pill, its border dashed, its text in italics. */
+.scr-pill.is-cleared::before {
+  border-style: dashed;
+}
+.scr-pill.is-cleared .scr-pill-text {
+  font-style: italic;
+}
 .scr-pill--market {
   --scr-pill-text: var(--color-content-primary-neutral-bold);
 }

@@ -21,7 +21,17 @@ import { createRoot, createSignal } from "solid-js";
 import * as kv from "./kv";
 import { oneOf, persisted } from "./persisted";
 import { trackScreenChange, trackScreener } from "./screener-telemetry";
-import { LEGACY_DEFAULT_PILLS, defaultScreen, newScreen, popularScreens, screenType, type Screen, type ScreenerType } from "./screener-catalog";
+import {
+  LEGACY_DEFAULT_PILLS,
+  defaultScreen,
+  filterMarketOf,
+  marketFilters,
+  newScreen,
+  popularScreens,
+  screenType,
+  type Screen,
+  type ScreenerType,
+} from "./screener-catalog";
 
 /** `autosave`: the screen menu's "Autosave" switch of this screen (off by default). */
 export type SavedScreen = { id: string; screen: Screen; updatedAt: number; autosave?: boolean };
@@ -54,6 +64,8 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** Screen content without the filter ids (random per creation). */
 const content = (s: Screen) => ({ ...s, filters: s.filters.map(({ id: _id, ...f }) => f) });
+/** A screen with its filters fitted to its market (a screen saved before the filters followed the market). */
+const fitted = (s: Screen): Screen => ({ ...s, filters: marketFilters(s.filters, filterMarketOf(s.market)).filters });
 const newId = () => `scr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
 function isScreen(v: unknown): v is Screen {
@@ -106,12 +118,14 @@ const store = createRoot(() => {
   const s = shown();
   const [type, setType] = createSignal<ScreenerType>(s === "script" ? "stock" : s);
   const draft = readDraft(type());
-  const [screen, setScreenRaw] = createSignal<Screen>(draft.screen);
+  const [screen, setScreenRaw] = createSignal<Screen>(fitted(draft.screen));
   const [savedId, setSavedId] = createSignal<string | null>(draft.savedId);
   const [popularId, setPopularId] = createSignal<string | null>(draft.popularId);
   const [past, setPast] = createSignal<Screen[]>([]);
   const [future, setFuture] = createSignal<Screen[]>([]);
-  return { shown, setShown, screens, setScreens, recent, setRecent, type, setType, screen, setScreenRaw, savedId, setSavedId, popularId, setPopularId, past, setPast, future, setFuture };
+  // The filters the last market switch emptied, until each is edited (not saved: REQ-SCREEN-MKT-006).
+  const [cleared, setCleared] = createSignal<ReadonlySet<string>>(new Set<string>());
+  return { cleared, setCleared, shown, setShown, screens, setScreens, recent, setRecent, type, setType, screen, setScreenRaw, savedId, setSavedId, popularId, setPopularId, past, setPast, future, setFuture };
 });
 
 function persistScreens(): void {
@@ -128,7 +142,8 @@ function touchRecent(id: string): void {
  *  switches to it. */
 function load(s: Screen, savedId: string | null, popularId: string | null = null): void {
   setTypeOnly(screenType(s));
-  store.setScreenRaw(clone(s));
+  store.setScreenRaw(fitted(clone(s)));
+  store.setCleared(new Set<string>());
   store.setSavedId(savedId);
   store.setPopularId(popularId);
   store.setPast([]);
@@ -184,7 +199,24 @@ export const screenerStore = {
     const cur = store.screen();
     const popular = popularScreens(screenType(cur)).find((p) => p.id === store.popularId());
     const base = saved ? saved.screen : popular ? popular.screen() : newScreen(screenType(cur), cur.title);
-    return !same(content(cur), content(base));
+    return !same(content(cur), content(fitted(base)));
+  },
+
+  /** The filters the last market switch emptied: their rows say so until edited. */
+  cleared: store.cleared,
+
+  /** Show another market (`key`: a plugin market, null = the app's USA), as one undoable step. A filter value the
+   *  market does not have is emptied and its row says so; a value both have (a Price range, Chg %) stays
+   *  (REQ-SCREEN-MKT-006). */
+  setMarket(key: string | null): void {
+    // The market already shown: nothing to fit, and the rows keep saying what the last switch cleared.
+    if ((store.screen().market ?? null) === key) return;
+    const fit = marketFilters(store.screen().filters, filterMarketOf(key));
+    screenerStore.update((s) => {
+      const { market: _, ...rest } = s;
+      return { ...rest, ...(key ? { market: key } : {}), filters: fit.filters };
+    });
+    store.setCleared(new Set(fit.cleared));
   },
 
   /** Apply a change as one undoable step. */
@@ -192,6 +224,10 @@ export const screenerStore = {
     const cur = store.screen();
     const next = fn(clone(cur));
     if (same(next, cur)) return;
+    // An edited filter no longer says it was cleared.
+    const was = new Map(cur.filters.map((f) => [f.id, f] as const));
+    const edited = next.filters.filter((f) => store.cleared().has(f.id) && !same(f, was.get(f.id))).map((f) => f.id);
+    if (edited.length) store.setCleared(new Set([...store.cleared()].filter((id) => !edited.includes(id))));
     store.setPast([...store.past(), cur].slice(-HISTORY_MAX));
     store.setFuture([]);
     store.setScreenRaw(next);
@@ -220,6 +256,7 @@ export const screenerStore = {
     if (!p.length) return;
     store.setFuture([store.screen(), ...store.future()]);
     store.setScreenRaw(p[p.length - 1]);
+    store.setCleared(new Set<string>());
     store.setPast(p.slice(0, -1));
     persistDraft();
     autosaveNow();
@@ -229,6 +266,7 @@ export const screenerStore = {
     if (!f.length) return;
     store.setPast([...store.past(), store.screen()].slice(-HISTORY_MAX));
     store.setScreenRaw(f[0]);
+    store.setCleared(new Set<string>());
     store.setFuture(f.slice(1));
     persistDraft();
     autosaveNow();

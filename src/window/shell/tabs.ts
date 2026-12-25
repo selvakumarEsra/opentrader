@@ -248,10 +248,35 @@ export type TabChart = {
   /** An OakScript editor tab (More menu "Open editor ▸ New tab", #325), not a chart: the chart tab it is linked to
    *  (its studies are the ones the editor's "Add to chart" adds to). Its `panes` are a placeholder, never drawn. */
   editor?: EditorTabLink;
+  /** A company page tab (specs/fundamentals-view.md REQ-FUND-VIEW-003, -013), not a chart: the company it shows. Its
+   *  `panes` are a placeholder, never drawn. */
+  company?: CompanyTabLink;
 };
 
 /** The chart tab an editor tab is linked to. */
 export type EditorTabLink = { chartTab: string };
+
+/** The company a company tab shows: its listing (`EXCHANGE:SYMBOL`), the name it was opened with (its tooltip, and the
+ *  page's header while it loads) and the chart tab it was opened from ("Open chart" goes back there). */
+export type CompanyTabLink = { listing: string; name: string; fromTab: string };
+
+/** A tab that draws charts: neither an editor tab nor a company tab. */
+export function isChartTab(tab: TabChart): boolean {
+  return !tab.editor && !tab.company;
+}
+
+/** A company tab's label: the listing's ticker (`NSE:POLYCAB` → `POLYCAB`, REQ-FUND-VIEW-013.A1). */
+export function companyTabLabel(link: CompanyTabLink): string {
+  const i = link.listing.indexOf(":");
+  return i >= 0 ? link.listing.slice(i + 1) : link.listing;
+}
+
+/** A stored company link read back (dropped when malformed). */
+export function reviveCompanyLink(raw: unknown): CompanyTabLink | undefined {
+  const c = raw as Partial<CompanyTabLink> | null | undefined;
+  if (!c || typeof c.listing !== "string" || !c.listing) return undefined;
+  return { listing: c.listing, name: typeof c.name === "string" ? c.name : c.listing, fromTab: typeof c.fromTab === "string" ? c.fromTab : "" };
+}
 
 /** The panels of a tab: the right panel's page (null = closed), the screener (right or bottom panel), the OakScript
  *  editor and the trade journal tab. */
@@ -507,9 +532,10 @@ export function migrateTab(raw: any): TabChart {
   const panels = revivePanels(raw?.panels);
   const watchlist = typeof raw?.watchlist === "string" ? raw.watchlist : undefined;
   const editor: EditorTabLink | undefined = typeof raw?.editor?.chartTab === "string" ? { chartTab: raw.editor.chartTab } : undefined;
+  const company = editor ? undefined : reviveCompanyLink(raw?.company);
   return {
     id,
-    isChart: editor ? false : isChart,
+    isChart: editor || company ? false : isChart,
     ...reconciled,
     numbering: LAYOUT_NUMBERING,
     sync,
@@ -522,6 +548,7 @@ export function migrateTab(raw: any): TabChart {
     panels,
     watchlist,
     editor,
+    company,
   };
 }
 
@@ -533,8 +560,9 @@ export function fullSymbolFor(symbol: string): string {
 }
 
 /** Tab strip title — "EXCHANGE:TICKER, INTERVAL" of the tab's active pane
- *  (tab caption). */
+ *  (tab caption); a company tab's ticker. */
 export function tabTitle(tab: TabChart): string {
+  if (tab.company) return companyTabLabel(tab.company);
   const pane = activePaneOf(tab);
   return `${fullSymbolFor(pane.symbol)}, ${pane.interval}`;
 }

@@ -12,6 +12,8 @@
  * Market pill: "Market" popover with the one market served (USA) and the
  * "Primary listing" switch (on by default; the pill shows its marker while
  * on). The AI pill is not shown.
+ * The filter pills follow the market shown (REQ-SCREEN-MKT-006): a filter the market does not offer is not shown,
+ * and a pill whose value the last market switch emptied reads "Index: cleared, not available in India" until edited.
  *
  * `dialog`: the same pills in the Filters dialog (./ScreenerFiltersDialog).
  */
@@ -19,14 +21,25 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import { Icon } from "../../components/Icon";
 import { FLAG_HEX, FLAG_SORT_ORDER } from "../../data/watchlist";
 import { isDeletedList, watchlistStore, type WatchList } from "../../data/watchlist-store";
-import { COLUMN_BY_ID, FILTER_OPS, emptyFilter, isOffered, type ColumnRef, type Filter } from "../../data/screener-catalog";
+import {
+  COLUMN_BY_ID,
+  FILTER_OPS,
+  emptyFilter,
+  filterConfig,
+  filterHolds,
+  filterOffered,
+  isOffered,
+  marketOwnFilter,
+  type ColumnRef,
+  type Filter,
+} from "../../data/screener-catalog";
 import { isActive, pillTexts } from "../../data/screener-query";
 import { screenerStore } from "../../data/screener-store";
 import { CategoryMenu } from "./CategoryMenu";
 import { FilterEditor } from "./FilterEditor";
 import { PopItem, Popover } from "./Popover";
 import { USA, activeView, pluginMarkets, viewOf, type MarketView } from "./plugin-markets";
-import { translatePlural } from "../../i18n/translator";
+import { translate, translatePlural, translateWith } from "../../i18n/translator";
 
 type Props = {
   has: (field: string) => boolean;
@@ -52,6 +65,9 @@ export function FilterPills(props: Props) {
   let addBtn!: HTMLButtonElement;
   let moreBtn!: HTMLButtonElement;
 
+  /** The market the screen shows: its filters' choices and currency. */
+  const marketShown = () => activeView(screen());
+  const market = () => marketShown().filters;
   const toggle = (id: string) => setOpenId(openId() === id ? null : id);
   const close = () => setOpenId(null);
 
@@ -62,11 +78,11 @@ export function FilterPills(props: Props) {
     screenerStore.update((s) => ({ ...s, filters: s.filters.filter((x) => x.id !== id) }));
   };
   const resetFilter = (f: Filter) => {
-    const e = emptyFilter(f.left);
+    const e = emptyFilter(f.left, market());
     if (e) updateFilter({ ...e, id: f.id });
   };
   const addFilter = (col: ColumnRef) => {
-    const f = emptyFilter(col);
+    const f = emptyFilter(col, market());
     if (!f) return;
     screenerStore.update((s) => ({ ...s, filters: [...s.filters, f] }));
     setOpenId(f.id);
@@ -99,10 +115,13 @@ export function FilterPills(props: Props) {
   // Pills and editors are keyed by filter id so an edit keeps the pill element
   // (the open popover's anchor) and the editor's focus.
   // A pill whose column the backend does not hold (a fundamental before the data is served) is not shown;
-  // all show until the field list is loaded ("close" is always there once it is).
+  // all show until the field list is loaded ("close" is always there once it is). Nor is a filter the market does not
+  // offer (Index for a plugin's USA), or one left of another kind (a screen whose market's plugin is off). A market's
+  // own filter (India's Segment) shows before its rows carry the field.
   const shown = (f: Filter) => {
     const def = COLUMN_BY_ID[f.left.id];
-    return !!def && (!props.has("close") || isOffered(def, props.has));
+    if (!def || !filterOffered(def, market()) || filterConfig(def, market())?.type !== f.type) return false;
+    return !props.has("close") || marketOwnFilter(def, market()) || isOffered(def, props.has);
   };
   const ids = createMemo(
     () => screen().filters.filter(shown).map((f) => f.id),
@@ -112,24 +131,29 @@ export function FilterPills(props: Props) {
   const byId = (id: string) => screen().filters.find((x) => x.id === id);
   /** The code + name checkbox list (Index) opens 360 px wide. */
   const wide = (id: string) => {
-    const cfg = COLUMN_BY_ID[byId(id)?.left.id ?? ""]?.filter;
+    const def = COLUMN_BY_ID[byId(id)?.left.id ?? ""];
+    const cfg = def && filterConfig(def, market());
     return cfg?.type === "CheckboxGroup" && !!cfg.codes;
   };
 
   const filterPill = (id: string) => {
     const f = () => byId(id)!;
     const active = () => isActive(f());
-    const texts = () => pillTexts(f());
+    const texts = () => pillTexts(f(), market());
     const def = () => COLUMN_BY_ID[f().left.id];
     const dataValues = () => {
-      const cfg = def()?.filter;
-      return cfg?.type === "CheckboxGroup" && cfg.options === "data";
+      const d = def();
+      const cfg = d && filterConfig(d, market());
+      return cfg?.type === "CheckboxGroup" && (cfg.options === "data" || !!cfg.codes || !!cfg.dataLabels);
     };
+    // Emptied by the last market switch, until edited (REQ-SCREEN-MKT-006.A3), or holding a value the market shown
+    // does not have (its plugin is off): not applied, and the pill says so.
+    const cleared = () => (!active() && screenerStore.cleared().has(id)) || (active() && !filterHolds(f(), market()));
     return (
       <div
         ref={(el) => els.set(id, el)}
         class="scr-pill"
-        classList={{ "is-active": active(), "is-open": openId() === id }}
+        classList={{ "is-active": active() && !cleared(), "is-open": openId() === id, "is-cleared": cleared() }}
       >
         <button
           type="button"
@@ -138,19 +162,24 @@ export function FilterPills(props: Props) {
           aria-expanded={openId() === id}
           onClick={() => toggle(id)}
         >
-          <Show when={texts().primary}>
+          <Show when={texts().primary && !cleared()}>
             <span class="scr-pill-text">{texts().primary}</span>
           </Show>
-          <Show when={active() && f().type === "CheckboxGroup" && texts().value}>
+          <Show when={cleared()}>
+            <span class="scr-pill-text">
+              {translateWith("{0}: cleared, not available in {1}", translate(def()?.short ?? ""), translate(marketShown().title))}
+            </span>
+          </Show>
+          <Show when={active() && !cleared() && f().type === "CheckboxGroup" && texts().value}>
             {/* A value of the loaded data (a single-value filter's pick) is not interface text. */}
             <span class="scr-pill-value" data-no-translate={dataValues() || undefined}>
               {texts().value}
             </span>
           </Show>
-          <Show when={active() && f().type === "CheckboxGroup" && !texts().value}>
+          <Show when={active() && !cleared() && f().type === "CheckboxGroup" && !texts().value}>
             <span class="scr-pill-counter">{(f() as Extract<Filter, { type: "CheckboxGroup" }>).values.length}</span>
           </Show>
-          <Show when={active() && f().type === "Condition"}>
+          <Show when={active() && !cleared() && f().type === "Condition"}>
             <Show when={texts().icon}>
               {(op) => (
                 <span class="scr-pill-icon">
@@ -185,12 +214,8 @@ export function FilterPills(props: Props) {
   const primary = () => screen().primaryListing !== false;
   /** The markets the picker lists: the app's USA, then the plugin markets (REQ-SCREEN-MKT-001). */
   const marketList = (): MarketView[] => [USA, ...pluginMarkets().map(viewOf)];
-  const marketShown = () => activeView(screen());
   const pickMarket = (key: string | null) => {
-    screenerStore.update((s) => {
-      const { market: _, ...rest } = s;
-      return key ? { ...rest, market: key } : rest;
-    });
+    screenerStore.setMarket(key);
     close();
   };
   const controls = () => (
@@ -358,7 +383,7 @@ export function FilterPills(props: Props) {
         )}
       </For>
       <Show when={openId() === "add"}>
-        <CategoryMenu anchor={addBtn} kind="filters" has={props.has} onPick={addFilter} onClose={close} />
+        <CategoryMenu anchor={addBtn} kind="filters" has={props.has} market={market()} onPick={addFilter} onClose={close} />
       </Show>
       <Show when={openId() === "more"}>
         <Popover anchor={moreBtn} onClose={close}>
@@ -366,7 +391,7 @@ export function FilterPills(props: Props) {
             title="Reset all filters"
             disabled={activeCount() === 0}
             onClick={() => {
-              screenerStore.update((s) => ({ ...s, filters: s.filters.map((f) => ({ ...(emptyFilter(f.left) ?? f), id: f.id })) }));
+              screenerStore.update((s) => ({ ...s, filters: s.filters.map((f) => ({ ...(emptyFilter(f.left, market()) ?? f), id: f.id })) }));
               close();
             }}
           />

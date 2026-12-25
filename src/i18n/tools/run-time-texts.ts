@@ -140,6 +140,15 @@ const GROUPS: Record<string, string[]> = {
     "Previous week",
     "This month",
   ],
+  "data/screener-catalog.ts AMFI_CATEGORIES and the Instrument filter, India's Mkt cap bands and kinds of security (tuples)": [
+    "Large cap",
+    "Mid cap",
+    "Small cap",
+    "Equity|security",
+    "ETF",
+    "Bond / debenture",
+    "REIT / InvIT",
+  ],
   "window/right-rail/AlertsPanel.tsx, the Log tab (SegmentedControl sense)": ["Log|history"],
   "window/header/symbol-search/search-model.ts REGION_ORDER, the region headers of the Economy country panel": [
     "North America",

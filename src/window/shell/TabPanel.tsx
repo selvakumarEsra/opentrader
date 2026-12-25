@@ -23,7 +23,7 @@ import { setSubscription, clearSubscription } from "../../data/subscriptions";
 import { TabContextMenu, type TabMenuAnchor } from "./TabContextMenu";
 import { linkColorHex, type LinkChannel, type LinkColor } from "./tab-linking";
 import { groupChannels } from "../../data/link-groups";
-import { activePaneOf, clampMoveIndex, tabTitle, tickerInitial, type TabChart } from "./tabs";
+import { activePaneOf, clampMoveIndex, companyTabLabel, isChartTab, tabTitle, tickerInitial, type TabChart } from "./tabs";
 import { tickerOf } from "../../data/symbol-name";
 import { DEFAULT_TAB_TITLE_PARTS, type TabTitlePartState } from "./tab-title";
 import { localNumber } from "../../i18n/format";
@@ -121,7 +121,7 @@ export function TabPanel(props: Props) {
   createEffect(() => {
     const parts = props.titleParts ?? DEFAULT_TAB_TITLE_PARTS;
     const wantsQuotes = parts.some((p) => p.visible && PRICE_PARTS.has(p.id));
-    setSubscription("tab-titles", wantsQuotes ? props.tabs.filter((t) => !t.editor).map((t) => activePaneOf(t).symbol) : []);
+    setSubscription("tab-titles", wantsQuotes ? props.tabs.filter(isChartTab).map((t) => activePaneOf(t).symbol) : []);
   });
   onCleanup(() => clearSubscription("tab-titles"));
 
@@ -188,8 +188,10 @@ export function TabPanel(props: Props) {
     const d = drag();
     if (!d) return;
     recapture(d, e.pointerId);
-    // Tear-off only when a detach target exists and there's more than one tab.
-    const detaching = props.canDetach && props.tabs.length > 1 && e.clientY > DETACH_THRESHOLD;
+    // Tear-off only when a detach target exists and there's more than one tab; editor and company tabs stay in their
+    // window (#325, REQ-FUND-VIEW-013.A5).
+    const dragged = props.tabs.find((t) => t.id === d.tabId);
+    const detaching = props.canDetach && props.tabs.length > 1 && !!dragged && isChartTab(dragged) && e.clientY > DETACH_THRESHOLD;
     const targetIndex = detaching ? d.fromIndex : computeTargetIndex(e.clientX, d.fromIndex, d.tabId);
     setDrag({ ...d, clientX: e.clientX, clientY: e.clientY, targetIndex, detaching });
   }
@@ -281,8 +283,8 @@ export function TabPanel(props: Props) {
                     isCloseOtherVisible: props.tabs.length > 1 && props.tabs.some((t) => t.id !== tab.id && !t.pinned),
                     isCloseToRightVisible:
                       props.tabs.length > 1 && idx() < props.tabs.length - 1 && props.tabs.some((t) => !t.pinned),
-                    // An editor tab stays in the window of its chart (#325).
-                    isDetachVisible: props.canDetach && props.tabs.length > 1 && !tab.editor,
+                    // An editor tab stays in the window of its chart (#325), a company tab in its window (REQ-FUND-VIEW-013).
+                    isDetachVisible: props.canDetach && props.tabs.length > 1 && isChartTab(tab),
                     pinned: !!tab.pinned,
                     hasShiftKey: e.shiftKey,
                   });
@@ -292,14 +294,19 @@ export function TabPanel(props: Props) {
                   class="tab-link-indicator"
                   style={tab.link ? { "background-color": linkColorHex(tab.link.color) } : undefined}
                 />
-                <div class={`tab-title ${tabSize()}`}>
+                {/* A company tab's tooltip is the company's name (REQ-FUND-VIEW-013.A1): data, not looked up. */}
+                <div class={`tab-title ${tabSize()}`} title={tab.company?.name} data-no-translate={tab.company ? "" : undefined}>
                   <div class="title-container">
                     {/* An editor tab (#325): the editor's mark and the script it shows. */}
                     <Show when={tab.editor}>
                       <span class="tab-part tab-part-editor" aria-hidden="true"><Icon name="oak-editor-logo" size={18} /></span>
                       <span class="tab-part tab-part-ticker" data-no-translate>{shownScriptName() || "OakScript Editor"}</span>
                     </Show>
-                    <For each={tab.editor ? [] : (props.titleParts ?? DEFAULT_TAB_TITLE_PARTS).filter((p) => p.visible)}>
+                    {/* A company tab (REQ-FUND-VIEW-013.A1): the listing's ticker. */}
+                    <Show when={tab.company}>
+                      {(c) => <span class="tab-part tab-part-ticker" data-no-translate>{companyTabLabel(c())}</span>}
+                    </Show>
+                    <For each={!isChartTab(tab) ? [] : (props.titleParts ?? DEFAULT_TAB_TITLE_PARTS).filter((p) => p.visible)}>
                       {(part) => {
                         // Price parts come from the live quote store and stay
                         // hidden until a tick arrives (no quote, no price).

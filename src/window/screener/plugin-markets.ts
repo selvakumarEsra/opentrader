@@ -5,7 +5,7 @@
  */
 import { createSignal } from "solid-js";
 import { commands, events, type PluginMarket } from "../../bindings";
-import type { Screen } from "../../data/screener-catalog";
+import { filterMarketOf, marketCurrencyOf, type FilterMarket, type Screen } from "../../data/screener-catalog";
 import { translate, translateWith } from "../../i18n/translator";
 
 const [list, setList] = createSignal<PluginMarket[] | null>(null);
@@ -29,10 +29,11 @@ export function pluginMarkets(): PluginMarket[] {
 /** The market list has been read from the backend. */
 export const pluginMarketsLoaded = (): boolean => (pluginMarkets(), list() !== null);
 
-/** A market as the picker shows it: its name, the pill's text and its flag icon. */
-export type MarketView = { key: string | null; title: string; short: string; flag: string };
+/** A market as the picker shows it: its name, the pill's text and its flag icon; the choices its filters offer and
+ *  the currency of its money values (REQ-SCREEN-MKT-006). */
+export type MarketView = { key: string | null; title: string; short: string; flag: string; filters: FilterMarket; currency: "USD" | "INR" };
 
-export const USA: MarketView = { key: null, title: "USA", short: "US", flag: "scr-flag-us" };
+export const USA: MarketView = { key: null, title: "USA", short: "US", flag: "scr-flag-us", filters: "US", currency: "USD" };
 
 /** A market's name: India, USA (moomoo) (the dictionaries have these), or `USA (<plugin>)`. */
 function marketName(market: string, plugin: string, pluginName: string): string {
@@ -43,7 +44,8 @@ function marketName(market: string, plugin: string, pluginName: string): string 
 
 export function viewOf(m: PluginMarket): MarketView {
   const title = marketName(m.market, m.plugin, m.pluginName);
-  return { key: m.key, title, short: title, flag: m.market === "IN" ? "scr-flag-in" : "scr-flag-us" };
+  const filters = filterMarketOf(m.key);
+  return { key: m.key, title, short: title, flag: m.market === "IN" ? "scr-flag-in" : "scr-flag-us", filters, currency: marketCurrencyOf(filters) };
 }
 
 /** The plugin market a screen shows: its saved market while a plugin serves it, else null (the app's USA). */
@@ -58,6 +60,9 @@ export function activeView(s: Pick<Screen, "market">): MarketView {
   const m = key ? pluginMarkets().find((x) => x.key === key) : undefined;
   return m ? viewOf(m) : USA;
 }
+
+/** The currency of the money values of the market a screen shows. */
+export const marketCurrency = (s: Pick<Screen, "market">): "USD" | "INR" => activeView(s).currency;
 
 /** Why a saved screen shows USA in place of its market: its plugin is no longer enabled (REQ-SCREEN-MKT-001.A3). */
 export function missingMarketNotice(s: Pick<Screen, "market">): string | null {

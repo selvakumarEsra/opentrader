@@ -16,12 +16,14 @@ import { For, Show, createEffect, createMemo, createResource, createSignal, on, 
 import { Icon } from "../../components/Icon";
 import { screenerValues } from "../../data/screener-api";
 import { screenerStore } from "../../data/screener-store";
-import { activeMarket } from "./plugin-markets";
+import { activeMarket, activeView } from "./plugin-markets";
 import {
   COLUMN_BY_ID,
   FILTER_OPS,
   defaultRef,
   emptyFilter,
+  filterConfig,
+  filterOptions,
   fullParams,
   isOffered,
   MAX_CUSTOM_LENGTH,
@@ -31,10 +33,11 @@ import {
   type ColumnRef,
   type ConditionFilter,
   type Filter,
+  type FilterMarket,
   type Operation,
 } from "../../data/screener-catalog";
 import { abbrev, parseValue } from "../../data/screener-format";
-import { isActive, presetFilter, presetTitle } from "../../data/screener-query";
+import { isActive, presetFilter, presetTitle, unitOf } from "../../data/screener-query";
 import { PopDivider, PopItem, PopSearch, Popover, SelectButton } from "./Popover";
 import { translateWith } from "../../i18n/translator";
 
@@ -149,11 +152,14 @@ export function EditorHeader(props: {
   );
 }
 
-function valueUnit(col: ColumnRef): string | null {
+/** The filters' choices follow the market the screen shows (REQ-SCREEN-MKT-006). */
+const shownMarket = (): FilterMarket => activeView(screenerStore.screen()).filters;
+
+/** The unit after a typed value: the market's currency for prices and money (REQ-SCREEN-MKT-006), % for percents. */
+function valueUnit(col: ColumnRef, market: FilterMarket): string | null {
   const fmt = COLUMN_BY_ID[col.id]?.fmt;
-  if (fmt === "price" || fmt === "signedPrice" || fmt === "money" || fmt === "signedMoney") return "USD";
   if (fmt === "change" || fmt === "percent") return "%";
-  return null;
+  return unitOf(col, market) || null;
 }
 
 /** Input text of a value: volumes and money in K / M / B ("500 K"), as the reference app. */
@@ -247,7 +253,10 @@ export function ValueInput(props: { col?: ColumnRef; value: number | null; place
 
 function ManualSetup(props: { filter: ConditionFilter; has: (f: string) => boolean; onChange: (f: Filter) => void }) {
   const def = () => COLUMN_BY_ID[props.filter.left.id]!;
-  const cfg = () => (def().filter?.type === "Condition" ? def().filter : null) as Extract<NonNullable<ReturnType<typeof def>["filter"]>, { type: "Condition" }> | null;
+  const cfg = () => {
+    const c = filterConfig(def(), shownMarket());
+    return c?.type === "Condition" ? c : null;
+  };
   const op = (): Operation =>
     props.filter.operation === "abovePercent" ? "above" : props.filter.operation === "belowPercent" ? "below" : props.filter.operation;
   const range = () => op() === "between" || op() === "outside";
@@ -337,7 +346,7 @@ function ManualSetup(props: { filter: ConditionFilter; has: (f: string) => boole
               col={props.filter.left}
               value={"value" in right() ? (right() as { value: number | null }).value : null}
               placeholder="Enter value"
-              unit={valueUnit(props.filter.left)}
+              unit={valueUnit(props.filter.left, shownMarket())}
               onValue={(v) => props.onChange({ ...props.filter, right: { value: v } })}
             />
           }
@@ -357,7 +366,7 @@ function ManualSetup(props: { filter: ConditionFilter; has: (f: string) => boole
               col={props.filter.left}
               value={"right" in right() ? (right() as { right: number | null }).right : null}
               placeholder="To"
-              unit={valueUnit(props.filter.left)}
+              unit={valueUnit(props.filter.left, shownMarket())}
               onValue={(v) => {
                 const r = right() as { left: number | null; right: number | null };
                 props.onChange({ ...props.filter, right: { left: "left" in r ? r.left : null, right: v } });
@@ -382,10 +391,15 @@ function ManualSetup(props: { filter: ConditionFilter; has: (f: string) => boole
 function CheckboxList(props: { filter: CheckboxFilter; onChange: (f: Filter) => void; onClose: () => void }) {
   const [q, setQ] = createSignal("");
   const def = () => COLUMN_BY_ID[props.filter.left.id];
+  // The market's own choices (India's Index list, its Mkt cap bands).
+  const cfg = () => {
+    const d = def();
+    return d && filterConfig(d, shownMarket());
+  };
   // Sector / industry: the values present in the loaded data (SIC names).
   const fromData = () => {
-    const d = def();
-    return d?.filter?.type === "CheckboxGroup" && d.filter.options === "data" ? d.field : undefined;
+    const c = cfg();
+    return c?.type === "CheckboxGroup" && c.options === "data" ? def()!.field : undefined;
   };
   const [dataValues] = createResource(
     () => {
@@ -395,13 +409,18 @@ function CheckboxList(props: { filter: CheckboxFilter; onChange: (f: Filter) => 
     ({ field, market }) => screenerValues(field, market).catch(() => [] as string[]),
   );
   const options = (): [string, string][] => {
-    const d = def()?.filter;
-    if (d?.type !== "CheckboxGroup") return [];
-    return d.options === "data" ? (dataValues() ?? []).map((v) => [v, v]) : d.options;
+    if (fromData()) return (dataValues() ?? []).map((v) => [v, v]);
+    const d = def();
+    return d ? filterOptions(d, shownMarket()) : [];
   };
   const codes = () => {
-    const d = def()?.filter;
-    return d?.type === "CheckboxGroup" && !!d.codes;
+    const c = cfg();
+    return c?.type === "CheckboxGroup" && !!c.codes;
+  };
+  // Exchange names (India's segments) are data, as codes and the data's values are.
+  const dataLabels = () => {
+    const c = cfg();
+    return codes() || !!fromData() || (c?.type === "CheckboxGroup" && !!c.dataLabels);
   };
   // The values checked when the list opens come first, above a divider.
   const first = new Set(props.filter.values);
@@ -419,8 +438,12 @@ function CheckboxList(props: { filter: CheckboxFilter; onChange: (f: Filter) => 
     props.onChange({ ...props.filter, values });
   };
   const single = () => {
-    const d = def()?.filter;
-    return d?.type === "CheckboxGroup" && !!d.single;
+    const c = cfg();
+    return c?.type === "CheckboxGroup" && !!c.single;
+  };
+  const sense = () => {
+    const c = cfg();
+    return c?.type === "CheckboxGroup" ? c.sense : undefined;
   };
   return (
     <Show
@@ -431,7 +454,7 @@ function CheckboxList(props: { filter: CheckboxFilter; onChange: (f: Filter) => 
             {([v, label]) => (
               <PopItem
                 title={label}
-                data={!!fromData()}
+                data={dataLabels()}
                 selected={props.filter.values.includes(v)}
                 onClick={() => {
                   props.onChange({ ...props.filter, values: [v] });
@@ -444,7 +467,7 @@ function CheckboxList(props: { filter: CheckboxFilter; onChange: (f: Filter) => 
       }
     >
       <PopSearch value={q()} onInput={setQ} />
-      <div class="scr-pop-scroll" role="listbox">
+      <div class="scr-pop-scroll" role="listbox" data-i18n-sense={sense()}>
         <For each={shown()} fallback={<div class="scr-pop-empty">Nothing matches this search</div>}>
           {([v, label], i) => (
             <>
@@ -459,7 +482,7 @@ function CheckboxList(props: { filter: CheckboxFilter; onChange: (f: Filter) => 
                 </Show>
                 <span class="scr-item-text">
                   {/* Index names, sectors and industries are data, not interface text. */}
-                  <span class="scr-item-title" data-no-translate={(codes() || !!fromData()) || undefined}>
+                  <span class="scr-item-title" data-no-translate={dataLabels() || undefined}>
                     <Show when={codes()}>
                       {v}
                       <span class="scr-item-sep"> • </span>
@@ -482,7 +505,8 @@ function CheckboxList(props: { filter: CheckboxFilter; onChange: (f: Filter) => 
 export function FilterEditor(props: Props) {
   const def = () => COLUMN_BY_ID[props.filter.left.id];
   const presets = () => {
-    const f = def()?.filter;
+    const d = def();
+    const f = d && filterConfig(d, shownMarket());
     if (f?.type !== "Condition" || !f.presets) return [];
     // Keep presets whose columns the backend can serve.
     return f.presets.filter((p) => {
@@ -509,7 +533,7 @@ export function FilterEditor(props: Props) {
     return s ? list.filter((x) => x.title.toLowerCase().includes(s) || (x.desc ?? "").toLowerCase().includes(s)) : list;
   };
   const reset = () => {
-    const e = emptyFilter(props.filter.left);
+    const e = emptyFilter(props.filter.left, shownMarket());
     if (e) props.onChange({ ...e, id: props.filter.id });
   };
   const setLeft = (col: ColumnRef) => props.onChange({ ...props.filter, left: col } as Filter);

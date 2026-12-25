@@ -15,10 +15,16 @@ import {
   TICKER_SORT_FIELD,
   configuredShort,
   fieldOf,
+  filterConfig,
+  filterFieldOf,
+  filterHolds,
+  filterMarketOf,
+  marketCurrencyOf,
   isCustomField,
   type ColumnRef,
   type ConditionFilter,
   type Filter,
+  type FilterMarket,
   type OffsetRangeId,
   type Operation,
   type Preset,
@@ -56,9 +62,10 @@ export function pillOperation(f: ConditionFilter): Operation {
   return f.operation;
 }
 
-function unitOf(col: ColumnRef): string {
+/** The unit of a column's values in a market: its currency for prices and money (REQ-SCREEN-MKT-006). */
+export function unitOf(col: ColumnRef, market: FilterMarket = "US"): string {
   const fmt = COLUMN_BY_ID[col.id]?.fmt;
-  return fmt === "price" || fmt === "signedPrice" || fmt === "money" || fmt === "signedMoney" ? "USD" : "";
+  return fmt === "price" || fmt === "signedPrice" || fmt === "money" || fmt === "signedMoney" ? marketCurrencyOf(market) : "";
 }
 
 const OFFSET_LABEL: Record<OffsetRangeId, string> = {
@@ -84,17 +91,17 @@ export type PillTexts = {
 /** Pill texts, the reference app style ("Price" ≥ "5 USD", "ADR" ≥ "5%",
  *  "Price" > "EMA, 50", "Price" above "SMA, 50 by 10% or more",
  *  "Price" "10 to 20 USD", "Price" outside "10 to 20 USD"). */
-export function pillTexts(f: Filter): PillTexts {
+export function pillTexts(f: Filter, market: FilterMarket = "US"): PillTexts {
   const def = COLUMN_BY_ID[f.left.id];
   if (!def) return { primary: f.left.id, value: null };
   if (!isActive(f)) return { primary: def.short, value: null };
   // A series condition reads as its side and count ("BL > 5"); either side keeps the column's title ("Trend ≥ 4").
   if (f.type === "Condition" && def.filter?.type === "Condition" && def.filter.series && f.series) {
-    return { ...pillTexts({ ...f, series: undefined }), primary: f.series === "bl" ? "BL" : "BR" };
+    return { ...pillTexts({ ...f, series: undefined }, market), primary: f.series === "bl" ? "BL" : "BR" };
   }
   if (f.type === "CheckboxGroup") {
     // One checked value of an adaptive filter stands for the title.
-    const cfg = def.filter;
+    const cfg = filterConfig(def, market);
     if (f.values.length === 1 && cfg?.type === "CheckboxGroup" && cfg.adaptive && cfg.options !== "data") {
       return { primary: "", value: cfg.options.find(([v]) => v === f.values[0])?.[1] ?? f.values[0] };
     }
@@ -110,7 +117,7 @@ export function pillTexts(f: Filter): PillTexts {
   let primary = configuredShort(f.left);
   const percentValue = fmt === "change" || fmt === "percent";
   if (percentValue && f.target === "value") primary = primary.replace(/ %(?=,|$)/, "");
-  const unit = unitOf(f.left);
+  const unit = unitOf(f.left, market);
   const u = unit ? ` ${unit}` : "";
   const r = f.right;
   // Percent offset: "above" / "below" then "<target> by <range>", no icon.
@@ -224,7 +231,7 @@ export function relativeDateRange(value: string, now = new Date()): [number, num
 }
 
 /** Clauses of one active filter; null when a field is missing. */
-export function filterClauses(f: Filter): Clause[] | null {
+export function filterClauses(f: Filter, market: FilterMarket = "US"): Clause[] | null {
   const field = fieldOf(f.left);
   if (!field) return null;
   const def = COLUMN_BY_ID[f.left.id];
@@ -236,17 +243,18 @@ export function filterClauses(f: Filter): Clause[] | null {
     const side: Clause[] = f.series === "bl" ? [{ left: field, operation: "egreater", right: 1 }] : f.series === "br" ? [{ left: field, operation: "eless", right: -1 }] : [];
     return [...side, ...count];
   }
-  return clausesOn(f, field);
+  return clausesOn(f, field, market);
 }
 
 /** The clauses of a filter on `left`. */
-function clausesOn(f: Filter, left: string): Clause[] | null {
-  const cfg = COLUMN_BY_ID[f.left.id]?.filter;
+function clausesOn(f: Filter, left: string, market: FilterMarket = "US"): Clause[] | null {
+  const def = COLUMN_BY_ID[f.left.id];
+  const cfg = def && filterConfig(def, market);
   if (f.type === "CheckboxGroup" && cfg?.type === "CheckboxGroup" && cfg.relativeDate) {
     const range = relativeDateRange(f.values[0]);
     return range ? [{ left, operation: "in_range", right: range }] : [];
   }
-  if (f.type === "CheckboxGroup") return [{ left: COLUMN_BY_ID[f.left.id]?.filterField ?? left, operation: "in_range", right: f.values }];
+  if (f.type === "CheckboxGroup") return [{ left: (def && filterFieldOf(def, market)) ?? left, operation: "in_range", right: f.values }];
   const r = f.right;
   let right: Operand;
   if ("column" in r) {
@@ -349,7 +357,10 @@ export function planScreen(s: Screen, known: (field: string) => boolean, tickers
   const filter: Clause[] = has(UNIVERSE_CLAUSE.left) ? [universeClause(s)] : [];
   for (const f of s.filters) {
     if (!isActive(f)) continue;
-    const cl = filterClauses(f);
+    // A value the market shown does not have (India's NIFTY 50 while its plugin is off and USA shows) is not
+    // applied, nor lost: it applies again when the market comes back (REQ-SCREEN-MKT-006).
+    if (!filterHolds(f, filterMarketOf(s.market))) continue;
+    const cl = filterClauses(f, filterMarketOf(s.market));
     if (!cl) continue;
     if (cl.every((c) => has(c.left) && (typeof c.right !== "string" || has(c.right)) && (!Array.isArray(c.right) || typeof c.right[0] !== "string" || f.type === "CheckboxGroup" || has(c.right[0] as string)))) {
       filter.push(...cl);

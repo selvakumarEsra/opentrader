@@ -32,7 +32,7 @@ import { DEFAULT_PANELS, reconcilePanes } from "./window/shell/tabs";
 import { recordRecentSymbol } from "./data/recent-symbols";
 import { AppSettingsDialog } from "./window/header/AppSettingsDialog";
 import { CompanyPage } from "./window/company/CompanyPage";
-import { openCompany } from "./data/company-page";
+import { bindCompanyTabs } from "./data/company-page";
 import { marketsOpen } from "./data/markets";
 import { MarketsDialog } from "./window/markets/MarketsDialog";
 import { AlertDialog } from "./window/alerts/AlertDialog";
@@ -211,6 +211,8 @@ function App() {
   // app-tabs.ts).
   const windowLabel = currentWindowLabel();
   const appTabs = createAppTabs(windowLabel);
+  // A stock's name in the Screener (India) and the Markets dialog open its company tab (REQ-FUND-VIEW-003).
+  bindCompanyTabs(appTabs.openCompanyTab);
   const {
     tabs,
     activeTabId,
@@ -225,6 +227,8 @@ function App() {
     setActivePaneIndex,
     layoutSync,
   } = appTabs;
+  /** The company the active tab shows (REQ-FUND-VIEW-013): its tab has no chart, nor the chart's toolbars. */
+  const companyTab = () => activeTab().company;
 
   // Panels are per tab (the reference app): the shown ones are kept in the active tab, a tab switch shows the next
   // tab's (a new tab's: the watchlist only). A tab saved before has none: the panels stay as they were.
@@ -674,6 +678,10 @@ function App() {
    *  the watchlist and the static catalog; a bare ticker (screener rows) gets
    *  its primary listing first. */
   function onSymbolPicked(picked: string) {
+    // A company tab has no chart: the symbol shows in the chart tab it was opened from (REQ-FUND-VIEW-008), at that
+    // chart's interval.
+    const company = companyTab() && activeTabId();
+    if (company) appTabs.activateTab(appTabs.chartTabFor(company));
     const target = compareTarget();
     setCompareTarget(null);
     setSymbolDialogOpen(false);
@@ -932,7 +940,7 @@ function App() {
           display: screenerPanel.open() && screenerPanel.placement() === "right" && screenerPanel.fullscreen() ? "none" : undefined,
         }}
       >
-      <Show when={!embed?.hideTopToolbar}>
+      <Show when={!embed?.hideTopToolbar && !companyTab()}>
       <HeaderToolbar
         embed={
           embed
@@ -995,7 +1003,7 @@ function App() {
           "border-top": "4px solid var(--color-widget-border)",
         }}
       >
-        <Show when={drawingPanelVisible()}>
+        <Show when={drawingPanelVisible() && !companyTab()}>
         <DrawingToolbar
           armedTool={armedTool()}
           setArmedTool={setArmedTool}
@@ -1051,7 +1059,9 @@ function App() {
               position: "relative",
             }}
           >
-            <FavoritesToolbar />
+            <Show when={!companyTab()}>
+              <FavoritesToolbar />
+            </Show>
             <For each={gridTabIds()}>
               {(tabId) => (
             <Show when={tabById().get(tabId)}>
@@ -1103,9 +1113,10 @@ function App() {
             </Show>
               )}
             </For>
-            {/* The company page, over the chart canvas; the charts stay alive underneath (specs/fundamentals-view.md). */}
-            <Show when={openCompany()} keyed>
-              {(c) => <CompanyPage company={c} onOpenChart={onSymbolPicked} />}
+            {/* A company tab's page, in the chart canvas's place (REQ-FUND-VIEW-003); the chart tabs' grids stay mounted,
+                hidden. One page per company: another company's tab builds its own. */}
+            <Show when={companyTab()?.listing} keyed>
+              {(listing) => <CompanyPage company={{ listing, name: companyTab()?.name ?? listing }} onOpenChart={onSymbolPicked} />}
             </Show>
           </div>
           <Show when={oakPanelOpen()}>
@@ -1123,10 +1134,10 @@ function App() {
             <ScreenerPanel windowLabel={windowLabel} onSymbolPicked={onSymbolPicked} dock="bottom" />
           </Show>
           {/* Bar Replay toolbar, above the bottom bar while replay is on. */}
-          <Show when={replayToolbarShown()}>
+          <Show when={replayToolbarShown() && !companyTab()}>
             <ReplayToolbar />
           </Show>
-          <Show when={!embed || embed.dateRanges}>
+          <Show when={(!embed || embed.dateRanges) && !companyTab()}>
           <BottomBar
             interval={interval()}
             setInterval={setInterval}

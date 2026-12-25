@@ -43,7 +43,7 @@ import { Icon } from "../../components/Icon";
 import type { Clause, FieldInfo, ScreenerProgress } from "../../bindings";
 import { POLL_MS, onScreenerUpdate, pluginMarketStatus, screenerClose, screenerFields, screenerOpen, screenerProgress, screenerScan } from "../../data/screener-api";
 import { activeMarket, formatDateTime, missingMarketNotice, pluginMarkets } from "./plugin-markets";
-import { openCompanyPage } from "../../data/company-page";
+import { nameOpensCompany, openCompanyPage } from "../../data/company-page";
 import type { PluginMarketStatus } from "../../bindings";
 
 import { wheelText } from "../../data/screener-progress";
@@ -224,7 +224,7 @@ export function ScreenerPanel(props: Props) {
   /** The plugin market the screen shows (null: the app's USA). */
   const market = createMemo(() => activeMarket(screen()));
   /** India's names open the company page (specs/fundamentals-view.md REQ-FUND-VIEW-003). */
-  const isIndia = createMemo(() => pluginMarkets().find((m) => m.key === market())?.market === "IN");
+  const isIndia = createMemo(() => nameOpensCompany(pluginMarkets().find((m) => m.key === market())?.market));
   const plan = createMemo<Plan | null>(() => (fields() ? planScreen({ ...screen(), market: market() ?? undefined }, has, tickers()) : null));
   const ctl = createScanController(plan, market);
   /** A plugin market's status line: what its plugin is doing, or its last error and the rows' time. */

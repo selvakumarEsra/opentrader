@@ -1,23 +1,54 @@
 /*
- * The company page's state (specs/fundamentals-view.md REQ-FUND-VIEW-003): which company is open in the chart's
- * place, if any, and the hub address check and value formats the page and Settings share.
+ * The company page's entry point (specs/fundamentals-view.md REQ-FUND-VIEW-003): a company opens in a tab of its own,
+ * through the window's tabs bound here; and the hub address check, outcome messages and value formats the page and
+ * Settings share.
  */
-import { createSignal } from "solid-js";
 import { dateText, numberText } from "../i18n/format";
 import { translateWith } from "../i18n/translator";
 
-/** The open company: its listing (`EXCHANGE:SYMBOL`) and the name the screener row gave, shown while it loads. */
+/** The company a page shows: its listing (`EXCHANGE:SYMBOL`) and the name the screener row gave, shown while it loads. */
 export type OpenCompany = { listing: string; name: string };
 
-const [company, setCompany] = createSignal<OpenCompany | null>(null);
-export { company as openCompany };
+let openInTab: ((listing: string, name: string) => void) | null = null;
 
-export function openCompanyPage(listing: string, name: string): void {
-  setCompany({ listing: listing.toUpperCase(), name });
+/** The window's tabs open the company tabs (App binds them once). */
+export function bindCompanyTabs(open: (listing: string, name: string) => void): void {
+  openInTab = open;
 }
 
-export function closeCompanyPage(): void {
-  setCompany(null);
+/** Open a company's page in its tab (REQ-FUND-VIEW-003.A1, A3). */
+export function openCompanyPage(listing: string, name: string): void {
+  openInTab?.(listing.toUpperCase(), name);
+}
+
+/** The page header's name (REQ-FUND-VIEW-003.A5): the hub's once loaded, the screener row's until then. */
+export function companyHeaderName(fetched: string | null | undefined, opened: OpenCompany): string {
+  return fetched || opened.name;
+}
+
+/** A screener row's name opens the company page in the India market only (REQ-FUND-VIEW-003.A2): `market` is the
+ *  screener market's country code. */
+export function nameOpensCompany(market: string | null | undefined): boolean {
+  return market === "IN";
+}
+
+/** What the page says for an outcome of REQ-FUND-VIEW-002 (REQ-FUND-VIEW-003.A4): its text, whether it offers the
+ *  hub's Settings section, and the hub's reference to show with it. */
+export type FailureNote = { text: string; settings: "primary" | "secondary" | null; reference: string | null };
+
+export function failureNote(failure: { code: string; detail?: string | null }): FailureNote {
+  switch (failure.code) {
+    case "not_configured":
+      return { text: "Company fundamentals come from your market data hub. Set its address and token in Settings.", settings: "primary", reference: null };
+    case "token_rejected":
+      return { text: "The market data hub refused the token. Replace it in Settings.", settings: "secondary", reference: null };
+    case "no_data":
+      return { text: "No fundamentals stored for this company yet.", settings: null, reference: null };
+    case "market_not_enabled":
+      return { text: "Company fundamentals are for Indian companies only.", settings: null, reference: null };
+    default:
+      return { text: "The market data hub could not give this company's fundamentals.", settings: null, reference: failure.detail ?? null };
+  }
 }
 
 /**

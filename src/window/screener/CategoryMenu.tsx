@@ -16,11 +16,14 @@ import {
   COLUMNS,
   columnForType,
   defaultRef,
+  filterOffered,
   isOffered,
+  marketOwnFilter,
   visibleParams,
   type Category,
   type ColumnDef,
   type ColumnRef,
+  type FilterMarket,
 } from "../../data/screener-catalog";
 import { PopBack, PopDivider, PopItem, PopSearch, Popover, SelectButton } from "./Popover";
 import { screenerStore } from "../../data/screener-store";
@@ -29,6 +32,8 @@ type Props = {
   anchor: HTMLElement | undefined;
   kind: "filters" | "columns";
   has: (field: string) => boolean;
+  /** Filters: the market shown, whose own filters are listed and others' are not (REQ-SCREEN-MKT-006). */
+  market?: FilterMarket;
   onPick: (col: ColumnRef) => void;
   onClose: () => void;
 };
@@ -38,8 +43,13 @@ export function CategoryMenu(props: Props) {
   const [cat, setCat] = createSignal<Category | null>(null);
   const [config, setConfig] = createSignal<{ def: ColumnDef; col: ColumnRef } | null>(null);
 
+  const market = () => props.market ?? "US";
+  const listed = (d: ColumnDef) =>
+    props.kind === "filters"
+      ? filterOffered(d, market()) && (marketOwnFilter(d, market()) || isOffered(d, props.has))
+      : !d.noColumn && isOffered(d, props.has);
   const items = createMemo(() =>
-    COLUMNS.filter((d) => isOffered(d, props.has) && columnForType(d, screenerStore.type()) && (props.kind === "filters" ? !!d.filter : !d.noColumn)).sort((a, b) =>
+    COLUMNS.filter((d) => listed(d) && columnForType(d, screenerStore.type())).sort((a, b) =>
       a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" }),
     ),
   );

@@ -161,6 +161,22 @@ implementations:
   - src/window/shell/app-tabs.ts:createAppTabs
   - src/window/company/CompanyPage.tsx:CompanyPage
   - src/App.tsx:App
+  - src/window/shell/tabs.ts:CompanyTabLink
+  - src/data/company-page.ts:bindCompanyTabs
+  - src/data/company-page.ts:nameOpensCompany
+  - src/data/company-page.ts:failureNote
+  - src/data/company-page.ts:companyHeaderName
+  - src/window/shell/TabPanel.tsx:TabPanel
+  - src/window/shell/tabs.ts:companyTabLabel
+
+verifies:
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView003A1
+  - src/data/__tests__/company-page.test.ts:reqFundView003A2
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView003A3
+  - src/data/__tests__/company-page.test.ts:reqFundView003A4
+  - src/data/__tests__/company-page.test.ts:reqFundView003A5
+  - src/data/__tests__/company-page.test.ts:reqFundView003A6
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView003A6
 
 ## Acceptance
 <!-- id: REQ-FUND-VIEW-003.A1 -->
@@ -366,6 +382,11 @@ implementations:
   - src/data/company-export.ts:companyWorkbook
   - src/data/save-file.ts:saveFile
   - src/data/watchlist-store.ts:addSymbols
+  - src/window/shell/app-tabs.ts:createAppTabs
+  - src/App.tsx:App
+
+verifies:
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView008A2
 
 ## Acceptance
 <!-- id: REQ-FUND-VIEW-008.A1 -->
@@ -517,6 +538,19 @@ implementations:
   - src/window/shell/app-tabs.ts:createAppTabs
   - src/window/company/CompanyPage.tsx:CompanyPage
   - src/App.tsx:App
+  - src/window/shell/tabs.ts:migrateTab
+  - src/window/shell/tabs.ts:reviveCompanyLink
+  - src/window/shell/tabs.ts:companyTabLabel
+  - src/window/shell/tabs.ts:isChartTab
+  - src/window/shell/tabs.ts:tabTitle
+  - src/window/shell/TabPanel.tsx:TabPanel
+
+verifies:
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView013A1
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView013A2
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView013A3
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView013A4
+  - src/window/shell/__tests__/company-tabs.test.ts:reqFundView013A5
 
 ## Acceptance
 <!-- id: REQ-FUND-VIEW-013.A1 -->

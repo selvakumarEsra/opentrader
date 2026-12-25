@@ -19,12 +19,14 @@ import {
   clampMoveIndex,
   fullSymbolFor,
   insertPosition,
+  isChartTab,
   loadTabs,
   makeTab,
   markEditedPanes,
   newPaneId,
   newTabId,
   saveTabs,
+  type CompanyTabLink,
   type PaneChart,
   type TabChart,
 } from "./tabs";
@@ -68,8 +70,8 @@ export function createAppTabs(windowLabel: string) {
     setMountedTabs(new Set([...cur].filter((x) => ids.has(x)).concat(id)));
   });
   const tabById = createMemo(() => new Map(tabs().map((t) => [t.id, t] as const)));
-  // An editor tab (#325) draws no chart: it has no grid.
-  const gridTabIds = createMemo(() => tabs().filter((t) => !t.editor && mountedTabs().has(t.id)).map((t) => t.id));
+  // An editor tab (#325) and a company tab (REQ-FUND-VIEW-003) draw no chart: they have no grid.
+  const gridTabIds = createMemo(() => tabs().filter((t) => isChartTab(t) && mountedTabs().has(t.id)).map((t) => t.id));
 
   /** Patch one tab's (tab-level) state. */
   function patchTab(id: string, patch: Partial<TabChart>) {
@@ -230,15 +232,46 @@ export function createAppTabs(windowLabel: string) {
     if (!tab?.editor) return;
     const next = tabs().filter((t) => t.id !== id);
     // No chart left in the window: the editor goes under a new one.
-    if (!next.some((t) => !t.editor)) next.push(makeTab());
-    const chart = next.find((t) => t.id === tab.editor!.chartTab) ?? next.find((t) => !t.editor) ?? next[0];
-    setTabs(next);
+    const kept = withChartTab(next);
+    const chart = kept.find((t) => t.id === tab.editor!.chartTab) ?? kept.find(isChartTab) ?? kept[0];
+    setTabs(kept);
     activateTab(chart.id);
+  }
+  /** A tab list keeps a chart: with editor and company tabs only, a new chart tab joins them (REQ-FUND-VIEW-013). */
+  function withChartTab(next: TabChart[]): TabChart[] {
+    return next.some(isChartTab) ? next : [...next, makeTab()];
+  }
+  /** A company's page (REQ-FUND-VIEW-003): its tab when this window has one, else a new tab right after `fromTab`,
+   *  opened with that tab's screener and right panel (REQ-FUND-VIEW-013). The tab is shown. */
+  function openCompanyTab(listing: string, name: string, fromTab: string = activeTabId()) {
+    const open = tabs().find((t) => t.company?.listing === listing);
+    if (open) return activateTab(open.id);
+    const from = tabOf(fromTab);
+    // Opened from another company tab: "Open chart" still goes back to the chart that one came from.
+    const company: CompanyTabLink = { listing, name, fromTab: from?.company?.fromTab ?? fromTab };
+    const panels = from?.panels && { ...from.panels, editor: false, journal: false };
+    const t: TabChart = { ...makeTab({ isChart: false }), company, panels, watchlist: from?.watchlist };
+    const arr = tabs().slice();
+    arr.splice(insertPosition(arr, false, arr.findIndex((x) => x.id === fromTab) + 1), 0, t);
+    setTabs(arr);
+    activateTab(t.id);
+  }
+  /** The chart tab a company tab's "Open chart" shows (REQ-FUND-VIEW-008): the one it was opened from, else the
+   *  window's first chart tab, else a new one. */
+  function chartTabFor(companyTab: string): string {
+    const back = tabOf(companyTab)?.company?.fromTab;
+    const from = back ? tabOf(back) : undefined;
+    if (from && isChartTab(from)) return from.id;
+    const first = tabs().find(isChartTab);
+    if (first) return first.id;
+    const t = makeTab();
+    setTabs([...tabs(), t]);
+    return t.id;
   }
   function duplicateTab(id: string) {
     const src = tabs().find((t) => t.id === id);
-    // An editor tab is not copied: one editor per chart.
-    if (!src || src.editor) return;
+    // An editor tab is not copied (one editor per chart), nor a company tab (one tab per company).
+    if (!src || !isChartTab(src)) return;
     const clone: TabChart = {
       id: newTabId(),
       layout: src.layout,
@@ -263,6 +296,9 @@ export function createAppTabs(windowLabel: string) {
   /** Insert a tab (reopened, or merged in from another window) at `index`,
    *  keeping its id unless this window already has it. */
   function insertTab(tab: TabChart, index: number, active: boolean) {
+    // A company already open in this window keeps its one tab (REQ-FUND-VIEW-003).
+    const open = tab.company && tabs().find((t) => t.company?.listing === tab.company!.listing);
+    if (open) return activateTab(open.id);
     const arr = tabs().slice();
     const t = arr.some((x) => x.id === tab.id) ? { ...tab, id: newTabId() } : tab;
     arr.splice(insertPosition(arr, !!t.pinned, index), 0, t);
@@ -304,7 +340,8 @@ export function createAppTabs(windowLabel: string) {
    *  keeps at least one tab. Returns true when the tab moved. */
   async function dropTabOnWindow(id: string, sx: number, sy: number): Promise<boolean> {
     const tab = tabs().find((t) => t.id === id);
-    if (!tab || tab.editor || (tabs().length <= 1 && windowLabel === "main")) return false;
+    // Editor and company tabs stay in their window (#325, REQ-FUND-VIEW-013); the window keeps a chart.
+    if (!tab || !isChartTab(tab) || (tabs().length <= 1 && windowLabel === "main")) return false;
     const hit = await findStripAt(sx, sy);
     if (!hit || hit.label === windowLabel) return false;
     if (!(await sendTabTo(hit.label, tab, hit.index))) return false;
@@ -315,7 +352,7 @@ export function createAppTabs(windowLabel: string) {
       return true;
     }
     const idx = arr.findIndex((t) => t.id === id);
-    const next = arr.filter((t) => t.id !== id);
+    const next = withChartTab(arr.filter((t) => t.id !== id));
     setTabs(next);
     if (activeTabId() === id) activateTab(next[Math.min(idx, next.length - 1)].id);
     return true;
@@ -331,7 +368,8 @@ export function createAppTabs(windowLabel: string) {
     }
     const idx = arr.findIndex((t) => t.id === id);
     if (idx >= 0) recordClosedTab(arr[idx], idx);
-    const next = arr.filter((t) => t.id !== id);
+    // The last chart tab closed beside company or editor tabs: a new chart tab opens (REQ-FUND-VIEW-013).
+    const next = withChartTab(arr.filter((t) => t.id !== id));
     setTabs(next);
     if (activeTabId() === id) {
       activateTab(next[Math.min(idx, next.length - 1)].id);
@@ -343,10 +381,10 @@ export function createAppTabs(windowLabel: string) {
     const arr = tabs();
     if (arr.length <= 1) return;
     const tab = arr.find((t) => t.id === id);
-    // An editor tab stays in the window of its chart (#325).
-    if (!tab || tab.editor || !detachTabToWindow(tab, screenX, screenY)) return;
+    // An editor tab stays in the window of its chart (#325), a company tab in its window (REQ-FUND-VIEW-013).
+    if (!tab || !isChartTab(tab) || !detachTabToWindow(tab, screenX, screenY)) return;
     const idx = arr.findIndex((t) => t.id === id);
-    const next = arr.filter((t) => t.id !== id);
+    const next = withChartTab(arr.filter((t) => t.id !== id));
     setTabs(next);
     if (activeTabId() === id) activateTab(next[Math.min(idx, next.length - 1)].id);
   }
@@ -361,7 +399,7 @@ export function createAppTabs(windowLabel: string) {
     const keep = tabs().filter((t) => t.pinned || t.id === id);
     if (!keep.some((t) => t.id === id) || keep.length === tabs().length) return;
     recordClosedTabs(new Set(tabs().filter((t) => !keep.includes(t)).map((t) => t.id)));
-    setTabs(keep);
+    setTabs(withChartTab(keep));
     activateTab(id);
   }
   function closeToRight(id: string) {
@@ -371,7 +409,7 @@ export function createAppTabs(windowLabel: string) {
     if (idx < 0 || firstUnpinned === -1) return;
     const next = idx >= firstUnpinned ? arr.slice(0, idx + 1) : arr.filter((t) => t.pinned);
     recordClosedTabs(new Set(arr.filter((t) => !next.includes(t)).map((t) => t.id)));
-    setTabs(next);
+    setTabs(withChartTab(next));
     if (!next.some((t) => t.id === activeTabId())) activateTab(id);
   }
   function reorderTab(from: number, to: number) {
@@ -444,6 +482,8 @@ export function createAppTabs(windowLabel: string) {
     newTab,
     newEditorTab,
     closeEditorTab,
+    openCompanyTab,
+    chartTabFor,
     duplicateTab,
     insertTab,
     reopenClosed,

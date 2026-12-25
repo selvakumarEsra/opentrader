@@ -207,8 +207,32 @@ show the market's currency.
 implementations:
   - src/window/screener/FilterPills.tsx:FilterPills
   - src/window/screener/FilterEditor.tsx:FilterEditor
+  - src/window/screener/CategoryMenu.tsx:CategoryMenu
+  - src/window/screener/plugin-markets.ts:MarketView
+  - src/window/screener/plugin-markets.ts:marketCurrency
   - src/data/screener-catalog.ts:COLUMNS
+  - src/data/screener-catalog.ts:INDEXES_IN
+  - src/data/screener-catalog.ts:AMFI_CATEGORIES
+  - src/data/screener-catalog.ts:filterMarketOf
+  - src/data/screener-catalog.ts:filterOffered
+  - src/data/screener-catalog.ts:filterConfig
+  - src/data/screener-catalog.ts:filterOptions
+  - src/data/screener-catalog.ts:filterHolds
+  - src/data/screener-catalog.ts:marketFilters
+  - src/data/screener-catalog.ts:emptyFilter
+  - src/data/screener-query.ts:unitOf
+  - src/data/screener-query.ts:pillTexts
+  - src/data/screener-query.ts:filterClauses
   - src/data/screener-store.ts:screenerStore
+  - src/data/screener-store.ts:screenerStore.setMarket
+  - src/data/screener-catalog.ts:FilterMarket
+
+verifies:
+  - src/data/__tests__/screener-market-filters.test.ts:reqScreenMkt006A1
+  - src/data/__tests__/screener-market-filters.test.ts:reqScreenMkt006A2
+  - src/data/__tests__/screener-market-filters.test.ts:reqScreenMkt006A3
+  - src/data/__tests__/screener-market-filters.test.ts:reqScreenMkt006A4
+  - src/data/__tests__/screener-market-filters.test.ts:aValueTheShownMarketLacksIsNotApplied
 
 ## Acceptance
 <!-- id: REQ-SCREEN-MKT-006.A1 -->

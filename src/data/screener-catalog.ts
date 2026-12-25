@@ -85,6 +85,16 @@ export type Preset = {
   description?: string;
 };
 
+/** The market a filter's choices follow (specs/screener-plugin-markets.md REQ-SCREEN-MKT-006): the app's USA, India,
+ *  or a data plugin's USA (no index membership). */
+export type FilterMarket = "US" | "IN" | "US-plugin";
+
+/** The filter market of a screen's market key (`zerodha:IN`; unset = the app's USA). */
+export const filterMarketOf = (key: string | null | undefined): FilterMarket => (!key ? "US" : key.endsWith(":IN") ? "IN" : "US-plugin");
+
+/** The currency a market's money values are in. */
+export const marketCurrencyOf = (m: FilterMarket): "USD" | "INR" => (m === "IN" ? "INR" : "USD");
+
 export type ColumnDef = {
   id: string;
   /** Long title (column menu, filter popover title, Add filter item). */
@@ -108,7 +118,9 @@ export type ColumnDef = {
      *  `codes`: the value is a short code shown before the label ("SPX • S&P 500").
      *  `adaptive`: a single checked value is the pill text (the reference app
      *  `adaptiveFilterTitle`). */
-    | { type: "CheckboxGroup"; options: [value: string, label: string][] | "data"; codes?: boolean; adaptive?: boolean;
+    /** `dataLabels`: the labels are data (exchange names), not interface text. `sense`: the sense the labels are
+     *  translated in ("Equity" a kind of security, not an account's equity). */
+    | { type: "CheckboxGroup"; options: [value: string, label: string][] | "data"; codes?: boolean; adaptive?: boolean; dataLabels?: boolean; sense?: string;
         /** One value at a time (the reference app RadioGroup filter): a plain list, a click picks the value, the
          *  active pill shows it. */
         single?: boolean;
@@ -126,7 +138,13 @@ export type ColumnDef = {
   /** Field a checkbox filter reads when it is not the column's (a rating's bucket text, the column being its
    *  number), or a series condition's count (the Trend's). */
   filterField?: string;
+  /** The markets that offer the filter (unset = every market). */
+  markets?: FilterMarket[];
+  /** A market's own filter (its Index list, its Mkt cap bands) and the field it reads; unset = `filter`. */
+  marketFilter?: Partial<Record<FilterMarket, { filter: FilterConfig; filterField?: string }>>;
 };
+
+export type FilterConfig = NonNullable<ColumnDef["filter"]>;
 
 // ── Param option sets ─────────────────────────────────────────────────────
 const RES_1D = (field: string): ParamDef[] => [
@@ -256,7 +274,27 @@ export const INDEXES: [code: string, name: string][] = [
   ["RUA", "Russell 3000"],
   ["RUI", "Russell 1000"],
 ];
-const INDEX_NAME: Record<string, string> = Object.fromEntries(INDEXES);
+/** India's Index list (REQ-SCREEN-MKT-008), in its order, with the codes the hub's India screener reference serves
+ *  (market-data-hub REQ-ISR-004). */
+export const INDEXES_IN: [code: string, name: string][] = [
+  ["NIFTY_50", "NIFTY 50"],
+  ["NIFTY_NEXT_50", "NIFTY Next 50"],
+  ["NIFTY_100", "NIFTY 100"],
+  ["NIFTY_200", "NIFTY 200"],
+  ["NIFTY_500", "NIFTY 500"],
+  ["NIFTY_MIDCAP_150", "NIFTY Midcap 150"],
+  ["NIFTY_SMALLCAP_250", "NIFTY Smallcap 250"],
+  ["SENSEX", "SENSEX"],
+  ["BSE_100", "BSE 100"],
+  ["BSE_500", "BSE 500"],
+];
+/** India's Mkt cap bands: AMFI's categories (REQ-SCREEN-MKT-007), as the hub marks a company. */
+export const AMFI_CATEGORIES: [value: string, label: string][] = [
+  ["large", "Large cap"],
+  ["mid", "Mid cap"],
+  ["small", "Small cap"],
+];
+const INDEX_NAME: Record<string, string> = Object.fromEntries([...INDEXES, ...INDEXES_IN]);
 /** "SPX,NDX" → "S&P 500, NASDAQ 100" (the Index cell). */
 const indexNames = (raw: string) => raw.split(",").map((c) => INDEX_NAME[c] ?? c).join(", ");
 
@@ -397,7 +435,14 @@ export const TREND_COLUMN_ID = "Blbr";
 export const COLUMNS: ColumnDef[] = [
   // Security info
   { id: "Index", title: "Index", short: "Index", category: "securityInfo", align: "left", fmt: "text", width: 175, field: "indexes",
-    filter: { type: "CheckboxGroup", options: INDEXES, codes: true, adaptive: true }, cellText: indexNames },
+    filter: { type: "CheckboxGroup", options: INDEXES, codes: true, adaptive: true }, cellText: indexNames,
+    // A plugin's USA has no index membership (REQ-SCREEN-MKT-006).
+    markets: ["US", "IN"], marketFilter: { IN: { filter: { type: "CheckboxGroup", options: INDEXES_IN, codes: true, adaptive: true } } } },
+  // India's own filters (REQ-SCREEN-MKT-009, REQ-SCREEN-MKT-010), from the hub's India screener reference.
+  { id: "Segment", title: "Segment", short: "Segment", category: "securityInfo", align: "left", fmt: "text", width: 80, field: "segment", markets: ["IN"],
+    filter: { type: "CheckboxGroup", options: [["NSE", "NSE"], ["BSE", "BSE"], ["SME", "SME"]], dataLabels: true } },
+  { id: "Instrument", title: "Instrument", short: "Instrument", category: "securityInfo", align: "left", fmt: "text", width: 120, field: "instrument", markets: ["IN"],
+    filter: { type: "CheckboxGroup", options: [["equity", "Equity"], ["etf", "ETF"], ["bond", "Bond / debenture"], ["reit", "REIT / InvIT"]], sense: "security" } },
   { id: "Sector", title: "Sector", short: "Sector", category: "securityInfo", align: "left", fmt: "text", width: 175, field: "sector", filter: { type: "CheckboxGroup", options: "data" } },
   { id: "Industry", title: "Industry", short: "Industry", category: "securityInfo", align: "left", fmt: "text", width: 200, field: "industry", filter: { type: "CheckboxGroup", options: "data" } },
   { id: "Exchange", title: "Exchange", short: "Exchange", category: "securityInfo", align: "left", fmt: "text", width: 99, field: "exchange" },
@@ -610,7 +655,9 @@ export const COLUMNS: ColumnDef[] = [
       { operation: "between", target: "value", right: { left: 300e6, right: 2e9 }, ...d("Small") },
       { operation: "between", target: "value", right: { left: 50e6, right: 300e6 }, ...d("Micro") },
       { operation: "between", target: "value", right: { left: null, right: 50e6 }, ...d("Nano") },
-    ] } },
+    ] },
+    // India: AMFI's categories, read from the row's category (REQ-SCREEN-MKT-007).
+    marketFilter: { IN: { filter: { type: "CheckboxGroup", options: AMFI_CATEGORIES }, filterField: "amfi_category" } } },
   // Dividends (the quarterly and annual fiscal periods have no data source)
   { id: "DividendsYield", title: "Dividend yield %", short: "Div yield %", category: "dividends", align: "right", fmt: "percent", width: 86,
     params: [{ key: "fiscalPeriod", title: "Fiscal period", default: "ttm", options: [
@@ -767,6 +814,77 @@ export function isOffered(def: ColumnDef, has: (field: string) => boolean): bool
   if (def.field) return has(def.field);
   if (def.fieldOfParams) return has(def.fieldOfParams(fullParams(def, {})));
   return offeredParams(def, has) !== null;
+}
+
+/** The market offers the column's filter (Index is not offered for a plugin's USA, Segment only for India). */
+export function filterOffered(def: ColumnDef, market: FilterMarket): boolean {
+  return !!def.filter && (!def.markets || def.markets.includes(market));
+}
+
+/** The filter a column has in a market: the market's own (India's Index list, its Mkt cap bands) or the column's. */
+export function filterConfig(def: ColumnDef, market: FilterMarket): FilterConfig | undefined {
+  return def.marketFilter?.[market]?.filter ?? def.filter;
+}
+
+/** The field the column's filter reads in a market. */
+export function filterFieldOf(def: ColumnDef, market: FilterMarket): string | undefined {
+  return def.marketFilter?.[market]?.filterField ?? def.filterField;
+}
+
+/** The fixed choices of a checkbox filter in a market; none for a filter of the data's values or a condition. */
+export function filterOptions(def: ColumnDef, market: FilterMarket): [value: string, label: string][] {
+  const cfg = filterConfig(def, market);
+  return cfg?.type === "CheckboxGroup" && cfg.options !== "data" ? cfg.options : [];
+}
+
+/** The filter belongs to a market's own list of filters: shown there before its rows carry the field (the hub's
+ *  India reference, REQ-SCREEN-MKT-007 to 010). */
+export function marketOwnFilter(def: ColumnDef, market: FilterMarket): boolean {
+  return !!def.marketFilter?.[market] || (def.markets?.length === 1 && def.markets[0] === market);
+}
+
+/** A filter's value holds in a market: the market offers the filter with the same kind of choice, and each checked
+ *  value is one of its choices (a range, a percent change holds in every market). */
+export function filterHolds(f: Filter, market: FilterMarket): boolean {
+  const def = COLUMN_BY_ID[f.left.id];
+  if (!def || !filterOffered(def, market)) return false;
+  const cfg = filterConfig(def, market);
+  if (cfg?.type !== f.type) return false;
+  if (f.type !== "CheckboxGroup" || cfg.type !== "CheckboxGroup" || cfg.options === "data") return true;
+  const values = new Set(cfg.options.map(([v]) => v));
+  return f.values.every((v) => values.has(v));
+}
+
+/** A screen's filters fitted to a market: a filter whose value the market does not have is emptied (its kind of
+ *  choice becomes the market's); `cleared` lists the ids of those that held a value. The filters only this market has
+ *  (India's Segment and Instrument) are added, empty, after Index, when the screen lacks them (REQ-SCREEN-MKT-006). */
+export function marketFilters(filters: Filter[], market: FilterMarket): { filters: Filter[]; cleared: string[] } {
+  const cleared: string[] = [];
+  const out = filters.map((f) => {
+    if (filterHolds(f, market)) return f;
+    const e = emptyFilter(f.left, market);
+    if (!e) return f;
+    if (!isEmptyFilter(f)) cleared.push(f.id);
+    return { ...e, id: f.id };
+  });
+  const have = new Set(out.map((f) => f.left.id));
+  const own = COLUMNS.filter((d) => d.markets?.length === 1 && d.markets[0] === market && !have.has(d.id))
+    .map((d) => emptyFilter({ id: d.id, params: {} }, market))
+    .filter((f): f is Filter => f !== null);
+  if (own.length) {
+    const at = out.findIndex((f) => f.left.id === "Index");
+    out.splice(at < 0 ? out.length : at + 1, 0, ...own);
+  }
+  return { filters: out, cleared };
+}
+
+/** No value set (the scan reader's `isActive`, kept here so the catalog does not depend on the query). */
+function isEmptyFilter(f: Filter): boolean {
+  if (f.type === "CheckboxGroup") return f.values.length === 0;
+  const r = f.right;
+  if ("column" in r) return false;
+  if ("value" in r) return r.value === null;
+  return r.left === null && r.right === null;
 }
 
 /** Params shown to the user (more than one option to pick from). */
@@ -946,10 +1064,10 @@ export function newFilterId(): string {
   return `f${Date.now().toString(36)}${seq.toString(36)}`;
 }
 
-/** Empty (inactive) filter for a column, with its default operation. */
-export function emptyFilter(col: ColumnRef): Filter | null {
+/** Empty (inactive) filter for a column, with its default operation in `market`. */
+export function emptyFilter(col: ColumnRef, market: FilterMarket = "US"): Filter | null {
   const def = COLUMN_BY_ID[col.id];
-  const f = def?.filter;
+  const f = def && filterConfig(def, market);
   if (!f) return null;
   if (f.type === "CheckboxGroup") return { id: newFilterId(), type: "CheckboxGroup", left: col, values: [] };
   const op = f.defaultOperation;
@@ -1027,7 +1145,8 @@ export const BLBR_MARKET = "zerodha:IN";
 /** The Blbr screen's "Untitled screen": the default pills with Trend first, Overview with Trend, sorted by market cap,
  *  on India. */
 export function defaultBlbrScreen(title = DEFAULT_SCREEN_TITLE): Screen {
-  return { ...defaultScreen(title, [C(TREND_COLUMN_ID), ...DEFAULT_PILLS]), market: BLBR_MARKET, type: "blbr" };
+  const s = defaultScreen(title, [C(TREND_COLUMN_ID), ...DEFAULT_PILLS]);
+  return { ...s, filters: marketFilters(s.filters, filterMarketOf(BLBR_MARKET)).filters, market: BLBR_MARKET, type: "blbr" };
 }
 
 /** A new screen of a screener type. */
