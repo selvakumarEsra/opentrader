@@ -61,7 +61,7 @@ pub(crate) fn rest_cache_root() -> PathBuf {
 /// daily archive files and the symbol catalog. The
 /// root itself is never deleted (on Windows it is also the install folder).
 const CLEARABLE_CACHE_DIRS: &[&str] =
-    &[REST_CACHE_DIR, "rest_aggs", "rest_aggs_v2", "day_aggs", "day_ticker", "minute_aggs", crate::data::daily_archive::CACHE_DIR, super::catalog::CACHE_DIR, super::economics::CACHE_DIR];
+    &[REST_CACHE_DIR, "rest_aggs", "rest_aggs_v2", "day_aggs", "day_ticker", "minute_aggs", super::series::CACHE_DIR, crate::data::daily_archive::CACHE_DIR, super::catalog::CACHE_DIR, super::economics::CACHE_DIR];
 
 /// Settings > Service > "Clear cache": delete the market-data disk cache and
 /// forget the in-memory splits, dividends and prior-close memos. Bars are
@@ -144,7 +144,7 @@ async fn write_day_cache(
 /// cache key of a day. The UTC date split a winter session (its 19:00-20:00
 /// post-market is 00:00-01:00 UTC next day), so a range ending on day D wrote a
 /// "D+1" file holding only those bars, which could replace D+1's full file.
-fn bar_date(bar: &Candle) -> Option<NaiveDate> {
+pub(super) fn bar_date(bar: &Candle) -> Option<NaiveDate> {
     trading_calendar::ny_date(bar.time as i64)
 }
 

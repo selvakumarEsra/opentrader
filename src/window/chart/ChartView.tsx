@@ -83,6 +83,8 @@ import { createSymbolLoad } from "./view/symbol-load";
 import { createReplay } from "./view/replay";
 import { createTradingLines } from "./view/trading-lines";
 import { createStrategyMarks } from "./view/strategy-marks";
+import { BlbrOverlay, setBlbrLegend } from "../blbr/blbr-overlay";
+import { blbrShown } from "../blbr/blbr-shown";
 import { createLegend } from "./view/legend";
 import { createFutureAxis } from "./view/future-axis";
 import { createSeries } from "./view/series";
@@ -599,6 +601,41 @@ export function ChartView(props: ChartViewProps) {
       loading: () => cx.swapping,
     });
     onCleanup(() => unregisterChartState(key));
+  });
+
+  // The BL/BR marks while the Blbr screen is open (specs/blbr.md REQ-BLBR-008): drawn again when the bars change (a
+  // symbol or interval, older history, a new or moving bar) or the series is rebuilt; taken off when it closes.
+  createEffect(() => {
+    if (!blbrShown()) return;
+    let overlay: BlbrOverlay | null = null;
+    let key = "";
+    let series: unknown = null;
+    const sync = () => {
+      const chart = cx.chart;
+      if (!chart || !cx.series || cx.swapping) return;
+      if (overlay?.chart !== chart) {
+        overlay?.destroy();
+        overlay = new BlbrOverlay(chart);
+        key = "";
+      }
+      const all = (cx.replayActive ? cx.raw : cx.allBars) as ChartBar[];
+      const shown = cx.raw as ChartBar[];
+      const last = all[all.length - 1];
+      const t = cx.currentTokens();
+      const k = `${all.length}|${all[0]?.time}|${last?.time}|${last?.close}|${last?.high}|${last?.low}|${shown[0]?.time}|${shown.length}|${t.up}|${t.down}`;
+      if (k === key && series === cx.series) return;
+      key = k;
+      series = cx.series;
+      setBlbrLegend(paneId, overlay.update(cx.series, all, shown, { up: t.up, down: t.down }));
+    };
+    // Untracked: the effect re-runs on `blbrShown` only, never on what the sync reads or writes.
+    untrack(sync);
+    const timer = window.setInterval(sync, 1000);
+    onCleanup(() => {
+      window.clearInterval(timer);
+      overlay?.destroy();
+      setBlbrLegend(paneId, null);
+    });
   });
 
   // When this pane becomes the focused one, claim the right-rail data window

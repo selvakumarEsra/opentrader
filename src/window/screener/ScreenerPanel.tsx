@@ -15,7 +15,8 @@ import { numberText } from "../../i18n/format";
  * The main layout (header toolbar, drawing toolbar, charts, rail) shrinks to
  * the remaining width; Fullscreen mode gives the panel the whole window.
  *
- * The title is a menu: Stock Screener / Script Screener (./ScriptScreener,
+ * The title is a menu: Stock Screener / ETF Screener / Blbr (the Stock Screener with the BL/BR Trend column,
+ * specs/blbr.md; its own rail button opens it too) / Script Screener (./ScriptScreener,
  * which reads the same live table), and for the script one "Download results
  * as CSV", "Save results as watchlist", its saved screens (Save screen,
  * Save screen as…, open or delete one) and "About Script Screener".
@@ -39,21 +40,23 @@ import { track } from "../../data/analytics";
 import { trackScreener } from "../../data/screener-telemetry";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Icon } from "../../components/Icon";
-import type { FieldInfo, ScreenerProgress } from "../../bindings";
-import { POLL_MS, onScreenerUpdate, pluginMarketStatus, screenerClose, screenerFields, screenerOpen, screenerProgress } from "../../data/screener-api";
-import { activeMarket, formatDateTime, missingMarketNotice } from "./plugin-markets";
+import type { Clause, FieldInfo, ScreenerProgress } from "../../bindings";
+import { POLL_MS, onScreenerUpdate, pluginMarketStatus, screenerClose, screenerFields, screenerOpen, screenerProgress, screenerScan } from "../../data/screener-api";
+import { activeMarket, formatDateTime, missingMarketNotice, pluginMarkets } from "./plugin-markets";
+import { openCompanyPage } from "../../data/company-page";
 import type { PluginMarketStatus } from "../../bindings";
 
 import { wheelText } from "../../data/screener-progress";
 import {
   columnSets,
+  TREND_COLUMN_ID,
   CUSTOM_SET_ID,
   CUSTOM_SET_TITLE,
   fieldOf,
   sameColumn,
   type ColumnRef,
 } from "../../data/screener-catalog";
-import { activeColumns, isActive, planScreen, type Plan } from "../../data/screener-query";
+import { activeColumns, isActive, planScreen, universeClause, type Plan } from "../../data/screener-query";
 import { leaveScreen } from "./leave-screen";
 import { OVERLAY_MIN_WIDTH, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, screenerPanel, screenerStore, type ScreenerPlacement } from "../../data/screener-store";
 import { isTauri } from "../shell/window-bridge";
@@ -84,7 +87,7 @@ import { scriptResultsCsv } from "./script-csv";
 import { csvFileName } from "./screener-csv";
 import { saveFile } from "../../data/save-file";
 import { showConfirm, showNotice, showRename } from "../../components/Dialogs";
-import { translateWith } from "../../i18n/translator";
+import { translate, translatePlural, translateWith } from "../../i18n/translator";
 
 /** The view type menu (the reference app order). */
 const VIEWS: { id: ViewMode; title: string; icon: string }[] = [
@@ -151,7 +154,10 @@ export function ScreenerPanel(props: Props) {
   /** The Stock or ETF Screener; leaving a changed screen asks first. */
   const showScreener = (t: ScreenerType) => {
     if (script()) screenerStore.setKind("stock");
-    if (screenerStore.type() !== t) leaveScreen(() => screenerStore.setType(t));
+    if (screenerStore.type() === t) return;
+    // To or from Blbr nothing is lost (each keeps its own current screen): no "Save changes?".
+    if (t === "blbr" || screenerStore.type() === "blbr") screenerStore.setType(t);
+    else leaveScreen(() => screenerStore.setType(t));
   };
   const saveScreenAs = () =>
     showRename({
@@ -217,6 +223,8 @@ export function ScreenerPanel(props: Props) {
   const tickers = createMemo(() => watchlistTickers(screen().watchlistId));
   /** The plugin market the screen shows (null: the app's USA). */
   const market = createMemo(() => activeMarket(screen()));
+  /** India's names open the company page (specs/fundamentals-view.md REQ-FUND-VIEW-003). */
+  const isIndia = createMemo(() => pluginMarkets().find((m) => m.key === market())?.market === "IN");
   const plan = createMemo<Plan | null>(() => (fields() ? planScreen({ ...screen(), market: market() ?? undefined }, has, tickers()) : null));
   const ctl = createScanController(plan, market);
   /** A plugin market's status line: what its plugin is doing, or its last error and the rows' time. */
@@ -226,6 +234,36 @@ export function ScreenerPanel(props: Props) {
     if (!market() || !st) return null;
     if (st.error) return `${st.error}${st.updatedMs !== null ? ` · rows of ${formatDateTime(st.updatedMs)}` : ""}`;
     return st.status ?? null;
+  };
+  const blbr = () => !script() && screenerStore.type() === "blbr";
+  /** The Blbr screen's Trend coverage (REQ-BLBR-004.A3): of the market's stocks, those with a Trend; null before
+   *  it is counted. Counted again with every update. */
+  const [trendCount, setTrendCount] = createSignal<{ with: number; of: number } | null>(null);
+  createEffect(() => {
+    if (!blbr() || !fields()) return setTrendCount(null);
+    void lastUpdate();
+    const mk = market();
+    // The app's own USA data: the Trend is seeded on this computer once a scan asks for it (REQ-BLBR-010), so the
+    // count asks even before the field is in (the scan then fails, the request is noted).
+    const own = !mk;
+    const held = has("blbr.count");
+    if (!held && !own) return setTrendCount({ with: 0, of: 0 });
+    const universe = universeClause({ ...screen(), market: mk ?? undefined });
+    const count = (extra: Clause[]) => screenerScan({ columns: [], filter: [universe, ...extra], sort: null, range: [0, 0], tickers: null }, mk).then((r) => r.totalCount);
+    const withTrend = count([{ left: "blbr.count", operation: "egreater", right: 1 }]).catch(() => 0);
+    void Promise.all([withTrend, count([])]).then(
+      ([w, of]) => mk === market() && setTrendCount({ with: w, of }),
+      () => {},
+    );
+  });
+  /** The Blbr screen's status: where its Trend comes from and how many rows have one, or why there is none. */
+  const trendLine = () => {
+    if (!blbr()) return null;
+    const c = trendCount();
+    const own = !market();
+    if (!own && c && c.with === 0 && !has("blbr.count")) return translate("The Trend is not available for this market: choose India or USA.");
+    if (!c) return null;
+    return translatePlural(c.of, { one: "Trend from daily bars · {0} of {1} stock", other: "Trend from daily bars · {0} of {1} stocks" }, numberText(c.with), numberText(c.of));
   };
 
   // Re-plan → reset rows (only when the request really changes).
@@ -531,7 +569,7 @@ export function ScreenerPanel(props: Props) {
         ref={panelEl}
         class="scr-panel"
         classList={{ "is-narrow": narrow(), "is-tight": !roomy() }}
-        aria-label="Stock Screener"
+        aria-label={blbr() ? "Blbr" : "Stock Screener"}
         onKeyDown={(e) => {
           if (e.key === "Escape" && maximized() && !e.defaultPrevented) {
             e.preventDefault();
@@ -563,7 +601,7 @@ export function ScreenerPanel(props: Props) {
             aria-haspopup="menu"
             onClick={() => setTitleOpen(!titleOpen())}
           >
-            {script() ? "Script Screener" : screenerStore.type() === "etf" ? "ETF Screener" : "Stock Screener"}
+            {script() ? "Script Screener" : screenerStore.type() === "etf" ? "ETF Screener" : screenerStore.type() === "blbr" ? "Blbr" : "Stock Screener"}
             <span class="scr-screen-caret" classList={{ "is-open": titleOpen() }}><Icon name="scr-caret" size={18} /></span>
           </button>
           </div>
@@ -639,6 +677,9 @@ export function ScreenerPanel(props: Props) {
             </Show>
             <Show when={missingMarketNotice(screen()) ?? pluginLine()}>
               {(text) => <div class="scr-market-status" role="status">{text()}</div>}
+            </Show>
+            <Show when={trendLine()}>
+              {(text) => <div class="scr-market-status" role="status" data-qa-id="blbr-trend-status">{text()}</div>}
             </Show>
             <div class="scr-head-row" classList={{ "is-row": narrow() && roomy(), "is-stacked": narrow() && !roomy() }}>
             <Show when={narrow()}>
@@ -738,10 +779,12 @@ export function ScreenerPanel(props: Props) {
                 setSelected(t);
                 pick(t);
               }}
+              onNameClick={isIndia() ? (t, name) => { setSelected(t); openCompanyPage(t, name); } : undefined}
               selected={selected()}
               flagOf={(t) => flags().get(t) ?? null}
               has={has}
               onAddColumn={(col) => setColumns((c) => [...c, col])}
+              fixedColumn={(col) => blbr() && col.id === TREND_COLUMN_ID}
               onRemoveColumn={(i) => {
                 const col = plan()?.columns[i];
                 if (col) setColumns((c) => c.filter((x) => !sameColumn(x, col)));
@@ -778,6 +821,7 @@ export function ScreenerPanel(props: Props) {
         <Popover anchor={titleBtn} onClose={() => setTitleOpen(false)} minWidth={260}>
           <PopItem title="Stock Screener" selected={!script() && screenerStore.type() === "stock"} onClick={() => { setTitleOpen(false); showScreener("stock"); }} />
           <PopItem title="ETF Screener" selected={!script() && screenerStore.type() === "etf"} onClick={() => { setTitleOpen(false); showScreener("etf"); }} />
+          <PopItem title="Blbr" selected={blbr()} onClick={() => { setTitleOpen(false); showScreener("blbr"); }} />
           <PopItem title="Script Screener" selected={script()} onClick={() => { setTitleOpen(false); screenerStore.setKind("script"); }} />
           <PopDivider />
           <PopSectionTitle title="Placement" />

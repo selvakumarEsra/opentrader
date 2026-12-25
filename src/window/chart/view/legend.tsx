@@ -36,6 +36,7 @@ import { buildLegend } from "./helpers";
 import { indexOfTime } from "../time-search";
 import { emitAppEvent } from "../../../data/app-events";
 import { inSourceOrder } from "../tree-order";
+import { blbrLegendOf } from "../../blbr/blbr-overlay";
 import type { JSX } from "solid-js";
 
 /** What createLegend adds to the chart context. */
@@ -256,6 +257,21 @@ export function createLegend(cx: ChartCx): LegendApi {
                 onPick={(c) => { if (props.symbol) flagSymbols([props.symbol], c); }}
                 onClose={() => setFlagPopup(null)}
               />
+            )}
+          </Show>
+          {/* The Blbr row while the Blbr screen is open (blbr-overlay.ts): the latest label, Bull and Bear. */}
+          <Show when={blbrLegendOf(cx.paneId)}>
+            {(l) => (
+              <div class="ot-blbr-legend" data-name="blbr-legend">
+                <span>Blbr</span>
+                <Show when={l().label} fallback={<span>—</span>}>
+                  <span class="blbr-badge" classList={{ "is-up": l().side === 1, "is-down": l().side === -1 }} data-no-translate>{l().label}</span>
+                  <span>Bull</span>
+                  <span class="ot-blbr-legend-value" data-no-translate>{(cx.legendPriceFormat() ?? String)(l().bull!)}</span>
+                  <span>Bear</span>
+                  <span class="ot-blbr-legend-value" data-no-translate>{(cx.legendPriceFormat() ?? String)(l().bear!)}</span>
+                </Show>
+              </div>
             )}
           </Show>
           {studyLegend(() => (void cx.mainPaneEpoch(), cx.mainPane()))}

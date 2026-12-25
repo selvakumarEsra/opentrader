@@ -4,6 +4,7 @@
  * main-menu button (meatballs glyph for a signed-in user) which opens the
  * window's main menu (MainMenu).
  */
+import { openMarkets } from "../../data/markets";
 import { createEffect, createSignal, on, onMount, Show } from "solid-js";
 import { Icon } from "../../components/Icon";
 import { Tooltip } from "../../components/Tooltip";
@@ -143,6 +144,7 @@ export function TabPanelActions(props: Props) {
             onOpenLink={props.onOpenLink}
             onAction={(action) => {
               if (action === "app-settings") props.onOpenAppSettings();
+              else if (action === "markets") openMarkets();
               else if (action === "new-tab") props.onNewTab();
               else props.onReopen();
             }}

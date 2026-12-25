@@ -76,10 +76,14 @@ type Props = {
   sort: { sortBy: ColumnRef; sortOrder: "asc" | "desc" };
   onSort: (col: ColumnRef, order: "asc" | "desc") => void;
   onRowClick: (ticker: string) => void;
+  /** Set in the India market: the stock's name opens its company page (specs/fundamentals-view.md REQ-FUND-VIEW-003). */
+  onNameClick?: (ticker: string, name: string) => void;
   selected: string | null;
   flagOf: (ticker: string) => FlagColor | null;
   has: (field: string) => boolean;
   onAddColumn: (col: ColumnRef) => void;
+  /** A column that cannot be removed (the Blbr screen's Trend). */
+  fixedColumn?: (col: ColumnRef) => boolean;
   onRemoveColumn: (index: number) => void;
   onMoveColumn: (index: number, to: "prev" | "next" | "start" | "end") => void;
   onReplaceColumn: (index: number, col: ColumnRef) => void;
@@ -258,13 +262,14 @@ export function ScreenerTable(props: Props) {
     };
     const rating = () => f()?.rating;
     const patterns = () => f()?.patterns;
+    const badge = () => (f()?.badge ? " scr-badge" : "");
     return (
       <td class="scr-td" classList={{ "is-right": def?.align !== "left" }} title={def?.cellText ? text() : undefined}>
         <Show when={rating()}>{(r) => <RatingIcon rating={r()} />}</Show>
         <PatternBadges patterns={patterns() ?? []} />
         {/* A text column (index, sector, industry, exchange) shows data. */}
         {!patterns() && (
-          <span class={rating() ? `scr-rating scr-rating-${RATING_CLASS[rating()!]}` : tone()} data-no-translate={def?.fmt === "text" || undefined}>{text()}</span>
+          <span class={rating() ? `scr-rating scr-rating-${RATING_CLASS[rating()!]}` : `${tone() ?? ""}${badge()}` || undefined} data-no-translate={def?.fmt === "text" || def?.fmt === "trend" || undefined}>{text()}</span>
         )}
         <Show when={unit()}>
           <span class="scr-currency"> {unit()}</span>
@@ -337,6 +342,13 @@ export function ScreenerTable(props: Props) {
               const ticker = () => row()?.s ?? "";
               const flag = () => (ticker() ? props.flagOf(ticker()) : null);
               const desc = () => extra(row(), "description");
+              /** The name (or, with names hidden, the ticker) opens the company page instead of the chart. */
+              const openCompany = (e: MouseEvent) => {
+                if (!props.onNameClick || !ticker()) return;
+                e.stopPropagation();
+                const d = desc();
+                props.onNameClick(ticker(), typeof d === "string" ? d : ticker());
+              };
               return (
                 <tr
                   class="scr-tr"
@@ -357,10 +369,26 @@ export function ScreenerTable(props: Props) {
                           <span class="ot-ticker-logo ot-ticker-logo--md scr-row-logo" aria-hidden="true">{ticker().charAt(0)}</span>
                         </Show>
                         <Show when={screenerSettings().showSymbol}>
-                          <span class="scr-ticker-chip" data-no-translate title={desc() ? `${ticker()} − ${desc()}` : ticker()}>{ticker()}</span>
+                          <span
+                            class="scr-ticker-chip"
+                            classList={{ "is-company-link": !!props.onNameClick && !screenerSettings().showName }}
+                            data-no-translate
+                            title={desc() ? `${ticker()} − ${desc()}` : ticker()}
+                            onClick={(e) => !screenerSettings().showName && openCompany(e)}
+                          >
+                            {ticker()}
+                          </span>
                         </Show>
                         <Show when={screenerSettings().showName}>
-                          <span class="scr-ticker-name" title={typeof desc() === "string" ? `${ticker()} − ${desc()}` : ticker()}>{desc() ?? ticker()}</span>
+                          <span
+                            class="scr-ticker-name"
+                            classList={{ "is-company-link": !!props.onNameClick }}
+                            data-name={props.onNameClick ? "company-link" : undefined}
+                            title={typeof desc() === "string" ? `${ticker()} − ${desc()}` : ticker()}
+                            onClick={openCompany}
+                          >
+                            {desc() ?? ticker()}
+                          </span>
                         </Show>
                       </span>
                     </Show>
@@ -389,7 +417,7 @@ export function ScreenerTable(props: Props) {
             <EditorHeader
               col={x.c}
               has={props.has}
-              onRemove={() => {
+              onRemove={props.fixedColumn?.(x.c) ? undefined : () => {
                 const i = x.m.index;
                 setMenu(null);
                 props.onRemoveColumn(i);

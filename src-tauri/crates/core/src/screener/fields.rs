@@ -143,6 +143,9 @@ pub enum Step {
     PeriodTurnover(&'static str),
     /// The candlestick patterns of the daily bar (`candles.rs`), a list like `List`.
     Candles,
+    /// The BL/BR Trend (`blbr.rs`): the table's saved states for USA, stepped with the live bar; the value as sent
+    /// for a plugin's rows.
+    Blbr,
 }
 
 /// A price ratio of the fundamentals: the live price (or market cap) against
@@ -296,6 +299,14 @@ const STATE: &[(&str, Step)] = &[
     ("Value.Traded|1W", Step::PeriodTurnover("volume|1W")),
     ("Value.Traded|1M", Step::PeriodTurnover("volume|1M")),
     ("candlestick_patterns", Step::Candles),
+    // The BL/BR Trend (specs/blbr.md): given by a plugin market from its daily bars, as sent.
+    ("blbr.signed", Step::Blbr),
+    ("blbr.count", Step::Blbr),
+    ("blbr.bars_ago", Step::Blbr),
+    ("blbr.bull", Step::Blbr),
+    ("blbr.bear", Step::Blbr),
+    ("blbr.bull_pct", Step::Blbr),
+    ("blbr.bear_pct", Step::Blbr),
 ];
 
 /// Price ratios (field id -> ratio).
@@ -347,7 +358,7 @@ const STATE_OPTIONAL: &[&str] = &[
     "Perf.5Y", "Perf.10Y", "Perf.All", "Recommend.All", "Recommend.MA", "Recommend.Other", "TechRating_1D", "MARating_1D", "OsRating_1D", "Mom",
     "Mom_14", "AO", "CCI20", "Stoch.K", "Stoch.D", "Stoch.K_14_1_3", "Stoch.D_14_1_3", "Volatility.W", "Volatility.M",
     "volume|1W", "volume|1M", "Value.Traded|1W", "Value.Traded|1M", "candlestick_patterns", "volume_change",
-    "volume_change_abs",
+    "volume_change_abs", "blbr.signed", "blbr.count", "blbr.bars_ago", "blbr.bull", "blbr.bear", "blbr.bull_pct", "blbr.bear_pct",
 ];
 
 /// The state key whose presence offers an optional field.
@@ -520,6 +531,9 @@ fn live(f: Live, row: &Row) -> Option<f64> {
 }
 
 fn state_num(t: &Table, row: &Row, key: &str, step: Step) -> Option<f64> {
+    if step == Step::Blbr && t.blbr.is_some() {
+        return crate::screener::blbr::value(t, row, key);
+    }
     let s = t.state.as_ref()?;
     let i = row.st?;
     let next = || s.num(&format!("{key}|next"), i);
@@ -580,6 +594,7 @@ fn state_num(t: &Table, row: &Row, key: &str, step: Step) -> Option<f64> {
             }
             Step::PeriodVolume => Some(next()? + m.volume),
             Step::PeriodTurnover(k) => Some(price? * (s.num(&format!("{k}|next"), i)? + m.volume)),
+            Step::Blbr => s.num(key, i),
             Step::Text | Step::List | Step::Rating(_) | Step::Candles => None,
         },
     }
@@ -641,7 +656,9 @@ pub fn catalog(t: &Table) -> Vec<FieldInfo> {
     }
     for (id, step) in STATE {
         let kind = if matches!(step, Step::Text | Step::List | Step::Rating(_) | Step::Candles) { "text" } else { "number" };
-        let held = !STATE_OPTIONAL.contains(id) || t.state.as_ref().is_some_and(|s| s.num.contains_key(&held_key(id, *step)));
+        let held = !STATE_OPTIONAL.contains(id)
+            || t.state.as_ref().is_some_and(|s| s.num.contains_key(&held_key(id, *step)))
+            || (*step == Step::Blbr && t.blbr.is_some());
         out.push(FieldInfo { id: id.to_string(), kind: kind.into(), source: "state".into(), available: has_state && held });
     }
     // The fundamentals the served state holds, and the ratios whose inputs it holds.

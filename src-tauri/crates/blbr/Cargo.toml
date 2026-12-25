@@ -1,0 +1,8 @@
+[package]
+name = "opentrader-blbr"
+version = "0.1.0"
+edition = "2021"
+description = "The BL/BR trend rule (specs/blbr.md): a state stepped one bar at a time."
+license = "MIT"
+
+[dependencies]

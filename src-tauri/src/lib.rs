@@ -9,6 +9,7 @@ mod commands;
 mod community;
 mod deep_link;
 mod host;
+mod hub;
 mod network;
 mod plugins;
 mod short_data;
@@ -175,6 +176,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             plugins::detail::plugin_watch_trades,
             short_data::short_volume,
             short_data::short_interest,
+            hub::hub_status,
+            hub::hub_set_token,
+            hub::hub_forget_token,
+            hub::hub_test,
+            hub::hub_company_fundamentals,
+            hub::hub_fundamentals_companies,
             plugins::fields::plugin_symbol_fields,
             plugins::broker::broker_set_symbol_map,
             plugins::broker::broker_refresh_state,

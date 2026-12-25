@@ -22,6 +22,7 @@ import { AboutTab } from "./app-settings/AboutTab";
 import { AgentsTab } from "./app-settings/AgentsTab";
 import { AlertsTab } from "./app-settings/AlertsTab";
 import { GeneralTab } from "./app-settings/GeneralTab";
+import { HubTab } from "./app-settings/HubTab";
 import { LocalDataTab } from "./app-settings/LocalDataTab";
 import { NetworkTab } from "./app-settings/NetworkTab";
 import { PluginsTab } from "./app-settings/PluginsTab";
@@ -33,7 +34,7 @@ export { crosshairSyncSetting } from "./app-settings/store";
 export { ThemePicker } from "./app-settings/GeneralTab";
 
 export type AppSettingsTabId =
-  | "general" | "tabs" | "alerts" | "service" | "network" | "agents" | "plugins" | "local-data" | "about";
+  | "general" | "tabs" | "alerts" | "service" | "network" | "agents" | "plugins" | "local-data" | "hub" | "about";
 
 type Props = {
   onClose: () => void;
@@ -60,6 +61,8 @@ const TABS: { id: AppSettingsTabId; label: string; icon: string }[] = [
   ...(isTauri() ? [{ id: "plugins" as const, label: "Plugins", icon: "settings-plugins" }] : []),
   // Folders of CSV files kept in sync with the imported series (desktop app only: they need the disk).
   ...(isTauri() ? [{ id: "local-data" as const, label: "Local data", icon: "settings-local-data" }] : []),
+  // The owner's market data hub: company fundamentals (specs/fundamentals-view.md REQ-FUND-VIEW-001).
+  ...(isTauri() ? [{ id: "hub" as const, label: "Market data hub", icon: "settings-hub" }] : []),
   { id: "about", label: "About", icon: "settings-about" },
 ];
 
@@ -75,6 +78,7 @@ export function AppSettingsDialog(props: Props) {
       case "agents": return <AgentsTab />;
       case "plugins": return <PluginsTab />;
       case "local-data": return <LocalDataTab />;
+      case "hub": return <HubTab />;
       case "about": return <AboutTab />;
       default: return <GeneralTab themeSetting={props.themeSetting} onThemeChange={props.onThemeChange} />;
     }

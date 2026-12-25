@@ -7,8 +7,10 @@
  *                                  data.quote, each whole minute written to the store (live.rs)
  *   plugin.configure               the broker's credentials, the store (ClickHouse or the embedded SQLite file)
  *   data.screen                    a screener market's rows (screen.rs): the broker's quotes of the market's
- *                                  instruments every 30 s, and values from the daily bars, filled in the background
+ *                                  instruments every 30 s, and values from the daily bars, filled in the background,
+ *                                  with the BL/BR Trend of their newest sessions (blbr.rs)
  */
+use crate::blbr;
 use crate::calendar::Calendar;
 use crate::catalog::{Catalog, Instrument};
 use crate::history::{History, Source, Span};
@@ -30,6 +32,8 @@ use tokio::sync::{mpsc, watch};
 const SCREEN_REFRESH: Duration = Duration::from_secs(30);
 /// How far back a screener market's daily bars go: a year of sessions and the 200-day average.
 const SCREEN_DAYS: i64 = 400;
+/// How far back the stored daily bars are read for the Trend column: enough days for its `blbr::HISTORY` sessions.
+const BLBR_DAYS: i64 = 800;
 /// How often a screener market's daily bars are checked for missing sessions once all are filled.
 const SCREEN_HISTORY_EVERY: Duration = Duration::from_secs(15 * 60);
 
@@ -111,6 +115,8 @@ struct Feed<P: Provider> {
     out: Out,
     /// Per screener market: its rows and their refresh.
     screens: HashMap<String, screen::State>,
+    /// The Trend's saved states, one per stock (specs/blbr.md REQ-BLBR-011).
+    blbr: blbr::Saved,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -335,7 +341,7 @@ impl<P: Provider> Feed<P> {
                 a.market = market.clone();
                 a.currency = P::CURRENCY.into();
                 a.rows = rows;
-                a.fields = screen::TECHNICAL_FIELDS.iter().map(|f| f.to_string()).collect();
+                a.fields = screen::TECHNICAL_FIELDS.iter().chain(blbr::FIELDS).map(|f| f.to_string()).collect();
                 a.updated = Some(chrono::Utc::now().timestamp_millis() as f64);
                 a.error = error;
                 if a.status.as_deref() == Some("Loading the market's quotes") {
@@ -357,11 +363,22 @@ impl<P: Provider> Feed<P> {
         for (inst, kind) in members.iter().zip(kinds) {
             let cal = P::calendar(inst.exchange());
             let today = cal.midnight(t);
-            let daily = self.store.read(&Key::new(&inst.symbol, "1D", false), |s| s.window(t - SCREEN_DAYS * 86_400, t)).await;
+            // One read for both: the technicals take the last SCREEN_DAYS of it; the Trend steps its saved state from
+            // the saved bar on, or (none yet) is seeded from the newest sessions of BLBR_DAYS.
+            let from = match self.blbr.time_of(&inst.symbol) {
+                Some(saved) => saved.min(t - SCREEN_DAYS * 86_400),
+                None => t - BLBR_DAYS * 86_400,
+            };
+            let daily = self.store.read(&Key::new(&inst.symbol, "1D", false), |s| s.window(from, t)).await;
             let q = quotes.get(&inst.symbol);
-            let values = screen::technicals(&screen::session_bars(daily, q, today), cal.tz);
+            let bars = screen::session_bars(daily, q, today);
+            let recent = bars.partition_point(|b| (b[0] as i64) < t - SCREEN_DAYS * 86_400);
+            let mut values = screen::technicals(&bars[recent..], cal.tz);
+            let closed = bars.partition_point(|b| (b[0] as i64) < today);
+            values.extend(self.blbr.fields(&inst.symbol, &bars[..closed], bars.get(closed)));
             rows.push(screen::row(&inst.symbol, &inst.name, kind, q, today, values));
         }
+        self.blbr.flush();
         rows
     }
 
@@ -440,6 +457,7 @@ pub async fn run<P: Provider>(addr: &str, plugin: &str, token: &str, provider: P
         minutes: Mutex::new(Minutes::default()),
         out: out.clone(),
         screens: P::SCREEN_MARKETS.iter().map(|m| (m.to_string(), screen::State::default())).collect(),
+        blbr: blbr::Saved::open(crate::store::cache_dir().map(|d| d.join("blbr-state.json"))),
     });
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(provider.stream(wanted_rx, events));

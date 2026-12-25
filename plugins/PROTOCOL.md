@@ -366,6 +366,12 @@ charts' requests). Answer:
   (`SMA50`, `EMA20`, `RSI`, `Perf.1M`, `price_52_week_high`, `average_volume_10d_calc`, …). Market cap, P/E and P/B
   come from their inputs: `shares` (issued shares), `f.eps_dil_ttm` (EPS, TTM) and `f.book_ps_fq` (book value per
   share). A field no row gives is shown as not available for the market.
+- The Blbr screen's Trend (specs/blbr.md): the BL/BR rule over the instrument's newest 500 daily bars with the live
+  session, read from your store (no broker request). `blbr.signed`: the latest signal's count, negative for a BR
+  series (`Bl9` is 9, `Br2` is -2); `blbr.count`: the same without its sign; `blbr.bars_ago`: the bars since that
+  signal (0 on the newest bar); `blbr.bull`, `blbr.bear`: the levels; `blbr.bull_pct`, `blbr.bear_pct`:
+  100 × (level − price) / price. Leave them out for an instrument whose bars give no signal. The plugin kit's
+  `blbr::fields` computes them.
 - `updated` (UNIX ms): when the rows were built; null before the first build. `status`: what the plugin is doing, shown
   in the screener's status line. `error`: why the last refresh failed; the rows of the refresh before stay.
 

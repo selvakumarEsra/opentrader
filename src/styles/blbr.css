@@ -1,0 +1,155 @@
+/*
+ * The Blbr screen (specs/blbr.md): the Trend badge (screener cells, records, chart legend) and the Blbr records
+ * panel under the chart, in the Strategy Tester's place. The badge takes the chart's up and down colours.
+ */
+.scr-badge,
+.blbr-badge {
+  display: inline-block;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.scr-badge.scr-up,
+.blbr-badge.is-up {
+  color: var(--color-white);
+  background: var(--color-symbol-change-positive);
+}
+.scr-badge.scr-down,
+.blbr-badge.is-down {
+  color: var(--color-white);
+  background: var(--color-symbol-change-negative);
+}
+
+.blbr-records {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 4px;
+  background: var(--color-bg-primary-hover);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+.blbr-records-resize {
+  position: absolute;
+  inset-inline: 0;
+  top: -6px;
+  height: 7px;
+  cursor: ns-resize;
+  z-index: 2;
+}
+.blbr-records-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 38px;
+  padding-block: 4px;
+  padding-inline: 12px 8px;
+  border-bottom: 1px solid var(--color-divider);
+}
+.blbr-records-title {
+  font-weight: 600;
+}
+.blbr-records-symbol,
+.blbr-records-latest {
+  color: var(--color-text-secondary);
+  unicode-bidi: isolate;
+}
+.blbr-records-spacer {
+  flex: 1 1 auto;
+}
+.blbr-records-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.blbr-records-btn:hover:not(:disabled) {
+  background: var(--color-bg-secondary-hover, rgba(128, 128, 128, 0.15));
+}
+.blbr-records-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.blbr-records-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.blbr-records-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.blbr-records-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 28px;
+  padding-inline: 10px;
+  background: var(--color-bg-primary-hover);
+  color: var(--color-text-secondary);
+  font-weight: 500;
+  text-align: end;
+  white-space: nowrap;
+}
+.blbr-records-table td {
+  height: 24px;
+  padding-inline: 10px;
+  text-align: end;
+  white-space: nowrap;
+}
+.blbr-records-table th:first-child,
+.blbr-records-table td:first-child {
+  text-align: start;
+}
+.blbr-records-table th:nth-child(7),
+.blbr-records-table td:nth-child(7) {
+  text-align: center;
+}
+.blbr-records-table tr.is-signal td {
+  background: var(--color-bg-secondary, rgba(128, 128, 128, 0.06));
+}
+.blbr-spacer td,
+.blbr-spacer {
+  padding: 0;
+  border: 0;
+}
+.blbr-records-empty {
+  padding: 24px;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+/* The chart legend's Blbr row (blbr-overlay.ts). */
+.ot-blbr-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  font-size: 13px;
+  color: var(--color-text-primary);
+  pointer-events: none;
+}
+.ot-blbr-legend .blbr-badge {
+  line-height: 16px;
+}
+.ot-blbr-legend-value {
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+}

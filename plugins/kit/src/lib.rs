@@ -13,9 +13,11 @@
  *   socket   a broker's WebSocket stream of ticks, connected again after a drop (feature `socket`)
  *   backfill the plugin program as an unattended command filling the store
  *   screen   a screener market's rows: quotes and the values of daily bars (`data.screen`)
+ *   blbr     the BL/BR rule of the screener's Trend column (specs/blbr.md)
  *   totp     RFC 6238 codes for broker logins
  */
 pub mod backfill;
+pub mod blbr;
 pub mod calendar;
 pub mod catalog;
 pub mod feed;

@@ -151,7 +151,7 @@ pub fn table_of(version: u32, a: &Answer, today: NaiveDate) -> Table {
             day: None,
         })
         .collect();
-    Table { version, updated_ms: a.updated, rows, refs: Arc::new(refs), state: Some(Arc::new(state)), complete: true }
+    Table { version, updated_ms: a.updated, rows, refs: Arc::new(refs), state: Some(Arc::new(state)), blbr: None, complete: true }
 }
 
 /// The field catalog of a plugin market: a state field is available only when the plugin gives it.
@@ -354,5 +354,47 @@ mod tests {
         assert_eq!((avail("SMA50"), avail("SMA200"), avail("market_cap_basic"), avail("close")), (Some(true), Some(false), Some(true), Some(true)));
         let r = scan(&t, json!({"columns": ["name"], "filter": [{"left": "SMA200", "operation": "greater", "right": 0}], "range": [0, 50]}));
         assert_eq!(r.total_count, 0);
+    }
+
+    /// Rows with the given Trend (`blbr.signed`, none for "—"), as a plugin sends them.
+    fn trends(signed: &[Option<f64>]) -> Table {
+        let rows: Vec<serde_json::Value> = signed
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let values = s.map_or(json!({}), |s| json!({"blbr.signed": s, "blbr.count": s.abs()}));
+                json!({"ticker": format!("NSE:S{i}"), "name": format!("S{i}"), "exchange": "NSE", "type": "stock", "time": 1.0, "live": true,
+                       "price": 10.0, "change": 0, "changePercent": 0, "open": 10.0, "high": 10.0, "low": 10.0, "volume": 1.0, "values": values})
+            })
+            .collect();
+        let a: Answer = serde_json::from_value(json!({"currency": "INR", "updated": 1.0, "rows": rows})).unwrap();
+        table_of(1, &a, NaiveDate::from_ymd_opt(2026, 5, 14).unwrap())
+    }
+
+    fn signed_of(r: &ScanResult) -> Vec<Option<f64>> {
+        r.rows.iter().map(|x| serde_json::to_value(x).unwrap()["d"][0].as_f64()).collect()
+    }
+
+    /// REQ-BLBR-005.A1/A3: "BL > 5" (signed ≥ 1 and count > 5) and "BR < 3" (signed ≤ -1 and count < 3); "—" matches neither.
+    #[test]
+    fn trend_filters_match_by_series_and_count() {
+        let t = trends(&[Some(6.0), Some(5.0), Some(-6.0), Some(-1.0), Some(-2.0), Some(-3.0), None]);
+        let bl = scan(&t, json!({"columns": ["blbr.signed"], "filter": [{"left": "blbr.signed", "operation": "egreater", "right": 1}, {"left": "blbr.count", "operation": "greater", "right": 5}], "range": [0, 50]}));
+        assert_eq!(signed_of(&bl), [Some(6.0)]);
+        let br = scan(&t, json!({"columns": ["blbr.signed"], "filter": [{"left": "blbr.signed", "operation": "eless", "right": -1}, {"left": "blbr.count", "operation": "less", "right": 3}], "range": [0, 50],
+            "sort": {"sortBy": "blbr.signed", "sortOrder": "desc"}}));
+        assert_eq!(signed_of(&br), [Some(-1.0), Some(-2.0)]);
+        let any = scan(&t, json!({"columns": ["blbr.signed"], "filter": [{"left": "blbr.count", "operation": "egreater", "right": 0}], "range": [0, 50]}));
+        assert_eq!(any.total_count, 6, "a row without a Trend matches no Trend filter");
+        assert_eq!(catalog_of(&t).iter().find(|f| f.id == "blbr.bull").map(|f| f.available), Some(false), "a field no row gives is not available");
+    }
+
+    /// REQ-BLBR-006.A1/A2: sorted by the signed count, rows without a Trend last both ways.
+    #[test]
+    fn trend_sorts_by_the_signed_count() {
+        let t = trends(&[Some(12.0), Some(-8.0), None, Some(1.0), Some(-1.0)]);
+        let sorted = |order: &str| signed_of(&scan(&t, json!({"columns": ["blbr.signed"], "filter": [], "range": [0, 50], "sort": {"sortBy": "blbr.signed", "sortOrder": order}})));
+        assert_eq!(sorted("desc"), [Some(12.0), Some(1.0), Some(-1.0), Some(-8.0), None]);
+        assert_eq!(sorted("asc"), [Some(-8.0), Some(-1.0), Some(1.0), Some(12.0), None]);
     }
 }

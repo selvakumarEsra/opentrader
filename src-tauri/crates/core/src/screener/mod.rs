@@ -12,6 +12,7 @@
  * scroll never wait on the network. Each new table is announced with a
  * `ScreenerUpdate` event; the panel then re-runs its scan.
  */
+pub mod blbr;
 pub mod candles;
 pub mod clock;
 pub mod closes;
@@ -86,6 +87,8 @@ struct Inner {
     custom: Mutex<BTreeSet<String>>,
     /// What the first complete table waits on, for the loading wheel.
     downloads: progress::Downloads,
+    /// The USA rows' BL/BR Trend: the saved states and their background seeding (`blbr.rs`).
+    trend: Arc<blbr::Seeder>,
 }
 
 /// Managed app state (`app.manage(Screener::default())`).
@@ -142,6 +145,22 @@ impl Screener {
         let ok: Vec<String> = ids.into_iter().filter(|id| closes::custom_id(id).is_some()).collect();
         self.inner.custom.locked().extend(ok.iter().cloned());
         ok
+    }
+
+    /// A scan asks for a `blbr.*` field: the Trend is seeded in the background (the tickers of a watchlist scope
+    /// first), and joins the table from its next update.
+    pub fn want_trend(&self) {
+        self.inner.trend.want();
+    }
+
+    /// The Trend's stocks are due to be listed again from the screen (`set_trend_universe`).
+    pub fn trend_universe_due(&self) -> bool {
+        self.inner.trend.universe_due()
+    }
+
+    /// The screen's stocks (app spelling, largest first): the only ones the Trend is seeded for.
+    pub fn set_trend_universe(&self, tickers: Vec<String>) {
+        self.inner.trend.set_universe(tickers);
     }
 
     /// Download progress of what the next complete table waits on.
@@ -306,7 +325,9 @@ impl Sources {
             Arrived::Refs(None) => self.refs_failed = Some(Instant::now()),
             Arrived::State(s) => {
                 if let Some(s) = s {
-                    self.state = Some(Arc::new(s));
+                    let s = Arc::new(s);
+                    append_sessions(s.clone());
+                    self.state = Some(s);
                 }
             }
             Arrived::Closes(c) => {
@@ -342,9 +363,52 @@ impl Sources {
     }
 }
 
+/// The state's session bar appended to the stored daily bars that end on the session before (the chart's and the
+/// Trend's, specs/daily-series-cache.md REQ-DSER-002), in the background.
+fn append_sessions(state: Arc<StateFile>) {
+    let Some(prev) = clock::prev_trading_day(state.asof) else { return };
+    tokio::task::spawn_blocking(move || {
+        let day = (state.asof - NaiveDate::default()).num_days() as f64;
+        let bars: Vec<market_rest::SessionBar> = state
+            .tickers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| state.num("bar.day", *i) == Some(day))
+            .filter_map(|(i, t)| {
+                Some(market_rest::SessionBar {
+                    ticker: t.clone(),
+                    open: state.num("bar.open", i).unwrap_or(0.0),
+                    high: state.num("bar.high", i)?,
+                    low: state.num("bar.low", i)?,
+                    close: state.num("close", i)?,
+                    volume: state.num("bar.volume", i).unwrap_or(0.0),
+                    prev_close: state.num("bar.prev_close", i),
+                })
+            })
+            .collect();
+        let n = market_rest::append_sessions(&crate::data::cache_root(), state.asof, prev, &bars, |c| {
+            crate::data::trading_calendar::ny_date(c.time as i64)
+        });
+        if n > 0 {
+            eprintln!("[screener] daily bars: {n} stored series extended to {}", state.asof.format("%d/%m/%Y"));
+        }
+    });
+}
+
 async fn run(app: HostRef, inner: Arc<Inner>) {
     let mut version = inner.table.read_locked().as_ref().map_or(0, |t| t.version);
     let mut src = Sources::load().await;
+    // The stored daily bars that missed the state's session (the app was closed when it arrived).
+    if let Some(s) = &src.state {
+        append_sessions(s.clone());
+    }
+    // The saved Trend states (a file of about 1 MB), read off the async threads.
+    {
+        let trend = inner.trend.clone();
+        let _ = tokio::task::spawn_blocking(move || trend.load()).await;
+    }
+    // The Trend joined with the last table, and the (seeder version, session) it was taken at.
+    let mut trend: Option<(u32, NaiveDate, Arc<blbr::Trend>)> = None;
     let feed_url = feed_url();
     let mut feed: Option<live::Feed> = None;
     // The feed holds a table not shown yet (just connected).
@@ -476,9 +540,17 @@ async fn run(app: HostRef, inner: Arc<Inner>) {
                 }
                 version = version.wrapping_add(1);
                 let state = src.table_state(&wanted).await;
-                let mut t = Table::build(version, rows, src.refs.clone(), state);
+                let mut t = Table::build(version, rows, src.refs.clone(), state.clone());
                 t.complete = src.complete();
+                if let Some(s) = &state {
+                    let v = inner.trend.version();
+                    if trend.as_ref().is_none_or(|(tv, d, _)| *tv != v || *d != s.asof) {
+                        trend = Some((v, s.asof, Arc::new(inner.trend.trend(s))));
+                    }
+                    t.blbr = trend.as_ref().map(|(_, _, x)| x.clone()).filter(|x| x.count() > 0);
+                }
                 let t = Arc::new(t);
+                inner.trend.start(state.clone(), t.clone());
                 let update = ScreenerUpdate {
                     version,
                     updated_ms: t.updated_ms,

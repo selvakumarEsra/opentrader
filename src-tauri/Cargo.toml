@@ -12,7 +12,7 @@ edition = "2021"
 # The desktop app and the crates it shares with the web server; one lock file
 # and one target folder (src-tauri/).
 [workspace]
-members = ["crates/core", "crates/server"]
+members = ["crates/core", "crates/server", "crates/blbr"]
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary

@@ -48,6 +48,13 @@ export const TOP_TABS: Tab[] = [
     "iconName": "rr-screener-dialog-button"
   },
   {
+    // The Blbr screen: the screener with the BL/BR Trend, its records under the chart (specs/blbr.md). App.tsx
+    // intercepts this id like the screener's.
+    "id": "blbr-button",
+    "label": "Blbr",
+    "iconName": "rr-blbr"
+  },
+  {
     // Trade journal: toggles its tab in the footer panel (App.tsx intercepts
     // this id instead of making it the active rail tab).
     "id": "trade-journal-button",

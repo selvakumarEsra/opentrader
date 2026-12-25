@@ -36,6 +36,7 @@ export type Fmt =
   | "date" //        27/09/2026 (UNIX seconds)
   | "rating" //      Strong buy (a technical rating from -1 to 1)
   | "patterns" //    candlestick pattern badges (comma-joined pattern ids)
+  | "trend" //       Bl9 / Br2 badge (a signed BL/BR count, specs/blbr.md)
   | "text";
 
 export type Category = "securityInfo" | "marketData" | "technicals" | "financials" | "valuation" | "growth" | "margins" | "dividends";
@@ -99,7 +100,10 @@ export type ColumnDef = {
   field?: string;
   params?: ParamDef[];
   filter?:
-    | { type: "Condition"; operations: Operation[]; defaultOperation: Operation; targets: string[][]; presets?: Preset[] }
+    | { type: "Condition"; operations: Operation[]; defaultOperation: Operation; targets: string[][]; presets?: Preset[];
+        /** The condition reads `filterField` (a count without its sign) and may keep to one side of the column's signed
+         *  value: the Trend filter's Series, BL (positive) or BR (negative). */
+        series?: boolean }
     /** `"data"`: the distinct values of `field` in the loaded data.
      *  `codes`: the value is a short code shown before the label ("SPX • S&P 500").
      *  `adaptive`: a single checked value is the pill text (the reference app
@@ -120,7 +124,7 @@ export type ColumnDef = {
   /** Field of a column whose field depends on several params at once (the Stochastic's inputs and plot). */
   fieldOfParams?: (params: Record<string, string>) => string;
   /** Field a checkbox filter reads when it is not the column's (a rating's bucket text, the column being its
-   *  number). */
+   *  number), or a series condition's count (the Trend's). */
   filterField?: string;
 };
 
@@ -373,6 +377,23 @@ const FUNDAMENTALS: ColumnDef[] = [
 ];
 
 // ── Column catalog ────────────────────────────────────────────────────────
+/** The Trend counts the filter offers. */
+const TREND_OPS: Operation[] = ["above", "aboveOrEqual", "below", "belowOrEqual", "equal", "between"];
+const BLBR_NUM_FILTER: ColumnDef["filter"] = { type: "Condition", operations: ["above", "below", "between", "outside", "equal"], defaultOperation: "above", targets: [["value"]] };
+/** The Blbr screen's columns (specs/blbr.md REQ-BLBR-004): Trend, the bars since its signal, the levels. */
+export const BLBR_COLUMNS: ColumnDef[] = [
+  { id: "Blbr", title: "Trend", short: "Trend", category: "technicals", align: "left", fmt: "trend", width: 72, field: "blbr.signed", filterField: "blbr.count",
+    filter: { type: "Condition", operations: TREND_OPS, defaultOperation: "above", targets: [["value"]], series: true } },
+  { id: "BlbrSince", title: "Bars since signal", short: "Since", category: "technicals", align: "right", fmt: "integer", width: 64, field: "blbr.bars_ago", filter: BLBR_NUM_FILTER },
+  { id: "BlbrBull", title: "Bull level", short: "Bull", category: "technicals", align: "right", fmt: "price", width: 90, field: "blbr.bull", filter: BLBR_NUM_FILTER },
+  { id: "BlbrBear", title: "Bear level", short: "Bear", category: "technicals", align: "right", fmt: "price", width: 90, field: "blbr.bear", filter: BLBR_NUM_FILTER },
+  { id: "BlbrBullPct", title: "Bull level %", short: "Bull %", category: "technicals", align: "right", fmt: "percent", width: 72, field: "blbr.bull_pct", filter: BLBR_NUM_FILTER },
+  { id: "BlbrBearPct", title: "Bear level %", short: "Bear %", category: "technicals", align: "right", fmt: "percent", width: 72, field: "blbr.bear_pct", filter: BLBR_NUM_FILTER },
+];
+const BLBR_IDS = new Set(BLBR_COLUMNS.map((c) => c.id));
+/** The Trend column: always shown in the Blbr screen. */
+export const TREND_COLUMN_ID = "Blbr";
+
 export const COLUMNS: ColumnDef[] = [
   // Security info
   { id: "Index", title: "Index", short: "Index", category: "securityInfo", align: "left", fmt: "text", width: 175, field: "indexes",
@@ -650,6 +671,8 @@ export const COLUMNS: ColumnDef[] = [
       { value: "Interval5Y", label: "5 years", short: "5Y", field: "f.fund_flows_5y" },
     ] }],
     filter: { type: "Condition", operations: ["above", "below", "between", "outside", "equal"], defaultOperation: "above", targets: [["value"]] } },
+  // The Blbr screen's BL/BR columns (specs/blbr.md): a plugin market's values from its daily bars.
+  ...BLBR_COLUMNS,
 ];
 /** Columns of the ETF Screener only (fund data). */
 const ETF_ONLY = new Set(["AssetsUnderManagement", "AssetClass", "ExpenseRatio", "TotalHoldings", "PercentInTop10", "PercentInTop25", "PercentInTop50",
@@ -660,7 +683,8 @@ const ETF_ONLY = new Set(["AssetsUnderManagement", "AssetClass", "ExpenseRatio",
 const ETF_EXTRA = new Set(["Exchange", "DividendsYieldForward"]);
 export function columnForType(def: ColumnDef, type: ScreenerType): boolean {
   if (ETF_ONLY.has(def.id)) return type === "etf";
-  if (type === "stock") return true;
+  if (type === "stock" || type === "blbr") return true;
+  if (BLBR_IDS.has(def.id)) return false;
   if (def.id === "Index" || def.id === "Sector" || def.id === "Industry" || def.id === "MarketCap") return false;
   return def.category === "marketData" || def.category === "technicals" || ETF_EXTRA.has(def.id);
 }
@@ -861,7 +885,14 @@ export const ETF_COLUMN_SETS: { id: string; title: string; columns: ColumnRef[] 
   { id: "risk", title: "Risk", columns: [C("Beta", { interval: "Interval1Y" }), C("Beta", { interval: "Interval3Y" }), C("Beta", { interval: "Interval5Y" }),
     ...["Interval1D", "Interval1W", "Interval1M"].map((i) => C("Volatility", { interval: i }))] },
 ];
-export const columnSets = (type: ScreenerType) => (type === "etf" ? ETF_COLUMN_SETS : COLUMN_SETS);
+/** The Blbr screen's sets: the Stock Screener's, with Trend and Since after Chg % (after Price, else first). */
+export const BLBR_COLUMN_SETS: { id: string; title: string; columns: ColumnRef[] }[] = COLUMN_SETS.map((set) => {
+  const at = set.columns.findIndex((c) => c.id === "Change");
+  const price = set.columns.findIndex((c) => c.id === "Price");
+  const i = at >= 0 ? at + 1 : price >= 0 ? price + 1 : 0;
+  return { ...set, columns: [...set.columns.slice(0, i), C(TREND_COLUMN_ID), C("BlbrSince"), ...set.columns.slice(i)] };
+});
+export const columnSets = (type: ScreenerType) => (type === "etf" ? ETF_COLUMN_SETS : type === "blbr" ? BLBR_COLUMN_SETS : COLUMN_SETS);
 
 export const CUSTOM_SET_ID = "custom";
 export const CUSTOM_SET_TITLE = "Custom";
@@ -871,6 +902,8 @@ export type ConditionFilter = {
   id: string;
   type: "Condition";
   left: ColumnRef;
+  /** A series condition's side (the Trend's Series: BL or BR); unset = either. */
+  series?: "bl" | "br";
   operation: Operation | OffsetOperation;
   offsetRangeId?: OffsetRangeId;
   target: string;
@@ -895,11 +928,12 @@ export type Screen = {
   /** How the results show (unset = table). */
   viewMode?: ViewMode;
   /** The screener it belongs to (unset = the Stock Screener). */
-  type?: "etf";
+  type?: "etf" | "blbr";
 };
 
-/** Screeners: Stock and ETF (the reference app's Bond and crypto screeners have no data source). */
-export type ScreenerType = "stock" | "etf";
+/** Screeners: Stock and ETF (the reference app's Bond and crypto screeners have no data source), and Blbr: the Stock
+ *  Screener with the BL/BR Trend (specs/blbr.md). */
+export type ScreenerType = "stock" | "etf" | "blbr";
 export const screenType = (s: Pick<Screen, "type">): ScreenerType => s.type ?? "stock";
 
 export type ViewMode = "table" | "chart" | "heatmap";
@@ -986,8 +1020,19 @@ export function defaultEtfScreen(title = DEFAULT_SCREEN_TITLE): Screen {
   };
 }
 
+/** The market a new Blbr screen opens on: India, whose plugin gives the Trend (REQ-BLBR-003); a screen whose market
+ *  no enabled plugin serves shows USA. */
+export const BLBR_MARKET = "zerodha:IN";
+
+/** The Blbr screen's "Untitled screen": the default pills with Trend first, Overview with Trend, sorted by market cap,
+ *  on India. */
+export function defaultBlbrScreen(title = DEFAULT_SCREEN_TITLE): Screen {
+  return { ...defaultScreen(title, [C(TREND_COLUMN_ID), ...DEFAULT_PILLS]), market: BLBR_MARKET, type: "blbr" };
+}
+
 /** A new screen of a screener type. */
-export const newScreen = (type: ScreenerType, title?: string): Screen => (type === "etf" ? defaultEtfScreen(title) : defaultScreen(title));
+export const newScreen = (type: ScreenerType, title?: string): Screen =>
+  type === "etf" ? defaultEtfScreen(title) : type === "blbr" ? defaultBlbrScreen(title) : defaultScreen(title);
 
 // ── Popular screens ───────────────────────────────────────────────────────
 /** The reference app "Popular screens" (03/11/2026, in its order) whose filters, columns and sort the backend can
@@ -1098,4 +1143,5 @@ export const POPULAR_ETF_SCREENS: PopularScreen[] = [
     },
   },
 ];
-export const popularScreens = (type: ScreenerType) => (type === "etf" ? POPULAR_ETF_SCREENS : POPULAR_SCREENS);
+/** The Blbr screen has none: the popular screens are Stock Screener ones. */
+export const popularScreens = (type: ScreenerType) => (type === "etf" ? POPULAR_ETF_SCREENS : type === "blbr" ? [] : POPULAR_SCREENS);

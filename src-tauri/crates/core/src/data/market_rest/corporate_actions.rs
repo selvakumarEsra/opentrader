@@ -216,8 +216,14 @@ pub(super) fn epoch_of(splits: &[Split]) -> String {
 /// again (the namespace moved on), so this reclaims that bounded disk. A missing
 /// directory or any per-entry failure is ignored — cleanup is best-effort.
 async fn prune_stale_epochs(ticker: &str, current_epoch: &str) {
-    let dir = rest_cache_root().join(REST_CACHE_DIR).join(ticker.to_uppercase());
-    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+    // The per-session files and the daily series file (`series.rs`) of the past epochs.
+    for dir in [rest_cache_root().join(REST_CACHE_DIR).join(ticker.to_uppercase()), rest_cache_root().join(super::series::CACHE_DIR).join(super::series::file_name(ticker))] {
+        prune_other_epochs(&dir, current_epoch).await;
+    }
+}
+
+async fn prune_other_epochs(dir: &std::path::Path, current_epoch: &str) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return;
     };
     while let Ok(Some(entry)) = entries.next_entry().await {

@@ -17,6 +17,9 @@ type AppSettings = {
    *  files" (the Save dialog each time instead). */
   downloadFolder: string;
   downloadAsk: boolean;
+  /** Settings > Market data hub (specs/fundamentals-view.md REQ-FUND-VIEW-001): the owner's hub address; its token
+   *  is in the OS keychain, not here. "" = not set. */
+  hubAddress: string;
 };
 
 const SETTINGS_DEFAULTS: AppSettings = {
@@ -24,6 +27,7 @@ const SETTINGS_DEFAULTS: AppSettings = {
   crosshairSync: true,
   downloadFolder: "",
   downloadAsk: false,
+  hubAddress: "",
 };
 
 function loadSettings(): AppSettings {
@@ -37,6 +41,7 @@ function loadSettings(): AppSettings {
           crosshairSync: typeof parsed.crosshairSync === "boolean" ? parsed.crosshairSync : SETTINGS_DEFAULTS.crosshairSync,
           downloadFolder: typeof parsed.downloadFolder === "string" ? parsed.downloadFolder : SETTINGS_DEFAULTS.downloadFolder,
           downloadAsk: typeof parsed.downloadAsk === "boolean" ? parsed.downloadAsk : SETTINGS_DEFAULTS.downloadAsk,
+          hubAddress: typeof parsed.hubAddress === "string" ? parsed.hubAddress : SETTINGS_DEFAULTS.hubAddress,
         };
         // One-time migration (_v 2): older builds auto-persisted the blob
         // with crosshairSync:false while the checkbox was INERT — a stored

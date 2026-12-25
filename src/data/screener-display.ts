@@ -23,6 +23,6 @@ export function displayCell(def: ColumnDef | undefined, v: number | string | nul
   const c = convertedValue(def, v, currency);
   const cell = formatCell(def?.fmt ?? "text", c.v, c.currency);
   // A number in the marks of the interface language ("9,07 M").
-  const f = typeof c.v === "number" ? { ...cell, text: localNumber(cell.text) } : cell;
+  const f = typeof c.v === "number" && !cell.badge ? { ...cell, text: localNumber(cell.text) } : cell;
   return screenerSettings().showCurrency ? f : { ...f, unit: undefined };
 }

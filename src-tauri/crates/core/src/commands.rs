@@ -309,6 +309,29 @@ pub fn provider_capabilities(provider: &Provider) -> ProviderCapabilities {
 // ── Screener ──
 
 pub fn screener_scan(screener: &Screener, req: &ScanRequest) -> Result<ScanResult> {
+    // The BL/BR Trend is seeded only while a screen shows, filters or sorts on it (specs/blbr.md REQ-BLBR-010).
+    let trend = |f: &str| f.starts_with("blbr.");
+    if req.columns.iter().any(|c| trend(c))
+        || req.filter.iter().any(|c| trend(&c.left))
+        || req.sort.as_ref().is_some_and(|s| trend(&s.sort_by))
+    {
+        screener.want_trend();
+        // The stocks to seed: the rows the screen's other filters match, largest first (once a minute).
+        if screener.trend_universe_due() {
+            let all = ScanRequest {
+                columns: Vec::new(),
+                filter: req.filter.iter().filter(|c| !trend(&c.left)).cloned().collect(),
+                sort: Some(scan::SortSpec { sort_by: "market_cap_basic".into(), sort_order: scan::SortOrder::Desc }),
+                range: (0, u32::MAX),
+                tickers: req.tickers.clone(),
+            };
+            if let Ok(r) = scan::run(&screener.table(), &all) {
+                if !r.rows.is_empty() {
+                    screener.set_trend_universe(r.rows.into_iter().map(|r| r.s).collect());
+                }
+            }
+        }
+    }
     scan::run(&screener.table(), req)
 }
 

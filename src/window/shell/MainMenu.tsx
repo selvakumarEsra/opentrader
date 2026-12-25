@@ -21,7 +21,7 @@ import { ThemePicker } from "../header/AppSettingsDialog";
 import type { ThemeSetting } from "./app-theme";
 import { isTauri, openNewWindow } from "./window-bridge";
 
-export type MainMenuAction = "app-settings" | "new-tab" | "reopen-closed";
+export type MainMenuAction = "app-settings" | "new-tab" | "reopen-closed" | "markets";
 
 type Row = { label: string; icon: string; hotkey?: string; disabled?: boolean; run: () => void };
 
@@ -82,6 +82,8 @@ export function MainMenu(props: Props) {
       { label: "Settings", icon: "profile-app-settings", hotkey: "Ctrl + ,", run: () => props.onAction("app-settings") },
       { label: "New tab", icon: "tab-new", hotkey: "Ctrl + T", run: () => props.onAction("new-tab") },
     ];
+    // Markets: the companies with fundamentals in the owner's hub (specs/fundamentals-view.md REQ-FUND-VIEW-011).
+    if (desktop) out.push({ label: "Markets", icon: "main-menu-markets", run: () => props.onAction("markets") });
     // Windows are the desktop app's.
     if (desktop) out.push({ label: "New window", icon: "tab-new-window", hotkey: "Ctrl + N", run: () => void openNewWindow() });
     const reopen = props.reopenLabel;

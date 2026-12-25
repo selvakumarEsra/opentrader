@@ -88,6 +88,10 @@ export function pillTexts(f: Filter): PillTexts {
   const def = COLUMN_BY_ID[f.left.id];
   if (!def) return { primary: f.left.id, value: null };
   if (!isActive(f)) return { primary: def.short, value: null };
+  // A series condition reads as its side and count ("BL > 5"); either side keeps the column's title ("Trend ≥ 4").
+  if (f.type === "Condition" && def.filter?.type === "Condition" && def.filter.series && f.series) {
+    return { ...pillTexts({ ...f, series: undefined }), primary: f.series === "bl" ? "BL" : "BR" };
+  }
   if (f.type === "CheckboxGroup") {
     // One checked value of an adaptive filter stands for the title.
     const cfg = def.filter;
@@ -221,8 +225,22 @@ export function relativeDateRange(value: string, now = new Date()): [number, num
 
 /** Clauses of one active filter; null when a field is missing. */
 export function filterClauses(f: Filter): Clause[] | null {
-  const left = fieldOf(f.left);
-  if (!left) return null;
+  const field = fieldOf(f.left);
+  if (!field) return null;
+  const def = COLUMN_BY_ID[f.left.id];
+  const cfg = def?.filter;
+  // A series condition (the Trend): the count without its sign, kept to one side of the signed value.
+  if (f.type === "Condition" && cfg?.type === "Condition" && cfg.series && def.filterField) {
+    const count = clausesOn({ ...f, series: undefined }, def.filterField);
+    if (!count?.length) return count;
+    const side: Clause[] = f.series === "bl" ? [{ left: field, operation: "egreater", right: 1 }] : f.series === "br" ? [{ left: field, operation: "eless", right: -1 }] : [];
+    return [...side, ...count];
+  }
+  return clausesOn(f, field);
+}
+
+/** The clauses of a filter on `left`. */
+function clausesOn(f: Filter, left: string): Clause[] | null {
   const cfg = COLUMN_BY_ID[f.left.id]?.filter;
   if (f.type === "CheckboxGroup" && cfg?.type === "CheckboxGroup" && cfg.relativeDate) {
     const range = relativeDateRange(f.values[0]);

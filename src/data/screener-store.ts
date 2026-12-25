@@ -6,7 +6,8 @@
  *   ot:screener:screens:v1  saved screens (Stock and ETF ones: Screen.type) + recently used order
  *   ot:screener:draft:v1    the current Stock screen and the saved screen it came from
  *   ot:screener:draft-etf:v1  the same for the ETF Screener
- *   ot:screener:shown:v1    the screener shown: "stock", "etf" or "script" (the Script
+ *   ot:screener:draft-blbr:v1  the same for the Blbr screen (specs/blbr.md)
+ *   ot:screener:shown:v1    the screener shown: "stock", "etf", "blbr" or "script" (the Script
  *                           Screener, see script-screen-store.ts)
  *   ot:screener:open / ot:screener:width  split-view panel
  *   ot:screener:placement / ot:screener:height  where the panel shows (right,
@@ -26,7 +27,7 @@ import { LEGACY_DEFAULT_PILLS, defaultScreen, newScreen, popularScreens, screenT
 export type SavedScreen = { id: string; screen: Screen; updatedAt: number; autosave?: boolean };
 
 const SCREENS_KEY = "ot:screener:screens:v1";
-const DRAFT_KEYS: Record<ScreenerType, string> = { stock: "ot:screener:draft:v1", etf: "ot:screener:draft-etf:v1" };
+const DRAFT_KEYS: Record<ScreenerType, string> = { stock: "ot:screener:draft:v1", etf: "ot:screener:draft-etf:v1", blbr: "ot:screener:draft-blbr:v1" };
 const SHOWN_KEY = "ot:screener:shown:v1";
 /** Before one setting, the screener shown was two: Stock or ETF here, Stock or Script in the script store. */
 const OLD_TYPE_KEY = "ot:screener:type:v1";
@@ -64,7 +65,7 @@ function isScreen(v: unknown): v is Screen {
  *  default or popular screen of an earlier version, with fewer default pills)
  *  becomes the current default, as a new screen would be. */
 function draftScreen(d: Draft): Screen {
-  if (d.savedId || screenType(d.screen) === "etf") return d.screen;
+  if (d.savedId || screenType(d.screen) !== "stock") return d.screen;
   const popular = popularScreens("stock").find((p) => p.id === d.popularId);
   const make = (pills?: (typeof LEGACY_DEFAULT_PILLS)[number]) => (popular ? popular.screen(pills) : defaultScreen(d.screen.title, pills));
   return LEGACY_DEFAULT_PILLS.some((pills) => same(content(d.screen), content(make(pills)))) ? make() : d.screen;
@@ -77,7 +78,7 @@ function readDraft(type: ScreenerType): { screen: Screen; savedId: string | null
   return { screen: draftScreen(d), savedId: d.savedId ?? null, popularId: d.popularId ?? null };
 }
 
-/** The screener shown: Stock, ETF or the Script Screener. */
+/** The screener shown: Stock, ETF, Blbr or the Script Screener. */
 export type ScreenerShown = ScreenerType | "script";
 /** Stock-side screeners (Stock / ETF, see `type`) or the Script Screener. */
 export type ScreenerKind = "stock" | "script";
@@ -95,14 +96,15 @@ function migrateShown(): void {
 migrateShown();
 
 const store = createRoot(() => {
-  const [shown, setShown] = persisted<ScreenerShown>(SHOWN_KEY, { parse: oneOf("stock", "etf", "script"), format: String, default: "stock" });
+  const [shown, setShown] = persisted<ScreenerShown>(SHOWN_KEY, { parse: oneOf("stock", "etf", "blbr", "script"), format: String, default: "stock" });
   const saved = readJson<Persisted>(SCREENS_KEY);
   const [screens, setScreens] = createSignal<SavedScreen[]>(
     (saved?.screens ?? []).filter((x) => x && typeof x.id === "string" && isScreen(x.screen)),
   );
   const [recent, setRecent] = createSignal<string[]>(saved?.recent ?? []);
-  // Stock or ETF: the one shown, else (the Script Screener shown) the one it goes back to.
-  const [type, setType] = createSignal<ScreenerType>(shown() === "etf" ? "etf" : "stock");
+  // Stock, ETF or Blbr: the one shown, else (the Script Screener shown) the one it goes back to.
+  const s = shown();
+  const [type, setType] = createSignal<ScreenerType>(s === "script" ? "stock" : s);
   const draft = readDraft(type());
   const [screen, setScreenRaw] = createSignal<Screen>(draft.screen);
   const [savedId, setSavedId] = createSignal<string | null>(draft.savedId);
@@ -152,8 +154,10 @@ export const screenerStore = {
     if (store.shown() !== to) trackScreener("screener_switched", { to });
     store.setShown(to);
   },
-  /** The stock-side screener: Stock or ETF. */
+  /** The stock-side screener: Stock, ETF or Blbr. */
   type: store.type,
+  /** The Blbr screen is the screener shown (its records panel and chart marks show while it is open too). */
+  blbr: (): boolean => store.shown() === "blbr",
   /** Show the other screener: its own current screen comes back. */
   setType(t: ScreenerType): void {
     if (store.type() === t) return;

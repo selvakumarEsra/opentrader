@@ -11,7 +11,7 @@ import { createSignal } from "solid-js";
 import * as kv from "../../data/kv";
 import type { OpenAlertDialogDetail } from "../../data/app-events";
 import { assistantPanel } from "../../data/assistant/panel";
-import { screenerPanel } from "../../data/screener-store";
+import { screenerPanel, screenerStore } from "../../data/screener-store";
 import { tradeJournal } from "../../data/trade-journal";
 import type { AppSettingsTabId } from "../header/AppSettingsDialog";
 import type { TabPanels } from "./tabs";
@@ -147,7 +147,21 @@ export const onRailTabSelect = (id: string | null): void => {
   }
   // Screeners: toggles the stock screener split view (right of the layout).
   if (id === "screener-dialog-button") {
-    screenerPanel.toggle();
+    // Showing the Blbr screen: the screener switches to the Stock one, the panel stays open. No "Save changes?":
+    // each screener keeps its own current screen, so nothing is lost.
+    if (screenerPanel.open() && screenerStore.blbr()) screenerStore.setType("stock");
+    else screenerPanel.toggle();
+    return;
+  }
+  // Blbr: the screener panel as the Blbr screen (specs/blbr.md REQ-BLBR-003); again closes it.
+  if (id === "blbr-button") {
+    if (screenerPanel.open() && screenerStore.blbr()) screenerPanel.setOpen(false);
+    else {
+      screenerStore.setKind("stock");
+      // No "Save changes?": the screen left stays the Stock / ETF Screener's current one.
+      screenerStore.setType("blbr");
+      screenerPanel.setOpen(true);
+    }
     return;
   }
   setActiveRailTab(id);

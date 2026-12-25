@@ -42,7 +42,7 @@ static DAILY_MEM: DayMemo<(String, u32), Vec<Candle>> = DayMemo::new(300);
 
 /// Daily sessions the dividend factors are computed from: the window of the
 /// daily chart, so the series is the memoised one.
-const DIVIDEND_BASIS_DAYS: u32 = 7560;
+pub(crate) const DIVIDEND_BASIS_DAYS: u32 = 7560;
 
 /// Settings > Service > "Clear cache": the market-data disk cache and the
 /// in-memory series and memos.

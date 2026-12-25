@@ -1,7 +1,8 @@
 //! Bars: the ranged request, the per-resolution fetchers, the entitlement
 //! probe and the cached ranged fetch (closed sessions from disk, the live
 //! tail from the network).
-use super::cache::{persist_closed_days, read_day_cache, remove_legacy_cache_once};
+use super::cache::{bar_date, persist_closed_days, read_day_cache, remove_legacy_cache_once, rest_cache_root};
+use super::series::{self, Plan, Series};
 use super::corporate_actions::split_epoch;
 use super::{get_json, seg, Candle};
 use crate::data::trading_calendar;
@@ -213,6 +214,23 @@ pub async fn fetch_daily_aggs(
 /// `ticker`, and whether the data is `delayed`. One request (`order=asc&
 /// limit=1` over 30 years up to today), ~0.4 s. Use a ticker listed before any
 /// plan's history floor, so the first bar marks the plan floor and not the
+
+/// The sessions of `ticker`'s stored daily series (split-adjusted, under its current split epoch: one lookup of its
+/// splits), first and last; none when there is no file (REQ-DSER-001, shared with the Blbr seeder).
+pub async fn daily_stored(ticker: &str) -> Option<(NaiveDate, NaiveDate)> {
+    let epoch = split_epoch(ticker).await?;
+    let s = series::read(&series::path(&rest_cache_root(), ticker, &epoch, "day", 1)).await?;
+    Some((s.from, s.to))
+}
+
+/// `ticker` has a stored daily series file under some split epoch: no request (a later split's epoch may make it
+/// stale, `daily_stored` says).
+pub fn daily_series_on_disk(ticker: &str) -> bool {
+    std::fs::read_dir(rest_cache_root().join(series::CACHE_DIR).join(series::file_name(ticker)))
+        .map(|mut d| d.next().is_some())
+        .unwrap_or(false)
+}
+
 /// listing date. A range wholly outside the plan answers `NOT_ENTITLED`.
 pub async fn probe_oldest_bar(ticker: &str, timespan: &str) -> Result<(Option<NaiveDate>, bool)> {
     let to = Utc::now().date_naive();
@@ -279,6 +297,38 @@ async fn fetch_aggs_cached(
     let days = trading_calendar::trading_days_in_range(from, to);
     let closed: Vec<NaiveDate> = days.into_iter().filter(|&d| d < today).collect();
 
+    // Daily bars: the closed sessions from one file per stock (REQ-DSER-001), not one file per session.
+    let series_path = (timespan == "day").then(|| series::path(&rest_cache_root(), &ticker, &epoch, timespan_ns, mult));
+    let last_closed = closed.last().copied();
+    if let (Some(path), Some(lc)) = (&series_path, last_closed) {
+        let stored = series::read(path).await;
+        match series::plan(stored.as_ref(), from, lc) {
+            Plan::Serve => {
+                let mut out = stored.unwrap().slice(from, lc, bar_date);
+                if with_live_tail && to >= today {
+                    let (live, _) = fetch_aggs(&ticker, mult, timespan, &today.to_string(), &to.to_string(), adjusted).await?;
+                    out.extend(live);
+                }
+                return Ok(out);
+            }
+            Plan::Tail(tail_from) => {
+                let (tail, truncated) = fetch_aggs(&ticker, mult, timespan, &tail_from.to_string(), &to.to_string(), adjusted).await?;
+                if !truncated {
+                    let mut s = stored.unwrap();
+                    let (closed_tail, live): (Vec<Candle>, Vec<Candle>) = tail.into_iter().partition(|b| bar_date(b).is_some_and(|d| d < today));
+                    s.bars.retain(|b| bar_date(b).is_some_and(|d| d < tail_from));
+                    s.bars.extend(closed_tail);
+                    s.to = lc;
+                    let mut out = s.slice(from, lc, bar_date);
+                    out.extend(live);
+                    series::write_later(path.clone(), s);
+                    return Ok(out);
+                }
+            }
+            Plan::Miss => {}
+        }
+    }
+
     // Read every closed (< today) trading day from cache. A long daily range is
     // ~1254 tiny files; reading them sequentially was the bulk of a warm load,
     // so fan the reads out (per-day files are independent) and reassemble in
@@ -306,6 +356,15 @@ async fn fetch_aggs_cached(
         let (all, truncated) =
             fetch_aggs(&ticker, mult, timespan, &from.to_string(), &to.to_string(), adjusted)
                 .await?;
+        if let (Some(path), Some(lc)) = (&series_path, last_closed) {
+            // A truncated answer cut its oldest session: the file starts after it.
+            let first = if truncated { all.first().and_then(bar_date).and_then(|d| d.succ_opt()) } else { Some(from) };
+            if let Some(first) = first.filter(|f| *f <= lc) {
+                let bars = all.iter().filter(|b| bar_date(b).is_some_and(|d| d >= first && d < today)).cloned().collect();
+                series::write_later(path.clone(), Series { from: first, to: lc, bars });
+                return Ok(all);
+            }
+        }
         // Populate the per-day disk cache in the background: the bars are already
         // in hand, so blocking the chart on ~1254 sequential file writes
         // (~600-900ms) just to warm a cache for *next* time is wasted latency.
@@ -315,6 +374,11 @@ async fn fetch_aggs_cached(
             persist_closed_days(&t, &e, &ts, mult, &to_persist, from, to, truncated, today).await;
         });
         return Ok(all);
+    }
+
+    // Every session's file is on disk: the stock's series file from them, without a download.
+    if let (Some(path), Some(lc)) = (&series_path, last_closed) {
+        series::write_later(path.clone(), Series { from, to: lc, bars: cached.clone() });
     }
 
     // Warm path: serve closed days from disk; fetch only the live tail. `cached`

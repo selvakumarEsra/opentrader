@@ -21,6 +21,7 @@ use std::time::Duration;
 use crate::data::gateway::{self, ApiError, ErrorCode, MARKET, NO_TOKEN};
 
 mod aggs;
+pub mod allowance;
 mod cache;
 mod catalog;
 mod corporate_actions;
@@ -34,10 +35,12 @@ mod quotes;
 mod reference;
 mod search;
 mod segments;
+mod series;
 mod snapshot;
 
-pub use aggs::{fetch_daily_aggs, fetch_minute_aggs, fetch_second_aggs, fetch_second_tail, probe_oldest_bar};
+pub use aggs::{daily_series_on_disk, daily_stored, fetch_daily_aggs, fetch_minute_aggs, fetch_second_aggs, fetch_second_tail, probe_oldest_bar};
 pub use cache::clear_market_data_cache;
+pub use series::{append_sessions, SessionBar};
 pub use catalog::init as init_symbol_catalog;
 pub(crate) use cache::rest_cache_root;
 pub use corporate_actions::{
@@ -91,6 +94,8 @@ const RATE_LIMIT_RETRIES: usize = 2;
 async fn get_raw(what: &'static str, path: &str, query: &[(&str, String)]) -> Result<reqwest::Response, ApiError> {
     let token = gateway::data_token().await.ok_or_else(|| ApiError::transport(what, NO_TOKEN))?;
     let url = format!("{MARKET}/{path}");
+    // The day's different symbols, every part of the app together (allowance.rs).
+    allowance::note(path, query);
     let mut attempt = 0;
     loop {
         let mut req = http().get(&url).query(query).bearer_auth(token);
@@ -115,6 +120,9 @@ async fn get_raw(what: &'static str, path: &str, query: &[(&str, String)]) -> Re
             .map(Duration::from_secs);
         let body = resp.bytes().await.unwrap_or_default();
         let err = ApiError::from_answer(what, status, retry_after, &body);
+        if err.code_text == "DAILY_TICKER_LIMIT" {
+            allowance::reached();
+        }
         if err.code == ErrorCode::Unauthorized {
             // A revoked install token: the shared one stands in, a new one is asked.
             crate::data::install_token::refused();

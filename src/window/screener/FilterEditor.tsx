@@ -296,8 +296,24 @@ function ManualSetup(props: { filter: ConditionFilter; has: (f: string) => boole
     props.onChange({ ...f, target: t, operation: nextOp, offsetRangeId: undefined, right: { column: defaultRef(td, props.has) } });
   };
   const right = () => props.filter.right;
+  // The Trend's Series (specs/blbr.md REQ-BLBR-005): either side, or BL or BR only.
+  const series = () => props.filter.series ?? "any";
+  const seriesOptions = [
+    { value: "any", label: "Any series" },
+    { value: "bl", label: "BL" },
+    { value: "br", label: "BR" },
+  ];
   return (
     <div class="scr-manual">
+      <Show when={cfg()?.series}>
+        <SelectButton
+          class="scr-select--stretch"
+          label={seriesOptions.find((o) => o.value === series())!.label}
+          options={seriesOptions}
+          value={series()}
+          onChange={(v) => props.onChange({ ...props.filter, series: v === "any" ? undefined : (v as "bl" | "br") })}
+        />
+      </Show>
       <SelectButton
         class="scr-select--stretch"
         label={FILTER_OPS[op()].label}

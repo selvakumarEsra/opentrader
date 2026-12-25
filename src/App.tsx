@@ -31,6 +31,10 @@ import { WindowControls } from "./window/shell/WindowControls";
 import { DEFAULT_PANELS, reconcilePanes } from "./window/shell/tabs";
 import { recordRecentSymbol } from "./data/recent-symbols";
 import { AppSettingsDialog } from "./window/header/AppSettingsDialog";
+import { CompanyPage } from "./window/company/CompanyPage";
+import { openCompany } from "./data/company-page";
+import { marketsOpen } from "./data/markets";
+import { MarketsDialog } from "./window/markets/MarketsDialog";
 import { AlertDialog } from "./window/alerts/AlertDialog";
 import { startAlertEngine, onAlertFire } from "./data/alert-engine";
 import { whenAlertLeader } from "./data/alert-backend";
@@ -50,9 +54,11 @@ import { StrategyTesterPanel } from "./window/strategy-tester/StrategyTesterPane
 import { intervalSeconds } from "./window/strategy-tester/equity-data";
 import { PROPERTIES_INPUT, isStrategyId } from "./window/chart/indicators/strategy-entries";
 import { ScreenerPanel } from "./window/screener/ScreenerPanel";
+import { BlbrRecordsPanel } from "./window/blbr/BlbrRecordsPanel";
+import { blbrShown } from "./window/blbr/blbr-shown";
 import { AssistantPanel } from "./window/assistant/AssistantPanel";
 import { assistantPanel } from "./data/assistant/panel";
-import { screenerPanel, type ScreenerPlacement } from "./data/screener-store";
+import { screenerPanel, screenerStore, type ScreenerPlacement } from "./data/screener-store";
 import { SCREENER_PLACE_EVENT } from "./window/screener/ScreenerPanel";
 import { SCREENER_PICK_EVENT } from "./window/screener/ScreenerWindow";
 import { listen } from "@tauri-apps/api/event";
@@ -1086,6 +1092,10 @@ function App() {
             </Show>
               )}
             </For>
+            {/* The company page, over the chart canvas; the charts stay alive underneath (specs/fundamentals-view.md). */}
+            <Show when={openCompany()} keyed>
+              {(c) => <CompanyPage company={c} onOpenChart={onSymbolPicked} />}
+            </Show>
           </div>
           <Show when={oakPanelOpen()}>
             <OakScriptPanel
@@ -1118,8 +1128,18 @@ function App() {
             onToggleMaximize={toggleMaximize}
           />
           </Show>
+          {/* Blbr records (specs/blbr.md REQ-BLBR-007): while the Blbr screen is open, the active chart's bars with their
+              BL/BR values, in the Strategy Tester's place; it comes back when the screen closes. */}
+          <Show when={blbrShown()}>
+            <BlbrRecordsPanel
+              symbol={activeFullSymbol() ?? symbol()}
+              interval={interval()}
+              timeZone={displayTimeZone(timezone().label, timezone().iana, activeFullSymbol() ?? symbol())}
+            />
+          </Show>
           {/* Strategy Tester: the reference app's footer report, shown while the
               active chart holds a strategy. */}
+          <Show when={!blbrShown()}>
           <StrategyTesterPanel
             replayTab={replayToolbarShown()}
             strategyIds={indicators().filter(isStrategyId)}
@@ -1140,6 +1160,7 @@ function App() {
             onSymbol={setSymbol}
             timeZone={{ label: timezone().label, iana: displayTimeZone(timezone().label, timezone().iana, activeFullSymbol() ?? symbol()) }}
           />
+          </Show>
         </div>
         {/* activeSymbol falls back to the bare ticker: most watchlist symbols
             aren't in the static SYMBOLS set, so activeFullSymbol() is undefined
@@ -1183,11 +1204,13 @@ function App() {
           moveDrawing={moveDrawingToDisplayIndex}
           cloneDrawing={cloneDrawing}
           pressedTab={(id) =>
-            (id === "screener-dialog-button" && screenerPanel.open()) ||
+            (id === "screener-dialog-button" && screenerPanel.open() && !screenerStore.blbr()) ||
+            (id === "blbr-button" && screenerPanel.open() && screenerStore.blbr()) ||
             (id === "trade-journal-button" && tradeJournal.open()) ||
             (id === "assistant-button" && assistantPanel.open())
           }
-          collapsedTab={(id) => (id === "screener-dialog-button" && screenerPanel.collapsed()) || (id === "assistant-button" && assistantPanel.collapsed())}
+          collapsedTab={(id) =>
+            (id === (screenerStore.blbr() ? "blbr-button" : "screener-dialog-button") && screenerPanel.collapsed()) || (id === "assistant-button" && assistantPanel.collapsed())}
           onOpenAlertSettings={() => setAppSettingsTab("alerts")}
         />
         </Show>
@@ -1291,6 +1314,9 @@ function App() {
           symbol={activeFullSymbol() ?? symbol()}
           onCommit={commitChartSettings}
         />
+      </Show>
+      <Show when={marketsOpen()}>
+        <MarketsDialog />
       </Show>
       <Show when={appSettingsTab()}>
         {(initialTab) => (

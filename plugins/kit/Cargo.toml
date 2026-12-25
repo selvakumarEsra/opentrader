@@ -9,6 +9,8 @@ publish = false
 [workspace]
 
 [dependencies]
+# The BL/BR rule, shared with the app (specs/blbr.md REQ-BLBR-009).
+opentrader-blbr = { path = "../../src-tauri/crates/blbr" }
 tokio = { version = "1.52", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

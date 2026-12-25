@@ -10,6 +10,7 @@ import type { Fmt } from "./screener-catalog";
 import { volumeFormat } from "./volume-format";
 import { localNumber } from "../i18n/format";
 import { patternsOf, type CandlePattern } from "./candle-patterns";
+import { labelOfSigned } from "./blbr";
 
 export const DASH = "—";
 const MINUS = "−";
@@ -40,7 +41,8 @@ function signed(n: number, body: string): string {
 /** A technical rating's bucket (the reference screener's rating enum). */
 export type Rating = "StrongBuy" | "Buy" | "Neutral" | "Sell" | "StrongSell";
 
-export type Cell = { text: string; unit?: string; tone?: "up" | "down"; rating?: Rating; patterns?: CandlePattern[] };
+/** `badge`: the text is a BL/BR label shown as a badge in its tone. */
+export type Cell = { text: string; unit?: string; tone?: "up" | "down"; rating?: Rating; patterns?: CandlePattern[]; badge?: boolean };
 
 const RATING_TEXT: Record<Rating, string> = { StrongBuy: "Strong buy", Buy: "Buy", Neutral: "Neutral", Sell: "Sell", StrongSell: "Strong sell" };
 
@@ -86,6 +88,11 @@ export function formatCell(fmt: Fmt, v: number | string | null | undefined, curr
       return { text: `${v < 0 ? MINUS : ""}${Math.abs(v).toFixed(2)}` };
     case "integer":
       return { text: `${v < 0 ? MINUS : ""}${Math.round(Math.abs(v))}` };
+    // A signed BL/BR count: Bl9 in the up colour, Br2 in the down one (specs/blbr.md REQ-BLBR-004).
+    case "trend": {
+      const label = labelOfSigned(v);
+      return label ? { text: label, tone, badge: true } : { text: DASH };
+    }
     case "rating": {
       const rating = ratingOf(v);
       return { text: RATING_TEXT[rating], rating };
