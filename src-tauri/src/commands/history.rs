@@ -6,6 +6,7 @@
 use crate::data::interval::{BarUnit, Interval};
 use crate::data::provider::Provider;
 use crate::data::types::Candle;
+use crate::hub_market as hub;
 use crate::plugins::data as plugin;
 use opentrader_core::history::{self, History};
 use tauri::{AppHandle, State};
@@ -35,6 +36,10 @@ pub async fn get_daily_history(
     if let Some(r) = plugin::route(&app, &symbol) {
         return Ok(History { bars: plugin::recent(&app, &r, Interval::day(), days).await?, partial: false });
     }
+    // An Indian symbol of the owner's hub, when no plugin serves it (specs/india-hub-market.md), here and below.
+    if let Some(h) = hub::route(&app, &symbol) {
+        return Ok(History { bars: hub::recent(&h, Interval::day(), days).await?, partial: false });
+    }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(history::get_daily_history(&provider, symbol, days, adjusted).await?)
 }
@@ -57,6 +62,9 @@ pub async fn get_minute_history(
     if let Some(r) = plugin::route(&app, &symbol) {
         return Ok(History { bars: plugin::recent(&app, &r, Interval::minutes(interval_min), days).await?, partial: false });
     }
+    if let Some(h) = hub::route(&app, &symbol) {
+        return Ok(History { bars: hub::recent(&h, Interval::minutes(interval_min.max(1)), days).await?, partial: false });
+    }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(history::get_minute_history(&provider, symbol, days, interval_min, adjusted).await?)
 }
@@ -77,6 +85,9 @@ pub async fn get_second_history(
 ) -> Result<History, String> {
     if let Some(r) = plugin::route(&app, &symbol) {
         return Ok(History { bars: plugin::recent(&app, &r, Interval::seconds(mult), days).await?, partial: false });
+    }
+    if hub::route(&app, &symbol).is_some() {
+        return Ok(History { bars: Vec::new(), partial: false });
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(history::get_second_history(&provider, symbol, mult, days, adjusted).await?)
@@ -100,6 +111,9 @@ pub async fn get_second_history_tail(
     if let Some(r) = plugin::route(&app, &symbol) {
         let to = chrono::Utc::now().timestamp() as f64;
         return plugin::bars(&app, &r, Interval::seconds(mult), since_sec + 1.0, to, 5_000).await;
+    }
+    if hub::route(&app, &symbol).is_some() {
+        return Ok(Vec::new());
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(history::get_second_history_tail(&provider, symbol, mult, since_sec, adjusted).await?)
@@ -129,6 +143,9 @@ pub async fn get_aggregates_before(
     if let Some(r) = plugin::route(&app, &symbol) {
         return plugin::before(&app, &r, Interval::new(timespan, mult), before_sec, span_days).await;
     }
+    if let Some(h) = hub::route(&app, &symbol) {
+        return hub::before(&h, Interval::new(timespan, mult), before_sec, span_days).await;
+    }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(history::get_aggregates_before(&provider, symbol, timespan, mult, before_sec, span_days, adjusted).await?)
 }
@@ -151,6 +168,9 @@ pub async fn get_daily_history_before(
 ) -> Result<Vec<Candle>, String> {
     if let Some(r) = plugin::route(&app, &symbol) {
         return plugin::before(&app, &r, Interval::day(), before_sec, span_days).await;
+    }
+    if let Some(h) = hub::route(&app, &symbol) {
+        return hub::before(&h, Interval::day(), before_sec, span_days).await;
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(history::get_daily_history_before(&provider, symbol, before_sec, span_days, adjusted).await?)

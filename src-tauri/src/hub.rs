@@ -184,7 +184,7 @@ fn credential(app: &AppHandle) -> keyring::Result<keyring::Entry> {
     keyring::Entry::new(&app.config().identifier, ACCOUNT)
 }
 
-fn token(app: &AppHandle) -> Option<String> {
+pub(crate) fn token(app: &AppHandle) -> Option<String> {
     match credential(app).and_then(|e| e.get_password()) {
         Ok(t) if !t.is_empty() => Some(t),
         Ok(_) | Err(keyring::Error::NoEntry) => None,
@@ -225,6 +225,7 @@ pub fn hub_set_token(app: AppHandle, token: String) -> Result<HubStatus, String>
     }
     credential(&app).and_then(|e| e.set_password(t)).map_err(|e| format!("The credential store refused: {e}"))?;
     MEMO.0.locked().clear();
+    crate::hub_market::token_changed();
     Ok(status_of(Some(t)))
 }
 
@@ -237,6 +238,7 @@ pub fn hub_forget_token(app: AppHandle) -> Result<HubStatus, String> {
         Err(e) => return Err(format!("The credential store refused: {e}")),
     }
     MEMO.0.locked().clear();
+    crate::hub_market::token_changed();
     Ok(status_of(None))
 }
 

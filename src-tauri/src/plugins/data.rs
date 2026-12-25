@@ -660,7 +660,7 @@ fn per_day(cal: &SessionCalendar, iv: Interval) -> u64 {
 }
 
 /// From the start of trading day `first` to the end of `last`: its start (UNIX seconds) and the bars it holds at most.
-fn window(cal: &SessionCalendar, iv: Interval, first: NaiveDate, last: NaiveDate) -> (f64, u64) {
+pub(crate) fn window(cal: &SessionCalendar, iv: Interval, first: NaiveDate, last: NaiveDate) -> (f64, u64) {
     let days = cal.trading_days_in_range(first, last).len().max(1) as u64;
     (cal.day_start(first) as f64, per_day(cal, iv) * days)
 }
@@ -727,7 +727,7 @@ fn with_newer(bars: &[Candle], newer: Vec<Candle>) -> Vec<Candle> {
 }
 
 /// The newest `count` bars of a series from `from` on.
-fn window_of(bars: &[Candle], from: f64, count: u64) -> Vec<Candle> {
+pub(crate) fn window_of(bars: &[Candle], from: f64, count: u64) -> Vec<Candle> {
     let start = bars.partition_point(|b| b.time < from).max(bars.len().saturating_sub(count as usize));
     bars[start..].to_vec()
 }

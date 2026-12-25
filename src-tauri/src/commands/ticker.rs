@@ -6,6 +6,7 @@
 use crate::data::provider::Provider;
 use crate::data::session::SymbolSession;
 use crate::data::types::{Snapshot, SymbolSearchResult, TickerInfo};
+use crate::hub_market as hub;
 use crate::plugins::data as plugin;
 use opentrader_core::commands as core;
 use tauri::{AppHandle, State};
@@ -16,6 +17,10 @@ pub async fn get_ticker_info(app: AppHandle, provider: State<'_, Provider>, symb
     // A data plugin's symbol (plugins/data.rs), here and in the commands below.
     if let Some(r) = plugin::route(&app, &symbol) {
         return plugin::ticker_info(&app, &r).await;
+    }
+    // An Indian symbol of the owner's hub, when no plugin serves it (specs/india-hub-market.md), here and below.
+    if let Some(h) = hub::route(&app, &symbol) {
+        return hub::ticker_info(&h).await;
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(core::ticker_info(&provider, &symbol).await?)
@@ -30,6 +35,9 @@ pub async fn get_symbol_session(app: AppHandle, provider: State<'_, Provider>, s
     if let Some(r) = plugin::route(&app, &symbol) {
         return plugin::session(&app, &r).await;
     }
+    if let Some(h) = hub::route(&app, &symbol) {
+        return Ok(hub::session(&h));
+    }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(core::symbol_session(&provider, &symbol).await?)
 }
@@ -39,6 +47,9 @@ pub async fn get_symbol_session(app: AppHandle, provider: State<'_, Provider>, s
 pub async fn get_ticker_snapshot(app: AppHandle, provider: State<'_, Provider>, symbol: String) -> Result<Snapshot, String> {
     if let Some(r) = plugin::route(&app, &symbol) {
         return plugin::snapshot(&app, &r).await;
+    }
+    if let Some(h) = hub::route(&app, &symbol) {
+        return hub::snapshot(&h).await;
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(core::ticker_snapshot(&provider, &symbol).await?)
@@ -54,11 +65,14 @@ pub async fn search_tickers(
     query: String,
     type_filter: Option<String>,
 ) -> Result<Vec<SymbolSearchResult>, String> {
-    // The data plugins' symbols too, unless a security type is chosen (theirs have none).
+    // The data plugins' and the hub's symbols too, unless a security type is chosen (theirs have none).
     if type_filter.is_some() {
         return Ok(core::search_tickers(&provider, &query, type_filter.as_deref()).await?);
     }
-    let (own, plugins) = tokio::join!(core::search_tickers(&provider, &query, None), plugin::search(&app, &query));
+    // And the owner's hub's Indian listings while it is set (specs/india-hub-market.md REQ-INHUB-005).
+    let (own, mut plugins, india) =
+        tokio::join!(core::search_tickers(&provider, &query, None), plugin::search(&app, &query), hub::search(&app, &query));
+    plugins.extend(india);
     match own {
         Ok(mut rows) => {
             rows.extend(plugins);

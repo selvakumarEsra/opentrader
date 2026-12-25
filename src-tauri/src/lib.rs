@@ -10,6 +10,7 @@ mod community;
 mod deep_link;
 mod host;
 mod hub;
+mod hub_market;
 mod network;
 mod plugins;
 mod short_data;
@@ -182,6 +183,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hub::hub_test,
             hub::hub_company_fundamentals,
             hub::hub_fundamentals_companies,
+            hub_market::hub_use_market,
             plugins::fields::plugin_symbol_fields,
             plugins::broker::broker_set_symbol_map,
             plugins::broker::broker_refresh_state,

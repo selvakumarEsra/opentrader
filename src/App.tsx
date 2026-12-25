@@ -2,7 +2,7 @@
 // before any module reads tool defaults.
 import { track } from "./data/analytics";
 import "./window/drawings/templates";
-import { batch, createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createRenderEffect, createSignal, For, lazy, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { HeaderToolbar } from "./window/header/HeaderToolbar";
 import { HeaderMenu } from "./window/header/HeaderMenu";
 import { buildIntervalMenu } from "./window/chart/custom-intervals";
@@ -108,7 +108,8 @@ import { SavedFileToast } from "./window/shell/SavedFileToast";
 import { tradingUi } from "./data/trading/trading-ui";
 import { replayBroker } from "./data/trading/replay-broker";
 import { pluginBroker } from "./data/trading/plugin-broker";
-import { events } from "./bindings";
+import { commands, events } from "./bindings";
+import { settings } from "./window/header/app-settings/store";
 import { refreshPluginSessions } from "./data/session/symbol-sessions";
 import { forgetUnknownSymbols } from "./data/unknown-symbols";
 import { affects as pluginChangeAffects } from "./data/plugin-events";
@@ -193,6 +194,16 @@ function App() {
   const embed = embedConfig();
   // App theme, set before the charts are created (see app-theme.ts).
   const { theme, themeSetting, setThemeSetting, observeTheme } = createAppTheme();
+  // Indian symbols are read from the owner's market data hub once it is set (specs/india-hub-market.md
+  // REQ-INHUB-001): its address goes to the backend before the charts ask for bars, and again when it changes.
+  createRenderEffect(() => {
+    const address = settings.hubAddress;
+    void Promise.resolve()
+      .then(() => commands.hubUseMarket(address))
+      .catch(() => {
+        /* the web build has no hub: its symbols stay on the gateway */
+      });
+  });
 
   // ── Multi-tab shell ───────────────────────────────────────────────────
   // The active tab's fields back the accessor/setter pairs below, so the
