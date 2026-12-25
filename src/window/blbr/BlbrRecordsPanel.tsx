@@ -3,7 +3,8 @@
  * Strategy Tester report shows, with their BL/BR Trend, Bull, Bear, Bull % and Bear %, oldest first. The rows follow
  * the chart: its symbol, its interval, more history loading, a new bar (read every second from the chart-state
  * registry). The header names the symbol and interval and the latest Trend with its age; "Download as CSV" saves the
- * rows. Its height is dragged at its top edge and kept.
+ * rows. Its height is dragged at its top edge and kept. After Trend, each bar's RSI (14) with its gain, loss and averages
+ * (REQ-BLBR-013): clicking an average highlights the 14 gains (losses) of its window.
  *
  * Only the rows in view are drawn (a chart may hold thousands of bars).
  */
@@ -17,7 +18,7 @@ import { numberText } from "../../i18n/format";
 import { formatted, translatePlural } from "../../i18n/translator";
 import { priceText } from "../../data/screener-format";
 import { volumeFormat } from "../../data/volume-format";
-import { RECORD_COLUMNS, latestTrend, recordDate, recordsCsv, recordsOf } from "./blbr-records";
+import { RECORD_COLUMNS, latestTrend, pickedCells, recordDate, recordsCsv, recordsOf, togglePick, type RsiPick } from "./blbr-records";
 
 const HEIGHT_KEY = "ot:blbr:records-height";
 const DEFAULT_HEIGHT = 260;
@@ -58,6 +59,20 @@ export function BlbrRecordsPanel(props: Props) {
   createEffect(on(() => [props.symbol, props.interval], read, { defer: true }));
 
   const records = createMemo(() => recordsOf(bars()));
+
+  // The average whose window is highlighted (REQ-BLBR-013); cleared for another symbol or interval.
+  const [picked, setPicked] = createSignal<RsiPick | null>(null);
+  createEffect(on(() => [props.symbol, props.interval], () => setPicked(null), { defer: true }));
+  const cells = createMemo(() => pickedCells(records(), picked()));
+  const inWindow = (index: number, side: RsiPick["side"]) => {
+    const c = cells();
+    return !!c && c.side === side && index >= c.first && index <= c.last;
+  };
+  const isPicked = (index: number, side: RsiPick["side"]) => {
+    const p = picked();
+    return !!p && p.side === side && p.time === records()[index]?.time;
+  };
+  const pick = (index: number, side: RsiPick["side"]) => setPicked((p) => togglePick(p, { time: records()[index].time, side }));
   const latest = createMemo(() => latestTrend(bars()));
   const intraday = () => isIntradayInterval(props.interval);
   const date = (sec: number) => recordDate(sec, props.timeZone, intraday());
@@ -112,6 +127,23 @@ export function BlbrRecordsPanel(props: Props) {
   const num = (v: number | null) => (v === null ? "" : formatted(numberText(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 })));
   const price = (v: number | null) => (v === null ? "" : formatted(priceText(v)));
   const pct = (v: number | null) => (v === null ? "" : `${num(v)}%`);
+  // The row index is an accessor: the cell stays (and keeps focus) when the highlight moves.
+  const average = (index: () => number, side: RsiPick["side"], v: number | null) => (
+    <td
+      classList={{ "blbr-avg": v !== null, "is-picked": isPicked(index(), side) }}
+      tabIndex={v === null ? undefined : 0}
+      aria-pressed={v === null ? undefined : isPicked(index(), side)}
+      onClick={() => v !== null && pick(index(), side)}
+      onKeyDown={(e) => {
+        if (v !== null && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          pick(index(), side);
+        }
+      }}
+    >
+      {price(v)}
+    </td>
+  );
 
   return (
     <section ref={root} class="blbr-records" style={{ height: `${height()}px` }} aria-label="Blbr records" data-name="blbr-records">
@@ -151,7 +183,9 @@ export function BlbrRecordsPanel(props: Props) {
           <tbody>
             <tr class="blbr-spacer" style={{ height: `${range().first * ROW_H}px` }} />
             <For each={shown()}>
-              {(r) => (
+              {(r, j) => {
+                const i = () => range().first + j();
+                return (
                 <tr classList={{ "is-signal": !!r.label }}>
                   <td data-no-translate>{date(r.time)}</td>
                   <td>{price(r.open)}</td>
@@ -164,12 +198,18 @@ export function BlbrRecordsPanel(props: Props) {
                       <span class="blbr-badge" classList={{ "is-up": r.side === 1, "is-down": r.side === -1 }} data-no-translate>{r.label}</span>
                     </Show>
                   </td>
+                  <td>{num(r.rsi)}</td>
+                  <td classList={{ "is-window": inWindow(i(), "gain") }}>{price(r.gain)}</td>
+                  <td classList={{ "is-window": inWindow(i(), "loss") }}>{price(r.loss)}</td>
+                  {average(i, "gain", r.avgGain)}
+                  {average(i, "loss", r.avgLoss)}
                   <td>{price(r.bull)}</td>
                   <td>{price(r.bear)}</td>
                   <td>{pct(r.bullPct)}</td>
                   <td>{pct(r.bearPct)}</td>
                 </tr>
-              )}
+                );
+              }}
             </For>
             <tr class="blbr-spacer" style={{ height: `${Math.max(0, range().n - range().last - 1) * ROW_H}px` }} />
           </tbody>

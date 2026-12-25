@@ -150,6 +150,7 @@ const GROUPS: Record<string, string[]> = {
     "Middle East",
     "Pacific",
   ],
+  "window/blbr/blbr-records.ts RECORD_COLUMNS, the Blbr records panel's RSI columns": ["RSI (14)", "Gain", "Loss", "Avg Gain", "Avg Loss"],
   "window/screener/plugin-markets.ts marketName, the Stock Screener's markets served by data plugins": ["India", "USA (moomoo)"],
 };
 

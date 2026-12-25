@@ -29,11 +29,14 @@ daily bar does not change, so the history is not read again.
 Update (owner, 23/12/2026): USA rows get the Trend too, from daily bars downloaded from the gateway on first load and
 a state kept on this computer; India keeps the same saved state in the plugin.
 
+Update (owner, 25/12/2026): the records panel also shows RSI (14) and the gain, loss and averages it is computed
+from, and an average shows the 14 gains or losses of its window (REQ-BLBR-013).
+
 Non-goals:
 - Trend for USA (moomoo): the field is "not available" there (REQ-SCREEN-MKT-002.A2). [needs review: moomoo rows
   with stored daily bars could get it later]
 - Alerts on a Trend change.
-- RSI, ATR and SuperTrend columns in the records panel (the chart's own indicators show them).
+- ATR and SuperTrend columns in the records panel (the chart's own indicators show them). RSI is in (REQ-BLBR-013).
 
 <!-- id: REQ-BLBR-001 -->
 ## The BL/BR rule MUST give the same labels and levels in the plugin kit and in the window
@@ -378,3 +381,45 @@ verifies:
 - A daily state's session that closed today is taken from the snapshot's bar; without it the stock is left for later, not seeded from older bars.
 <!-- id: REQ-BLBR-012.A3 -->
 - A stock the seeder downloaded opens on a daily chart with no download of its closed sessions.
+
+<!-- id: REQ-BLBR-013 -->
+## The Blbr records panel MUST show each bar's RSI (14) with the gain, loss and averages behind it
+
+After Trend, the panel has five more columns: **RSI (14)**, **Gain**, **Loss**, **Avg Gain** and **Avg Loss**, the
+same calculation as the chart's RSI 14 on close. A bar's Gain is its close's rise from the previous close (0 when it
+fell), its Loss the fall (0 when it rose); the first bar has neither. Avg Gain and Avg Loss are Wilder's averages over
+14 bars: the first is the plain mean of the first 14 gains (losses), each later one (previous × 13 + this bar's) / 14.
+RSI is 100 − 100 / (1 + Avg Gain / Avg Loss): 100 when Avg Loss is 0, 0 when Avg Gain is 0. A bar before the 15th has
+no averages and no RSI. Gains, losses and averages are shown as prices, RSI with two decimals.
+
+Clicking an Avg Gain cell highlights the Gain cells of that bar and the 13 bars before it (the average's window);
+clicking an Avg Loss cell does the same for the Loss cells. The clicked cell is marked. Clicking it again, or another
+symbol or interval, clears the highlight; clicking another average moves it. The cells are reachable with the
+keyboard (Enter or Space). The CSV has the five columns in the same place, at full precision.
+
+implementations:
+  - src/window/blbr/blbr-records.ts:rsiOf
+  - src/window/blbr/blbr-records.ts:recordsOf
+  - src/window/blbr/blbr-records.ts:windowOf
+  - src/window/blbr/blbr-records.ts:togglePick
+  - src/window/blbr/blbr-records.ts:pickedCells
+  - src/window/blbr/blbr-records.ts:recordsCsv
+  - src/window/blbr/BlbrRecordsPanel.tsx:BlbrRecordsPanel
+
+verifies:
+  - src/window/blbr/__tests__/blbr-records.test.ts:theRsiMatchesTheChartsRsi
+  - src/window/blbr/__tests__/blbr-records.test.ts:theAveragesAreWildersOverFourteenBars
+  - src/window/blbr/__tests__/blbr-records.test.ts:anAveragesWindowIsItsBarAndTheThirteenBefore
+  - src/window/blbr/__tests__/blbr-records.test.ts:clickingAnAverageHighlightsItsWindow
+
+## Acceptance
+<!-- id: REQ-BLBR-013.A1 -->
+- With HINDZINC 1D loaded, each row's RSI (14) equals the chart's RSI 14 close on that bar (to 1e-9).
+<!-- id: REQ-BLBR-013.A2 -->
+- The 15th bar's Avg Gain is the mean of the gains of bars 2 to 15; the 16th's is (that × 13 + bar 16's gain) / 14.
+<!-- id: REQ-BLBR-013.A3 -->
+- The first bar has no Gain or Loss; bars 1 to 14 have no Avg Gain, Avg Loss or RSI.
+<!-- id: REQ-BLBR-013.A4 -->
+- Clicking the 05/06/2026 Avg Gain cell highlights the Gain cells of 05/06/2026 and the 13 rows above it; clicking it again clears them; clicking its Avg Loss cell then highlights those rows' Loss cells instead.
+<!-- id: REQ-BLBR-013.A5 -->
+- The CSV header reads Date,Open,High,Low,Close,Volume,Trend,RSI (14),Gain,Loss,Avg Gain,Avg Loss,Bull,Bear,Bull %,Bear %.
