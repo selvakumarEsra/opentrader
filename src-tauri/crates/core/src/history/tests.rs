@@ -649,9 +649,9 @@ async fn closed_listings_live() {
         let snap = provider.ticker_snapshot(&closed).await.unwrap();
         eprintln!("  {:?} {:?} {:?} closed {:?}; last {} ({:+.2}%)", info.name, info.security_type, info.exchange, info.closed, snap.last, snap.change_percent);
         assert!((snap.last - then.last().unwrap().close).abs() < 1e-6);
-        let found = crate::data::market_rest::search_tickers(&base.ticker, None).await.unwrap();
+        let found = crate::data::market_rest::search_tickers(base.ticker(), None).await.unwrap();
         let rows: Vec<String> = found.iter().filter(|r| r.ticker == base.ticker()).map(|r| format!("{} {:?} {:?}", r.ticker, r.name, r.closed)).collect();
-        eprintln!("  search {}: {rows:?}", base.ticker);
+        eprintln!("  search {}: {rows:?}", base.ticker());
         assert!(found.iter().any(|r| r.ticker == base.ticker() && r.closed.as_deref() == Some(&last.format("%Y-%m-%d").to_string())));
     }
 }
