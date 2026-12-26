@@ -1,31 +1,62 @@
-name: IBKR plugin
+name: Plugin IBKR
 
-# Builds, signs and (when ticked) publishes the Interactive Brokers plugin package, which is a Windows program:
-# plugins/ibkr/build.ps1 on a Windows runner, with the app's release key. The version is the one of
-# plugins/ibkr/opentrader-plugin.json. Users get it once plugins/catalog.json names it: copy the entry of the run's
-# artifact there.
+# Builds, signs and releases the Interactive Brokers plugin package (plugins/ibkr), a Windows program:
+# plugins/ibkr/build.ps1 on a Windows runner, with the app's release key. Releases go to OUR repository,
+# selvakumarEsra/opentrader, never to upstream deepentropy/opentrader: the release job runs only there and names it
+# (specs/upstream-sync.md REQ-UPS-010, REQ-UPS-011).
+#   - On a pushed tag plugin-ibkr-v<version> (git tag plugin-ibkr-v0.6.2 && git push origin plugin-ibkr-v0.6.2): the
+#     GitHub Release of the tag in selvakumarEsra/opentrader with ibkr-<version>.zip, its .sig, catalog-entry.json
+#     (its url is that release's download) and SHA256SUMS. The version must match plugins/ibkr/opentrader-plugin.json
+#     and Cargo.toml. Users get it once plugins/catalog.json names it: copy the release's catalog entry there.
+#   - Manual run (Actions tab -> "Run workflow"): the signed package as workflow artifacts only.
+#
+# The package is always signed: without the secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+# (the fork's release key, whose public key is in src-tauri/tauri.conf.json) the run fails and releases nothing.
 on:
+  push:
+    tags: ['plugin-ibkr-v*']
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Create the release plugin-ibkr-v<version> (unticked, build only)
-        type: boolean
-        default: false
-      notes:
-        description: Release notes (with publish)
-        type: string
-        default: ''
 
 permissions:
   contents: read
+
+env:
+  # The plugin's own tag (plugin-ibkr-v<version>) on a push of it; empty on a manual run.
+  TAG: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'plugin-ibkr-v') && github.ref_name || '' }}
+  # Where releases go: our repository, not upstream.
+  RELEASE_REPO: selvakumarEsra/opentrader
 
 jobs:
   build:
     runs-on: windows-latest
     permissions:
-      contents: write   # the release
+      contents: read
+      id-token: write          # build provenance attestations
+      attestations: write
     steps:
       - uses: actions/checkout@v7
+
+      - name: Signing key
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: the catalog takes only packages signed with the fork's release key."; exit 1
+          fi
+
+      - name: Check version
+        shell: bash
+        working-directory: plugins/ibkr
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          manifest=$(node -p "require('./opentrader-plugin.json').version")
+          if [ "$version" != "$manifest" ]; then
+            echo "::error::Cargo.toml says $version, opentrader-plugin.json says $manifest"; exit 1
+          fi
+          if [ -n "$TAG" ] && [ "$TAG" != "plugin-ibkr-v$version" ]; then
+            echo "::error::Tag $TAG does not match the plugin version $version (expected plugin-ibkr-v$version)"; exit 1
+          fi
 
       - name: Install Node
         uses: actions/setup-node@v7
@@ -39,10 +70,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: plugins/ibkr -> target
+      # No compiler cache: released programs never build from outputs restored from an Actions cache.
 
       - name: Tests
         working-directory: plugins/ibkr
@@ -54,13 +82,22 @@ jobs:
           $key = Join-Path $env:RUNNER_TEMP "release.key"
           try {
             Set-Content -NoNewline -Path $key -Value $env:KEY
-            ./plugins/ibkr/build.ps1 -Key $key
+            ./plugins/ibkr/build.ps1 -Key $key -Repo $env:RELEASE_REPO
           } finally {
             Remove-Item -Force $key -ErrorAction SilentlyContinue
           }
+        # The key goes to the signer as a file (-f): not also as TAURI_SIGNING_PRIVATE_KEY.
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Attest
+        if: env.TAG != '' && github.repository == 'selvakumarEsra/opentrader'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            plugins/ibkr/dist/*.zip
+            plugins/ibkr/dist/*.sig
 
       - uses: actions/upload-artifact@v7
         with:
@@ -69,15 +106,33 @@ jobs:
             plugins/ibkr/dist/*.zip
             plugins/ibkr/dist/*.sig
             plugins/ibkr/dist/catalog-entry.json
+          if-no-files-found: error
 
-      # Not the latest release: the website and the app's updater read that one.
-      - name: Publish
-        if: inputs.publish
-        shell: bash
-        run: |
-          version=$(node -p "require('./plugins/ibkr/opentrader-plugin.json').version")
-          gh release create "plugin-ibkr-v$version" plugins/ibkr/dist/ibkr-$version.zip plugins/ibkr/dist/ibkr-$version.zip.sig \
-            --target "$GITHUB_SHA" --latest=false --title "Interactive Brokers plugin $version" --notes "$NOTES"
+  release:
+    needs: build
+    # Only in our repository: a copy of this workflow upstream (or in another fork) never releases.
+    if: github.repository == 'selvakumarEsra/opentrader' && github.ref_type == 'tag' && startsWith(github.ref_name, 'plugin-ibkr-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: plugin-ibkr
+          path: dist
+
+      - name: Release
         env:
-          GH_TOKEN: ${{ github.token }}
-          NOTES: ${{ inputs.notes }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${TAG#plugin-ibkr-v}"
+          test -f "dist/ibkr-$version.zip.sig"
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          prerelease=()
+          if [[ "$version" == *-* ]]; then prerelease=(--prerelease); fi
+          # Never "Latest": the app's updater reads releases/latest/download/latest.json of the app's release.
+          if ! gh release view "$TAG" -R "$RELEASE_REPO" > /dev/null 2>&1; then
+            gh release create "$TAG" -R "$RELEASE_REPO" --verify-tag --latest=false "${prerelease[@]}" --title "Interactive Brokers plugin $version" --notes \
+              "The Interactive Brokers plugin $version for Windows: install it in OpenTrader under Settings > Plugins, or ibkr-$version.zip under Settings > Plugins > Install from file. See plugins/ibkr/README.md."
+          fi
+          gh release upload "$TAG" -R "$RELEASE_REPO" --clobber dist/*

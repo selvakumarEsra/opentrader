@@ -2,11 +2,17 @@
 # signs the zip with the release key (the catalog's packages must be signed) and prints the catalog entry.
 #
 #   ./build.ps1 [-MetaEditor "C:\Program Files\MetaTrader 5\MetaEditor64.exe"] [-Key ~/.tauri/opentrader-updater.key]
+#               [-Include <MQL5 folder>] [-Repo selvakumarEsra/opentrader]
 #
-# Out: plugins/mt5/dist/mt5-<version>.zip, .zip.sig and catalog-entry.json. MetaEditor runs on Windows only, so this runs locally, not in CI.
+# Out: plugins/mt5/dist/mt5-<version>.zip, .zip.sig and catalog-entry.json, whose url is the package's download from
+# the release plugin-mt5-v<version> of -Repo (the fork's repository, REQ-UPS-010). MetaEditor runs on Windows only:
+# here, or on a Windows runner (.github/workflows/plugin-mt5.yml). -Include is the MQL5 folder holding
+# Include\Trade\Trade.mqh; left out, the terminal installed with MetaEditor or a terminal's data folder.
 param(
   [string]$MetaEditor = "C:\Program Files\MetaTrader 5\MetaEditor64.exe",
-  [string]$Key = "$HOME\.tauri\opentrader-updater.key"
+  [string]$Key = "$HOME\.tauri\opentrader-updater.key",
+  [string]$Include = "",
+  [string]$Repo = "selvakumarEsra/opentrader"
 )
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
@@ -18,10 +24,17 @@ Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 
 # MetaEditor finds <Trade/Trade.mqh> in a terminal's MQL5 folder.
-$terminal = Get-ChildItem "$env:APPDATA\MetaQuotes\Terminal" -Directory | Where-Object { Test-Path "$($_.FullName)\MQL5\Include\Trade\Trade.mqh" } | Select-Object -First 1
-if (-not $terminal) { throw "No MetaTrader 5 data folder with MQL5\Include found" }
+if (-not $Include) {
+  $installed = Join-Path (Split-Path $MetaEditor) "MQL5"
+  if (Test-Path "$installed\Include\Trade\Trade.mqh") { $Include = $installed }
+  else {
+    $terminal = Get-ChildItem "$env:APPDATA\MetaQuotes\Terminal" -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path "$($_.FullName)\MQL5\Include\Trade\Trade.mqh" } | Select-Object -First 1
+    if (-not $terminal) { throw "No MetaTrader 5 data folder with MQL5\Include found" }
+    $Include = "$($terminal.FullName)\MQL5"
+  }
+}
 $log = "$dist\compile.log"
-& $MetaEditor "/compile:$here\OpenTraderBridge.mq5" "/inc:$($terminal.FullName)\MQL5" "/log:$log" | Out-Null
+& $MetaEditor "/compile:$here\OpenTraderBridge.mq5" "/inc:$Include" "/log:$log" | Out-Null
 Start-Sleep -Seconds 1
 $result = (Get-Content $log -Encoding Unicode | Select-String "Result:").Line
 Write-Host $result
@@ -47,7 +60,7 @@ $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 $entry = [ordered]@{
   id = $manifest.id; name = $manifest.name; version = $version; publisher = $manifest.publisher; description = $manifest.description
   provides = $manifest.provides; api = $manifest.api; platforms = $manifest.platforms; homepage = $manifest.homepage
-  url = "https://github.com/deepentropy/opentrader/releases/download/plugin-mt5-v$version/mt5-$version.zip"
+  url = "https://github.com/$Repo/releases/download/plugin-mt5-v$version/mt5-$version.zip"
   sha256 = $sha; signature = (Get-Content "$zip.sig" -Raw).Trim()
 }
 $entry | ConvertTo-Json -Depth 4 | Out-File -Encoding utf8 "$dist\catalog-entry.json"

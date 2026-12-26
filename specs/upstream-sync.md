@@ -213,6 +213,12 @@ program on a Windows runner, signs the package with the fork's release key from 
 releases it, its `.sig`, checksums and catalog entry to selvakumarEsra/opentrader only. The MT5 plugin is built,
 signed and released by a GitHub workflow of the same kind (owner decision, 26/12/2026), never packaged by hand.
 
+implementations:
+  - .github/workflows/plugin-ibkr.yml
+  - .github/workflows/plugin-mt5.yml
+  - plugins/ibkr/build.ps1
+  - plugins/mt5/build.ps1
+
 **Acceptance**
 <!-- id: REQ-UPS-011.A1 -->
 - A tag `plugin-ibkr-v<version>` in selvakumarEsra/opentrader releases `ibkr-<version>.zip` with its `.sig` and a catalog entry; the zip verifies against the fork's pubkey.

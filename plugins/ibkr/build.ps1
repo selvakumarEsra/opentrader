@@ -1,11 +1,14 @@
 # Builds the Interactive Brokers plugin package: compiles the plugin program, zips it with the manifest, signs the zip
 # with the release key (the catalog's packages must be signed) and prints the catalog entry.
 #
-#   ./build.ps1 [-Key ~/.tauri/opentrader-updater.key]
+#   ./build.ps1 [-Key ~/.tauri/opentrader-updater.key] [-Repo selvakumarEsra/opentrader]
 #
-# Out: plugins/ibkr/dist/ibkr-<version>.zip, .zip.sig and catalog-entry.json. Windows only for now.
+# Out: plugins/ibkr/dist/ibkr-<version>.zip, .zip.sig and catalog-entry.json, whose url is the package's download from
+# the release plugin-ibkr-v<version> of -Repo (the fork's repository: its catalog lists only packages signed with its
+# release key, specs/upstream-sync.md REQ-UPS-010). Windows only for now.
 param(
-  [string]$Key = "$HOME\.tauri\opentrader-updater.key"
+  [string]$Key = "$HOME\.tauri\opentrader-updater.key",
+  [string]$Repo = "selvakumarEsra/opentrader"
 )
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
@@ -44,7 +47,7 @@ $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 $entry = [ordered]@{
   id = $manifest.id; name = $manifest.name; version = $version; publisher = $manifest.publisher; description = $manifest.description
   provides = $manifest.provides; api = $manifest.api; platforms = $manifest.platforms; homepage = $manifest.homepage
-  url = "https://github.com/deepentropy/opentrader/releases/download/plugin-ibkr-v$version/ibkr-$version.zip"
+  url = "https://github.com/$Repo/releases/download/plugin-ibkr-v$version/ibkr-$version.zip"
   sha256 = $sha; signature = (Get-Content "$zip.sig" -Raw).Trim()
 }
 $entry | ConvertTo-Json -Depth 4 | Out-File -Encoding utf8 "$dist\catalog-entry.json"
