@@ -75,7 +75,7 @@ describe("the app's release workflow", () => {
       expect(j).toContain("github.repository == 'selvakumarEsra/opentrader'");
       expect(j).toContain("secrets: inherit");
     }
-    expect(job(release, "publish")).toContain("needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5]");
+    expect(job(release, "publish")).toContain("needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5, web-image]");
   });
 
   it("checks the plugin catalog before uploading it", () => {

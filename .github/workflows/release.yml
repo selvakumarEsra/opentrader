@@ -291,9 +291,25 @@ jobs:
       release_tag: ${{ inputs.tag || github.ref_name }}
     secrets: inherit
 
-  # All three installers (and in the fork the plugins) are in: publish, so installed apps get the update.
+  # selvakumarEsra/opentrader: the web server image the hub deploys, ghcr.io/selvakumaresra/opentrader-web:<version>
+  # for linux/arm64 (WEBB-DOC REQ-WEBB-017). A version already published is never overwritten: the job fails, and a
+  # failed image leaves the release a draft, as a failed plugin does.
+  web-image:
+    needs: draft
+    if: needs.draft.outputs.release_id != '' && github.repository == 'selvakumarEsra/opentrader'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/web-image.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+      push: true
+      deploy: false
+    secrets: inherit
+
+  # All three installers (and in the fork the plugins and the web image) are in: publish, so installed apps get the update.
   publish:
-    needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5]
+    needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5, web-image]
     # Skipped plugins (upstream) do not hold the release back; failed ones do.
     if: >-
       always() && needs.draft.outputs.release_id != '' && needs.build.result == 'success'
@@ -301,6 +317,7 @@ jobs:
       && (needs['plugins-india'].result == 'success' || needs['plugins-india'].result == 'skipped')
       && (needs['plugins-ibkr'].result == 'success' || needs['plugins-ibkr'].result == 'skipped')
       && (needs['plugins-mt5'].result == 'success' || needs['plugins-mt5'].result == 'skipped')
+      && (needs['web-image'].result == 'success' || needs['web-image'].result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

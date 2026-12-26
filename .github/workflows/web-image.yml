@@ -1,9 +1,11 @@
 name: Web image
 
 # The web version as one container image (src-tauri/crates/server/Dockerfile):
-# the server, serving the built frontend. Built on demand; pushed to the
-# GitHub container registry, and deployed to Cloudflare (deploy/cloudflare),
-# only when asked. Each release deploys it (release.yml, job `web`).
+# the server, serving the built frontend behind the hub sign-in (specs/web-build.md).
+# Built for linux/arm64, the hub's platform. Each fork release publishes it as
+# ghcr.io/selvakumaresra/opentrader-web:<version> (release.yml, job `web-image`,
+# REQ-WEBB-017), never `latest`: the hub deploys a pinned version, and a published
+# version is never overwritten.
 on:
   workflow_dispatch:
     inputs:
@@ -86,8 +88,8 @@ jobs:
         working-directory: opentrader
         run: npm run build:web
         env:
-          # Anonymous usage statistics (src/data/analytics.ts); off without it.
-          VITE_POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          # The web build's switches (src/data/alerts-available.ts, REQ-WEBB-019): community, sync and alerts stay
+          # off until their hub modules serve them; turning one on is setting it to 1 here.
           # Ran out of the default heap with the indicator library's live runs, as the desktop build (#258).
           NODE_OPTIONS: --max-old-space-size=6144
 
@@ -114,13 +116,15 @@ jobs:
           name: dist-web
           path: dist-web
 
-      - name: Image tags
+      - name: Image tag
         id: tags
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}-web"
-          version=$(node -p "require('./package.json').version")
-          echo "tags=$image:$version,$image:latest" >> "$GITHUB_OUTPUT"
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "tags=$image:$version" >> "$GITHUB_OUTPUT"
 
+      # QEMU: the arm64 image built on an x86 runner.
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to ghcr.io
@@ -131,26 +135,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A published version is never overwritten (REQ-WEBB-017.A2): the hub's deploys and rollbacks pin it.
+      - name: The version is not published yet
+        if: inputs.push
+        run: |
+          if docker manifest inspect "$TAGS" > /dev/null 2>&1; then
+            echo "::error::$TAGS is already published; a published version is never overwritten"; exit 1
+          fi
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+
       - name: Build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: src-tauri/crates/server/Dockerfile
+          platforms: linux/arm64
           load: true
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # The container starts, serves the page compressed and answers the API
-      # (no token here: a data call fails, the server must not).
+      # The container starts healthy with its configuration (REQ-WEBB-016), serves nothing without a sign-in session
+      # (REQ-WEBB-001), and runs unprivileged with two allocator pools (REQ-WEBB-015).
       - name: Smoke test
         run: |
-          image="${TAGS%%,*}"
-          docker run -d --name web -p 8080:8080 "$image"
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/api/health && break; sleep 1; done
-          curl -sf http://127.0.0.1:8080/ | grep -q '<div id="root">'
-          curl -sf -o /dev/null -D - -H 'Accept-Encoding: br' http://127.0.0.1:8080/ | grep -qi '^content-encoding: br'
-          curl -sf -X POST http://127.0.0.1:8080/api/invoke/get_data_provider | grep -q gateway
+          docker run -d --platform linux/arm64 --name web -p 8080:8080 \
+            -e OPENTRADER_GATEWAY_TOKEN=smoke -e OPENTRADER_HUB_URL=https://hub.invalid -e OPENTRADER_PUBLIC_URL=https://app.hub.invalid \
+            -e OPENTRADER_SESSION_KEY=smoke-test-session-key-of-32-bytes-or-more -e OPENTRADER_HUB_TOKEN=smoke "$TAGS"
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8080/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8080/api/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8080/api/invoke/server_clock)" = 401
+          test "$(docker inspect -f '{{.Config.User}}' "$TAGS")" = nobody
+          docker inspect -f '{{.Config.Env}}' "$TAGS" | grep -q MALLOC_ARENA_MAX=2
           docker logs web
           docker rm -f web
         env:
@@ -158,7 +175,7 @@ jobs:
 
       - name: Push
         if: inputs.push
-        run: for t in ${TAGS//,/ }; do docker push "$t"; done
+        run: docker push "$TAGS"
         env:
           TAGS: ${{ steps.tags.outputs.tags }}
 

@@ -48,6 +48,15 @@ metrics listener (REQ-WEBB-014). Without one:
 - `/api/invoke/…`, `/api/poll` and `/api/ticker-icon/…` answer `401` with no data;
 - an `/api/events` upgrade is refused before the upgrade.
 
+implementations:
+  - src-tauri/crates/server/src/main.rs:gate
+  - src-tauri/crates/server/src/main.rs:app
+  - src-tauri/crates/server/src/hub_auth.rs:HubAuth
+
+verifies:
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_001_a1_a2_a3_nothing_is_served_without_a_session
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_001_a4_a_cookie_that_does_not_verify_or_whose_session_ended_is_no_session
+
 **Acceptance**
 <!-- id: REQ-WEBB-001.A1 -->
 - Without a session cookie, `GET /` and `GET /assets/<any built file>` answer `302` to the hub's authorize URL; neither body holds app code.
@@ -69,6 +78,19 @@ saying to ask the hub admin for browser access. On return the server checks `sta
 exchanges the code with its verifier at the token endpoint (REQ-MOA-006), and sets its own session cookie: not
 readable by page scripts, sent only over HTTPS, `SameSite=Lax`, sealed with a key from the server's configuration.
 The hub's access and refresh tokens stay on the server, and the visitor lands on the page that started sign-in.
+
+implementations:
+  - src-tauri/crates/server/src/hub_auth.rs:HubAuth
+  - src-tauri/crates/server/src/hub_auth.rs:callback
+  - src-tauri/crates/server/src/hub_auth.rs:local_target
+  - src-tauri/crates/server/src/hub_auth.rs:hmac
+
+verifies:
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_002_a1_the_authorize_redirect
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_002_a2_unknown_reused_or_declined_answers_set_no_session
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_002_a3_the_cookie_and_no_token_in_any_answer
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_002_a4_the_visitor_lands_where_sign_in_started
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_002_a5_a_grant_without_web_sets_no_session
 
 **Acceptance**
 <!-- id: REQ-WEBB-002.A1 -->
@@ -93,6 +115,21 @@ and ends the session. Once account sync is switched on (REQ-WEBB-019), signing o
 the synced data stored in this browser will be removed, and on confirmation removes it from the browser's storage;
 cancelling keeps the user signed in and the data in place. The copy on the hub is untouched.
 
+implementations:
+  - src-tauri/crates/server/src/hub_auth.rs:HubAuth
+  - src-tauri/crates/server/src/hub_auth.rs:Lifetimes
+  - src-tauri/crates/server/src/hub_auth.rs:sign_out
+  - src-tauri/crates/server/src/main.rs:run_events
+  - src/web/server.ts:signInAgain
+
+verifies:
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_003_a1_a_revoked_grant_ends_the_session_and_its_socket
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_003_a2_idle_and_old_sessions_end
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_003_a2_the_lifetimes_are_the_portals
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_003_a3_sign_out_revokes_and_the_old_cookie_fails
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_003_a4_an_unreachable_hub_ends_a_session_only_after_its_grace
+  - src/web/__tests__/sign-in-again.test.ts
+
 **Acceptance**
 <!-- id: REQ-WEBB-003.A1 -->
 - After the stub hub starts answering `401` `token_revoked` on user-info, the session's next call more than 5 minutes after its last check answers `401`, and its open `/api/events` socket is closed.
@@ -114,6 +151,16 @@ any visitor, and the token is never sent to a page or written to a log. The page
 offered in the web build, and the server refuses page commands that would change a data source for every visitor
 (the hub address or token, the gateway token).
 
+implementations:
+  - src-tauri/crates/server/src/hub_market.rs:Market
+  - src-tauri/crates/server/src/invoke.rs:india
+  - src-tauri/crates/server/src/invoke.rs:handle
+
+verifies:
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_004_a1_a4_indian_listings_go_to_the_hub_with_the_servers_token
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_004_a2_without_a_hub_an_indian_symbol_is_an_error_naming_it
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_004_a3_data_source_commands_are_refused
+
 **Acceptance**
 <!-- id: REQ-WEBB-004.A1 -->
 - With the hub configured, `get_daily_history` for `NSE:RELIANCE` reaches the stub hub's `/market/v1/bars` with the configured token; `NASDAQ:AAPL` reaches the stub gateway only.
@@ -134,6 +181,20 @@ parts, so a chart, study or backtest gets its window whole or an error it retrie
 minute. Screener scans, the themes index, a company's statements and segments, searches and a field's values take
 part in the same total. A visitor that stops reading its answer is let go after 30 seconds.
 
+implementations:
+  - src-tauri/crates/server/src/history_room.rs:HistoryRoom
+  - src-tauri/crates/server/src/invoke.rs:handle
+  - src/web/server.ts:post
+
+verifies:
+  - src-tauri/crates/server/src/history_room.rs:an_address_waits_for_its_own_room_and_leaves_the_others_theirs
+  - src-tauri/crates/server/src/history_room.rs:no_answer_holds_more_than_its_most
+  - src-tauri/crates/server/src/history_room.rs:a_visitor_that_stops_reading_gives_its_room_back
+  - src-tauri/crates/server/src/history_room.rs:the_room_is_held_until_the_answer_is_sent
+  - src-tauri/crates/server/src/invoke.rs:an_answer_in_part_says_what_is_left
+  - src-tauri/crates/core/src/history/tests.rs:the_parts_of_a_window_make_the_whole
+  - src/web/__tests__/server.test.ts
+
 **Acceptance**
 <!-- id: REQ-WEBB-005.A1 -->
 - With the total set to 100 000, two concurrent 60 000-bar daily histories from two addresses are answered one after the other, both complete.
@@ -151,6 +212,16 @@ As upstream (rows 234, 246; 4fea8af1, c91d0c95): a daily or minute history spans
 seconds history at most 110 days per second of bar size, never more than 2 400, and 207 sessions in one answer. The
 walk through the trading calendar sizes its memory from the bounded span, not from the number received.
 
+implementations:
+  - src-tauri/crates/server/src/history_room.rs:max_days
+  - src-tauri/crates/core/src/data/trading_calendar.rs
+  - src-tauri/crates/core/src/data/calendar.rs
+
+verifies:
+  - src-tauri/crates/core/tests/history_window_memory.rs:a_huge_day_count_asks_for_no_huge_buffer
+  - src-tauri/crates/server/src/invoke.rs:a_history_call_is_sized_by_its_window
+  - src-tauri/crates/server/src/history_room.rs:the_usual_windows_of_the_app_are_one_answer
+
 **Acceptance**
 <!-- id: REQ-WEBB-006.A1 -->
 - `get_daily_history` with `days` 4 000 000 000 answers at most 10 000 trading days, without the server's memory growing by more than one answer's bars.
@@ -167,6 +238,13 @@ As upstream (rows 240, 245; 6545710a, 710406c2): a scan has at most 500 columns,
 beside the thread that serves calls and live events, at most one at a time per address and two in all; the others
 wait their turn.
 
+implementations:
+  - src-tauri/crates/server/src/invoke.rs:scan_size
+
+verifies:
+  - src-tauri/crates/server/src/invoke.rs:a_scan_is_bounded_and_the_app_s_own_pass
+  - src-tauri/crates/server/src/invoke.rs:one_scan_of_an_address_runs_at_a_time_and_the_server_goes_on
+
 **Acceptance**
 <!-- id: REQ-WEBB-007.A1 -->
 - A scan with 501 columns, or 201 filters, or 20 001 symbols answers an error and runs no scan.
@@ -182,6 +260,15 @@ As upstream (row 237; f27c5c47): a chart pane or screener panel name is at most 
 64, and a visitor holds at most 64 screener panels open. These join the existing bounds of 16 panes and 500 watchlist
 symbols per visitor.
 
+implementations:
+  - src-tauri/crates/server/src/clients.rs:valid_name
+  - src-tauri/crates/server/src/clients.rs:valid_symbol
+
+verifies:
+  - src-tauri/crates/server/src/clients.rs:names_and_symbols_of_the_app_are_kept_and_endless_ones_are_not
+  - src-tauri/crates/server/src/clients.rs:a_client_holds_a_bounded_number_of_screener_panels
+  - src-tauri/crates/server/src/invoke.rs:long_names_of_subscriptions_are_refused
+
 **Acceptance**
 <!-- id: REQ-WEBB-008.A1 -->
 - A subscription with a 513-byte pane name, or a 65-byte symbol, is refused with an error and adds nothing.
@@ -195,6 +282,15 @@ As upstream (row 241; d1ef91c2): at most 100 visitors at once from one address b
 (`OPENTRADER_MAX_CLIENTS_PER_ADDRESS`), within the existing 500 in all. Each connection of a visitor counts, an IPv6
 /64 network counts as one address, and one poll of a poll session waits at a time. The address is the one the hub's
 tunnel reports for the visitor, never a value the visitor wrote in `X-Forwarded-For` alone.
+
+implementations:
+  - src-tauri/crates/server/src/limits.rs:PerAddress
+  - src-tauri/crates/server/src/limits.rs:client_ip
+
+verifies:
+  - src-tauri/crates/server/src/main.rs:an_address_opens_a_bounded_number_of_connections
+  - src-tauri/crates/server/src/limits.rs:ip_from_proxy_headers
+  - src-tauri/crates/server/src/main.rs:one_poll_of_a_session_waits_at_a_time
 
 **Acceptance**
 <!-- id: REQ-WEBB-009.A1 -->
@@ -211,6 +307,15 @@ As upstream (row 244; 55918bf1): a command or a ticker logo counts against its a
 read. A body is at most 64 KB (256 KB for a scan) and has 30 seconds to arrive. An address has at most 128 calls under
 way, each until its answer, compressed, is sent.
 
+implementations:
+  - src-tauri/crates/server/src/main.rs:front
+
+verifies:
+  - src-tauri/crates/server/src/main.rs:a_body_has_a_longest_length
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_010_a2_a_body_that_does_not_arrive_in_30_seconds_answers_408
+  - src-tauri/crates/server/src/main.rs:an_address_has_a_bounded_number_of_calls_under_way
+  - src-tauri/crates/server/src/main.rs:a_command_is_counted_before_its_body_is_read
+
 **Acceptance**
 <!-- id: REQ-WEBB-010.A1 -->
 - A command with a body of 64 KB + 1 answers `413`; a scan with 256 KB + 1 answers `413`; one of exactly 64 KB is read.
@@ -224,6 +329,13 @@ way, each until its answer, compressed, is sent.
 
 As upstream (row 242; 0e18e375): the page sends nothing on `/api/events`, so a message or frame above 4 KB closes the
 socket, and each connection's read buffer is 4 KB.
+
+implementations:
+  - src-tauri/crates/server/src/main.rs:events
+
+verifies:
+  - src-tauri/crates/server/src/main.rs:a_large_message_of_a_visitor_ends_its_connection
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_011_a2_a3_a_4_kb_message_is_taken_and_one_byte_more_is_not
 
 **Acceptance**
 <!-- id: REQ-WEBB-011.A1 -->
@@ -239,6 +351,14 @@ socket, and each connection's read buffer is 4 KB.
 As upstream (rows 243, 250; eb216943, c41d74df): the server compresses its answers with gzip, never brotli, which held
 10 to 20 MB per large answer. The page's built files keep their brotli and gzip copies made when the image is built.
 A long answer sent compressed reaches the browser whole.
+
+implementations:
+  - src-tauri/crates/server/src/main.rs:compression
+  - src-tauri/crates/server/src/history_room.rs:body
+
+verifies:
+  - src-tauri/crates/server/src/main.rs:answers_are_compressed_with_gzip
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_012_a2_a4_built_files_from_their_brotli_copy_answers_never_brotli
 
 **Acceptance**
 <!-- id: REQ-WEBB-012.A1 -->
@@ -257,6 +377,13 @@ As upstream (row 248; 16f4be81): the server's disk cache of bars and archives ta
 (`OPENTRADER_CACHE_MB`, 0 = no limit). Over it, the files written longest ago are deleted first. The desktop app keeps
 its cache as before.
 
+implementations:
+  - src-tauri/crates/core/src/data/market_rest/disk.rs:limit_disk_cache
+
+verifies:
+  - src-tauri/crates/core/src/data/market_rest/disk.rs:over_the_limit_the_oldest_files_go
+  - src-tauri/crates/core/src/data/market_rest/disk.rs:nothing_is_counted_without_a_limit
+
 **Acceptance**
 <!-- id: REQ-WEBB-013.A1 -->
 - With the cap set to 10 MB, loading histories that write 15 MB leaves the cache at most 10 MB plus one file, the oldest-written files gone.
@@ -273,6 +400,14 @@ listener, off unless configured, never on the public port. They cover answers by
 each limit (REQ-WEBB-007 to REQ-WEBB-011), visitors connected, history bars in use (REQ-WEBB-005) and the disk cache's
 size and cap (REQ-WEBB-013). No label holds a user, an address, a session, a symbol or a token.
 
+implementations:
+  - src-tauri/crates/server/src/metrics.rs:Metrics
+  - src-tauri/crates/server/src/main.rs:metrics_router
+
+verifies:
+  - src-tauri/crates/server/src/metrics.rs:renders_the_text_format_without_identifying_labels
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_014_a1_a2_metrics_on_their_own_listener_only
+
 **Acceptance**
 <!-- id: REQ-WEBB-014.A1 -->
 - With the metrics listener configured, `GET /metrics` on it answers the text format; `GET /metrics` on the public port answers the sign-in gate (REQ-WEBB-001), never metrics.
@@ -288,6 +423,12 @@ As upstream (row 228, Dockerfile part; 6374a587): the image limits the C allocat
 (`MALLOC_ARENA_MAX=2`; measured 651 MB instead of 901 MB under the same load in a 1 GB container) and runs the server
 as an unprivileged user with a writable cache volume.
 
+implementations:
+  - src-tauri/crates/server/Dockerfile
+
+verifies:
+  - src/data/__tests__/web-build.test.ts
+
 **Acceptance**
 <!-- id: REQ-WEBB-015.A1 -->
 - The image's environment holds `MALLOC_ARENA_MAX=2`, and its user is not root.
@@ -301,6 +442,14 @@ as an unprivileged user with a writable cache volume.
 the built frontend is present, the cache folder is writable, the OpenTrader gateway token, the hub address and token
 and the sign-in configuration are set, and the session key is long enough. Otherwise it answers `503` naming what is
 missing. Its body never holds a credential, a user or an address.
+
+implementations:
+  - src-tauri/crates/server/src/main.rs:health
+  - src-tauri/crates/server/src/main.rs:Health
+
+verifies:
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_016_a1_a2_health_answers_without_a_session
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_016_a3_a_read_only_cache_folder_is_unhealthy
 
 **Acceptance**
 <!-- id: REQ-WEBB-016.A1 -->
@@ -317,6 +466,13 @@ The hub deploys a pinned image (REQ-WEB-001), so a fork release tag `v<version>`
 image (`npm run build:web`, then the server's Dockerfile) for `linux/arm64`, the hub's platform, and publishes it to
 the fork's GitHub container registry as `opentrader-web:<version>`. A published version is never overwritten.
 
+implementations:
+  - .github/workflows/web-image.yml
+  - .github/workflows/release.yml
+
+verifies:
+  - src/data/__tests__/web-build.test.ts
+
 **Acceptance**
 <!-- id: REQ-WEBB-017.A1 -->
 - After the release of `v<version>`, `ghcr.io/selvakumaresra/opentrader-web:<version>` exists for `linux/arm64`.
@@ -330,6 +486,12 @@ the fork's GitHub container registry as `opentrader-web:<version>`. A published 
 
 As upstream (row 179; 4e7a2340): when code loaded on demand fails in the page's first 20 seconds and the server has a
 new build, the page reloads by itself, once per tab. Later, or a second time, the new-build banner asks instead.
+
+implementations:
+  - src/data/new-build.ts:installNewBuildCheck
+
+verifies:
+  - src/data/__tests__/web-build.test.ts
 
 **Acceptance**
 <!-- id: REQ-WEBB-018.A1 -->
@@ -347,6 +509,13 @@ As upstream (rows 151, 154; 5ab3a3a5, a2aa6c6c), each is one build switch, off i
 Alert button, the Alerts tab and settings tab, every "Add alert" row, Alt + A, the chart's alert lines and the alert
 engine). Every web user is a known hub account, so each switch is turned on once its hub module serves it (community
 HUB-6, sync HUB-5, alerts with the hub's live stream HUB-2), without other code changes.
+
+implementations:
+  - src/data/alerts-available.ts:webFeature
+  - src/data/alerts-available.ts
+
+verifies:
+  - src/data/__tests__/web-build.test.ts
 
 **Acceptance**
 <!-- id: REQ-WEBB-019.A1 -->
@@ -367,6 +536,16 @@ user's own token: account sync (`/app/v1/sync`), community (`<hub>/community`) a
 (USEC-DOC, market-data-hub USE-DOC). These calls never use the server's shared hub token (REQ-WEBB-004). A user whose
 grant lacks `stream:rt` gets no stream: the page refreshes quotes by polling snapshots, as the desktop app does
 (INHUB-DOC). The page's Content-Security-Policy allows no request to the hub's origin.
+
+implementations:
+  - src-tauri/crates/server/src/hub_auth.rs:proxy
+  - src-tauri/crates/server/src/main.rs:CSP
+  - src-tauri/crates/server/src/invoke.rs:set_chart_subscription
+
+verifies:
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_020_a1_a4_hub_calls_carry_the_users_token_and_stop_with_the_session
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_020_a3_indian_symbols_are_not_streamed_from_the_gateway
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_002_a3_the_cookie_and_no_token_in_any_answer
 
 **Acceptance**
 <!-- id: REQ-WEBB-020.A1 -->
