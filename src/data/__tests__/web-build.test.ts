@@ -154,7 +154,7 @@ describe("REQ-WEBB-017 each fork release publishes the web image under its exact
   });
 
   it("A3: a failed image leaves the release a draft", () => {
-    expect(release).toMatch(/publish:\n\s+needs: \[[^\]]*web-image\]/);
+    expect(release).toMatch(/publish:\n\s+needs: \[[^\]]*\bweb-image\b[^\]]*\]/);
     expect(release).toContain("(needs['web-image'].result == 'success' || needs['web-image'].result == 'skipped')");
   });
 });

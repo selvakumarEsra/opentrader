@@ -75,7 +75,7 @@ describe("the app's release workflow", () => {
       expect(j).toContain("github.repository == 'selvakumarEsra/opentrader'");
       expect(j).toContain("secrets: inherit");
     }
-    expect(job(release, "publish")).toContain("needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5, web-image]");
+    expect(job(release, "publish")).toContain("needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5, web-image, community-site]");
   });
 
   it("checks the plugin catalog before uploading it", () => {
@@ -85,5 +85,35 @@ describe("the app's release workflow", () => {
     expect(check).toBeGreaterThan(0);
     expect(upload).toBeGreaterThan(check);
     expect(publish).toContain("src-tauri/tauri.conf.json");
+  });
+});
+
+// REQ-COMC-019: each fork release carries the Community website as community-site.tar.gz, which the hub's image pins.
+describe("the Community website archive in the release", () => {
+  const j = job(release, "community-site");
+
+  it("is built in the fork only, from the release's tag, with the community build", () => {
+    expect(j).toContain("needs: draft");
+    expect(j).toContain("if: needs.draft.outputs.release_id != '' && github.repository == 'selvakumarEsra/opentrader'");
+    expect(j).toContain("ref: ${{ inputs.tag || github.ref_name }}");
+    expect(j).toContain("run: npm run build:community");
+    expect(j).not.toMatch(/VITE_[A-Z_]+:/); // no hub address and no upstream server built in
+  });
+
+  it("packages dist-community at the archive's root with its sha256, and uploads both to the draft release", () => {
+    const pack = j.indexOf("- name: Package community-site.tar.gz");
+    const upload = j.indexOf("- name: Upload to the draft release");
+    expect(pack).toBeGreaterThan(j.indexOf("run: npm run build:community"));
+    expect(upload).toBeGreaterThan(pack);
+    expect(j).toContain("test -f dist-community/index.html");
+    expect(j).toMatch(/tar [^\n]*--owner=0 --group=0[^\n]*-C dist-community -czf community-site\.tar\.gz \./);
+    expect(j).toContain("sha256sum community-site.tar.gz");
+    expect(j).toContain('gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber community-site.tar.gz community-site.tar.gz.sha256');
+  });
+
+  it("holds the release back when it fails", () => {
+    const publish = job(release, "publish");
+    expect(publish).toContain("community-site]");
+    expect(publish).toContain("(needs['community-site'].result == 'success' || needs['community-site'].result == 'skipped')");
   });
 });

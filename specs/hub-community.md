@@ -584,3 +584,31 @@ verifies:
 - An admin's Promote that answers 501 opens the answer's `new_issue_url`.
 <!-- id: REQ-COMC-018.A3 -->
 - A member sees no status controls.
+
+<!-- id: REQ-COMC-019 -->
+## Each fork release MUST carry the website as an archive the hub pins
+
+The hub serves the website from its `mdh-web` image (hub REQ-REL-019). It gets the build from the fork's release,
+not from a build of its own. Each app release of `selvakumarEsra/opentrader` attaches `community-site.tar.gz`, the
+`vite build --mode community` output with `index.html` at the archive's root, and `community-site.tar.gz.sha256`.
+The hub pins the release and the archive's sha256 in its `webapp/site/fork.json` and checks it when it builds the
+image. The build sets no hub address and no upstream server: the site reads its origin in the browser
+(REQ-COMC-004). A failed archive leaves the release a draft, as a failed plugin does. The upstream repository
+attaches none.
+
+implementations:
+  - .github/workflows/release.yml
+
+verifies:
+  - src/release/__tests__/plugin-workflows.test.ts:is built in the fork only, from the release's tag, with the community build
+  - src/release/__tests__/plugin-workflows.test.ts:packages dist-community at the archive's root with its sha256, and uploads both to the draft release
+  - src/release/__tests__/plugin-workflows.test.ts:holds the release back when it fails
+  - src/release/__tests__/upstream-hosts.test.ts:the release workflow's builds set no upstream host and leave community off
+
+**Acceptance**
+<!-- id: REQ-COMC-019.A1 -->
+- A fork release `vX.Y.Z` has the assets `community-site.tar.gz` and `community-site.tar.gz.sha256`. Unpacked, the archive has `index.html` at its root, and its scripts load from `/community/assets/`.
+<!-- id: REQ-COMC-019.A2 -->
+- If the archive's build fails, the release stays a draft.
+<!-- id: REQ-COMC-019.A3 -->
+- The release workflow sets no `VITE_*` variable for the archive and names no `*.opentrader.markets` host.

@@ -304,9 +304,69 @@ jobs:
       deploy: false
     secrets: inherit
 
-  # All three installers (and in the fork the plugins and the web image) are in: publish, so installed apps get the update.
+  # selvakumarEsra/opentrader: the Community website (`vite build --mode community`, specs/hub-community.md
+  # REQ-COMC-019) as community-site.tar.gz, which the hub's mdh-web image fetches, checks against the sha256 pinned in
+  # its webapp/site/fork.json and serves under <hub>/community (hub REQ-REL-019). The build names no hub: the site reads
+  # its origin in the browser. A failed archive leaves the release a draft, as a failed plugin does.
+  community-site:
+    needs: draft
+    if: needs.draft.outputs.release_id != '' && github.repository == 'selvakumarEsra/opentrader'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write            # upload the archive to the draft release
+    steps:
+      - name: Checkout OpenTrader
+        uses: actions/checkout@v7
+        with:
+          path: opentrader
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Read drawing core ref
+        id: refs
+        working-directory: opentrader
+        run: echo "drawing=$(node -p "require('./package.json').config.drawingRef")" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout drawing core
+        uses: actions/checkout@v7
+        with:
+          repository: deepentropy/lightweight-charts-drawing
+          ref: ${{ steps.refs.outputs.drawing }}
+          path: lightweight-charts-drawing
+
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+          cache-dependency-path: opentrader/package-lock.json
+
+      - name: Install npm dependencies
+        working-directory: opentrader
+        run: npm ci
+
+      - name: Build the Community website
+        working-directory: opentrader
+        run: npm run build:community
+
+      # Files at the archive's root (index.html first-level), owned by root, in a stable order.
+      - name: Package community-site.tar.gz
+        working-directory: opentrader
+        run: |
+          test -f dist-community/index.html
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' -C dist-community -czf community-site.tar.gz .
+          sha256sum community-site.tar.gz | tee community-site.tar.gz.sha256
+
+      - name: Upload to the draft release
+        working-directory: opentrader
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber community-site.tar.gz community-site.tar.gz.sha256
+
+  # All three installers (and in the fork the plugins, the web image and the Community website) are in: publish, so
+  # installed apps get the update.
   publish:
-    needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5, web-image]
+    needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5, web-image, community-site]
     # Skipped plugins (upstream) do not hold the release back; failed ones do.
     if: >-
       always() && needs.draft.outputs.release_id != '' && needs.build.result == 'success'
@@ -315,6 +375,7 @@ jobs:
       && (needs['plugins-ibkr'].result == 'success' || needs['plugins-ibkr'].result == 'skipped')
       && (needs['plugins-mt5'].result == 'success' || needs['plugins-mt5'].result == 'skipped')
       && (needs['web-image'].result == 'success' || needs['web-image'].result == 'skipped')
+      && (needs['community-site'].result == 'success' || needs['community-site'].result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
