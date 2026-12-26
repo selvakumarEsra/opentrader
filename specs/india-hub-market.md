@@ -437,10 +437,17 @@ As upstream 03349998 (#45) does for the US state, the India state is fetched 30 
 The app keeps the hub answer's `ETag` with its copy and sends it as `If-None-Match` (not upstream's quoted `asof`,
 which the hub does not answer): a 304 keeps the copy (market-data-hub REQ-ISR-012). 403 `market_not_allowed` means
 no India state for this token: India keeps its plugin columns and the check is not retried until the token changes.
-503 `not_ready` is retried after its `Retry-After`. Saving or forgetting the token drops the copy.
+503 `not_ready` is retried after its `Retry-After`. Saving or forgetting the token drops the copy. Signed in to the
+hub (REQ-HSI-008), the account's session token reads the state, with or without a pasted token, and the India market
+is offered: the copy is the account's, and signing in, out or as another account drops it as a new token does (fixed
+27/12/2026, found in the desktop GUI test: signed in without a pasted token, the screener offered no India market).
 
 implementations:
-  - src-tauri/src/hub_screener.rs:check
+  - src-tauri/src/hub_screener.rs:check_as
+  - src-tauri/src/hub_screener.rs:credentials
+  - src-tauri/src/hub_screener.rs:who
+  - src-tauri/src/hub_screener.rs:session_changed
+  - src-tauri/src/plugins/screener.rs:hub_market
   - src-tauri/src/hub_screener.rs:init
   - src-tauri/src/hub_screener.rs:token_changed
   - src-tauri/src/hub_screener.rs:settled
@@ -450,6 +457,8 @@ verifies:
   - src-tauri/src/hub_screener.rs:an_unchanged_state_is_a_304
   - src-tauri/src/hub_screener.rs:refusals_and_retries
   - src-tauri/src/hub_screener.rs:a_new_token_asks_afresh
+  - src-tauri/src/hub_screener.rs:a_signed_in_account_owns_the_copy
+  - scripts/desktop-e2e/steps.mjs:india screener
 
 **Acceptance**
 <!-- id: REQ-INHUB-013.A1 -->
@@ -458,6 +467,8 @@ verifies:
 - A 403 `market_not_allowed` stops the checks until the token is saved again; a 503 with `Retry-After: 60` is asked again 60 s later.
 <!-- id: REQ-INHUB-013.A3 -->
 - After the token changes, the next check sends no `If-None-Match`.
+<!-- id: REQ-INHUB-013.A4 -->
+- Signed in with `rest:read` and no pasted token, the Stock Screener offers India and lists the hub's NSE rows.
 
 <!-- id: REQ-INHUB-014 -->
 ## Watchlist metric columns MUST read an Indian symbol's values by its full EXCHANGE:SYMBOL

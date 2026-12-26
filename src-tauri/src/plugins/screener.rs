@@ -395,7 +395,8 @@ impl PluginMarkets {
 /// The hub's India market, listed while the hub is set and allows India, and no data plugin serves India.
 fn hub_market(app: &AppHandle, plugin_markets: &[PluginMarket]) -> Option<PluginMarket> {
     let served = plugin_markets.iter().any(|m| m.market == "IN");
-    let set = crate::hub_market::configured_hub(app).is_some_and(|(_, t)| !t.is_empty());
+    // The hub set with a pasted token, or signed in to it (REQ-INHUB-013).
+    let set = crate::hub_market::configured_hub(app).is_some();
     (!served && set && !crate::hub_screener::blocked()).then(|| PluginMarket {
         key: crate::hub_screener::MARKET_KEY.into(),
         plugin: "hub".into(),
@@ -588,7 +589,8 @@ pub async fn plugin_screener_scan(app: AppHandle, key: String, req: ScanRequest)
         if crate::hub_screener::held().is_none() {
             // No copy yet: a watchlist's few symbols are read by full ticker (REQ-INHUB-014); a failure gives no rows.
             let tickers = req.tickers.clone().unwrap_or_default();
-            let Some((address, token)) = crate::hub_market::configured_hub(&app).filter(|_| !tickers.is_empty()) else {
+            let creds = if tickers.is_empty() { None } else { crate::hub_screener::credentials(&app).await };
+            let Some((address, _, token)) = creds else {
                 return scan::run(&Table::empty(), &req).map_err(|e| e.to_string());
             };
             let table = match crate::hub_screener::subset(&address, &token, &tickers).await {

@@ -486,6 +486,8 @@ pub fn init(app: &AppHandle) {
         Box::new(Keychain(app.config().identifier.clone())),
         Box::new(move |v| {
             crate::hub::session_changed();
+            // A new account reads its own India screener state (REQ-INHUB-013).
+            crate::hub_screener::session_changed(v.signed_in.then(|| format!("{}:{}", v.address.clone().unwrap_or_default(), v.user_id.clone().or(v.email.clone()).unwrap_or_default())));
             let _ = HubSessionChanged { session: v.clone() }.emit(&handle);
         }),
     );
@@ -504,6 +506,12 @@ pub(crate) fn install_for_tests(h: Arc<Hub>) {
 }
 
 /// Whether the app is signed in to the hub at `address`.
+/// The signed-in account at `address` (the hub's `sub`, else the e-mail), None when signed out of it.
+pub fn account_of(address: &str) -> Option<String> {
+    let v = hub()?.view();
+    (v.signed_in && v.address.as_deref() == Some(address)).then(|| v.user_id.or(v.email)).flatten()
+}
+
 pub fn signed_in_to(address: &str) -> bool {
     hub().is_some_and(|h| h.signed_in_to(address))
 }
@@ -556,7 +564,15 @@ pub fn hub_session_get() -> HubSessionView {
 pub async fn hub_sign_in(app: AppHandle, address: String) -> Result<HubSessionView, String> {
     use tauri_plugin_opener::OpenerExt as _;
     let h = hub().ok_or("not ready")?.clone();
-    h.sign_in(&address, |url| app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())).await
+    h.sign_in(&address, |url| {
+        // A driven GUI test completes the sign-in itself (debug builds, scripts/desktop-e2e).
+        #[cfg(debug_assertions)]
+        if crate::e2e_driver::capture_url(url) {
+            return Ok(());
+        }
+        app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Ends the sign-in waiting for the browser.

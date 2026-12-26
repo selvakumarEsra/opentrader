@@ -105,9 +105,17 @@ struct WireError {
 }
 
 /// One check of the state at `address` with `token` (REQ-INHUB-013).
+#[cfg(test)]
 pub async fn check(address: &str, token: &str) -> Outcome {
+    check_as(address, token, token).await
+}
+
+/// One check of the state at `address` for `who` (the pasted token, or the signed-in account: the copy's owner),
+/// sending `bearer` (REQ-INHUB-013).
+pub async fn check_as(address: &str, who: &str, bearer: &str) -> Outcome {
+    let token = bearer;
     let _turn = CHECKING.lock().await;
-    let id = token_id(token);
+    let id = token_id(who);
     let etag = with_copy(|c| {
         if c.token_id.is_some_and(|t| t != id) {
             *c = Copy { version: c.version.wrapping_add(1), ..Copy::default() };
@@ -249,6 +257,33 @@ fn load(token: &str) {
     });
 }
 
+/// Who reads the hub's India state, and with which bearer: the signed-in account (its session's token) when the app
+/// is signed in to the hub, else the pasted token (specs/india-hub-market.md REQ-INHUB-013; fixed 27/12/2026: a
+/// sign-in without a pasted token got no India market). None: the hub is not set, or no token can be had.
+pub async fn credentials(app: &AppHandle) -> Option<(String, String, String)> {
+    let (address, pasted) = crate::hub_market::configured_hub(app)?;
+    let bearer = crate::hub_session::bearer(&address, Some(&pasted)).await.filter(|t| !t.is_empty())?;
+    Some((address.clone(), who(&address, &pasted, crate::hub_session::account_of(&address).as_deref()), bearer))
+}
+
+/// The copy's owner: the signed-in account of `address`, else the pasted token.
+pub fn who(address: &str, pasted: &str, account: Option<&str>) -> String {
+    match account {
+        Some(a) => format!("session:{address}:{a}"),
+        None => pasted.to_string(),
+    }
+}
+
+static SESSION: Mutex<Option<String>> = Mutex::new(None);
+
+/// The hub session changed: a new account (signed in, out, or another one) drops the copy as a new token does.
+pub fn session_changed(account: Option<String>) {
+    let changed = std::mem::replace(&mut *SESSION.locked(), account.clone()) != account;
+    if changed {
+        token_changed();
+    }
+}
+
 /// The background checks, for the life of the app.
 pub fn init(app: &AppHandle) {
     let app = app.clone();
@@ -257,12 +292,12 @@ pub fn init(app: &AppHandle) {
         let mut loaded = false;
         loop {
             let mut wait = RECHECK;
-            if let Some((address, token)) = crate::hub_market::configured_hub(&app).filter(|(_, t)| !t.is_empty()) {
+            if let Some((address, who, bearer)) = credentials(&app).await {
                 if !loaded {
-                    load(&token);
+                    load(&who);
                     loaded = true;
                 }
-                match check(&address, &token).await {
+                match check_as(&address, &who, &bearer).await {
                     Outcome::Updated => crate::plugins::screener::india_state_changed(&app),
                     Outcome::NotAllowed => crate::plugins::screener::india_state_changed(&app),
                     Outcome::NotReady(w) => wait = w,
@@ -389,5 +424,14 @@ mod tests {
         let req = req.await.unwrap();
         assert!(req[0].contains("tickers=nse%3ainfy%2cbse%3areliance"), "only the Indian symbols, by full ticker: {}", req[0]);
         assert!(subset(&addr, "tok", &["INFY".into()]).await.is_err(), "no Indian symbol: nothing asked");
+    }
+
+    /// A signed-in account owns its copy, whatever token is pasted; signed out, the pasted token does (REQ-INHUB-013).
+    #[test]
+    fn a_signed_in_account_owns_the_copy() {
+        assert_eq!(who("https://h", "tok-a", Some("u1")), "session:https://h:u1");
+        assert_eq!(who("https://h", "", Some("u1")), who("https://h", "tok-b", Some("u1")));
+        assert_ne!(who("https://h", "", Some("u1")), who("https://h", "", Some("u2")));
+        assert_eq!(who("https://h", "tok-a", None), "tok-a");
     }
 }
