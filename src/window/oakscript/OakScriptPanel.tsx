@@ -144,7 +144,7 @@ export function OakScriptPanel(props: Props) {
   const [moreOpen, setMoreOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   let moreBtn!: HTMLButtonElement;
-  let editorApi: { commandPalette: () => void } | undefined;
+  let editorApi: { commandPalette: () => void; flush: () => void } | undefined;
   let importInputRef: HTMLInputElement | undefined;
 
   /** A stored script to hold while a built-in is current (the current id stays the built-in's); none stored: an

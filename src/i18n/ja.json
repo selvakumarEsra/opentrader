@@ -2149,6 +2149,7 @@
 "Keep level": "レベルを維持",
 "Keep order": "注文を維持",
 "Keep the chart's": "チャートの時間足を維持",
+"Keep the current chart": "現在のチャートを保持",
 "Keep the left edge of the chart when the interval changes": "時間足が変わってもチャートの左端を保持",
 "Keep this folder in sync: new and changed files are imported again (Settings > Local data)": "このフォルダーを同期し続ける：新しいファイルや変更されたファイルを再度インポートします（設定 > ローカルデータ）",
 "Keep training": "練習を続ける",

@@ -2148,6 +2148,7 @@
 "Keep level": "Garder le niveau",
 "Keep order": "Conserver l'ordre",
 "Keep the chart's": "Garder celui du graphique",
+"Keep the current chart": "Garder le graphique actuel",
 "Keep the left edge of the chart when the interval changes": "Conserver le bord gauche du graphique quand l'intervalle change",
 "Keep this folder in sync: new and changed files are imported again (Settings > Local data)": "Garder ce dossier synchronisé: les fichiers nouveaux et modifiés sont réimportés (Paramètres > Données locales)",
 "Keep training": "Continuer l'entraînement",

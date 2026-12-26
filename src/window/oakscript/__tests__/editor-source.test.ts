@@ -13,6 +13,12 @@ vi.stubGlobal("localStorage", {
 const kv = await import("../../../data/kv");
 const scripts = await import("../../../data/oakscript-store");
 const { noteSource, takeStoredSource } = await import("../editor-source");
+/** Another window (or computer) saves `value` under `key` (null: removes it): stored, and heard here. */
+const otherWindow = (key: string, value: string | null) => {
+  if (value === null) stored.delete(key);
+  else stored.set(key, value);
+  kv.applyOtherWindowChange(key, value);
+};
 
 /** A monaco model: its line ends are all made alike, and an edit can be undone. */
 function model(source: string) {
@@ -39,7 +45,7 @@ describe("a script saved elsewhere", () => {
   let id = "";
   const savedElsewhere = (source: string) => {
     const s = scripts.loadScript(id)!;
-    kv.applyFromSync(`ot:oakscript:script:${id}`, JSON.stringify({ ...s, source, updatedAt: s.updatedAt + 1000 }));
+    otherWindow(`ot:oakscript:script:${id}`, JSON.stringify({ ...s, source, updatedAt: s.updatedAt + 1000 }));
   };
   beforeEach(() => {
     stored.clear();
@@ -97,7 +103,7 @@ describe("a script saved elsewhere", () => {
     expect(told).toEqual([]);
     savedElsewhere("v2");
     expect(told).toEqual([id]);
-    kv.applyFromSync(`ot:oakscript:script:${id}`, null);
+    otherWindow(`ot:oakscript:script:${id}`, null);
     off();
     expect(told).toEqual([id]);
   });
