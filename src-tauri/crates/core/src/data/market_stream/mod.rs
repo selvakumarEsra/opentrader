@@ -71,6 +71,7 @@ use tokio::time::{sleep_until, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
 mod events;
+pub mod hub;
 mod subscriptions;
 
 pub use events::{ChartAggregate, ChartQuote, LiveTicks, MarketTier, SecondAggregate, Tick, TradeTick};
