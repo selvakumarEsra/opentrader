@@ -163,6 +163,11 @@ pub struct Ticket {
     /// "day" (the default) or "gtc".
     #[serde(default)]
     pub duration: Option<String>,
+    /// `broker.modify` only: the part of `qty` the app had seen filled; `qty` is then the order's whole quantity.
+    /// Left out by an app older than it, which sends in `qty` what was left to fill (PROTOCOL.md, "Modifying a
+    /// partly filled order").
+    #[serde(default)]
+    pub filled_qty: Option<f64>,
 }
 
 /// OpenD's order type, price and aux (stop) price of a ticket.
@@ -239,6 +244,30 @@ pub fn order_request(account: &AccountId, t: &Ticket, packet: Value) -> Result<V
     Ok(c2s)
 }
 
+/// The whole quantity Trd_ModifyOrder gets (moomoo's `qty` is the order's whole quantity, filled part included) for a
+/// change asking `t.qty` of `order`, the order as OpenD has it now (its `qty` and `fillQty`), or why it is refused:
+/// the broker has already filled `qty` or more, or an app older than `filledQty` sent a quantity left to fill that is
+/// not what is left at the broker (it filled on the way, or the user changed the quantity: nothing tells which).
+pub fn modify_qty(t: &Ticket, order: &Value) -> Result<f64, String> {
+    const EPS: f64 = 1e-9;
+    let filled = f64_of(order, "fillQty").unwrap_or(0.0).max(0.0);
+    let whole = match t.filled_qty {
+        Some(_) => t.qty,
+        None if filled <= EPS => t.qty,
+        None => {
+            let left = f64_of(order, "qty").unwrap_or(0.0) - filled;
+            if (t.qty - left).abs() > EPS {
+                return Err("This order is partly filled: update OpenTrader to modify it".into());
+            }
+            filled + left
+        }
+    };
+    if filled > EPS && whole <= filled + EPS {
+        return Err(format!("The order has already filled this quantity ({filled} of {whole})"));
+    }
+    Ok(whole)
+}
+
 /// Trd_ModifyOrder's request changing order `order_id` to `t`.
 pub fn modify_request(account: &AccountId, order_id: u64, t: &Ticket, packet: Value) -> Result<Value, String> {
     check(account, t)?;
@@ -277,6 +306,7 @@ pub fn closing_ticket(position: &Value, qty: Option<f64>) -> Result<Ticket, Stri
         take_profit: None,
         stop_loss: None,
         duration: None,
+        filled_qty: None,
     })
 }
 
@@ -439,6 +469,35 @@ mod tests {
 
     fn ticket(v: Value) -> Ticket {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// REQ-UPS-013: moomoo's change of a partly filled order keeps its whole quantity, or is refused.
+    #[test]
+    fn a_partly_filled_order_changed_keeps_its_whole_quantity() {
+        let change = |qty: f64, filled_qty: Option<f64>| {
+            let mut v = json!({"ticker":"US:AAPL","side":"buy","type":"limit","qty":qty,"limitPrice":151});
+            if let Some(f) = filled_qty {
+                v["filledQty"] = json!(f);
+            }
+            ticket(v)
+        };
+        let order = |fill: f64| json!({"orderID":"77","qty":100,"fillQty":fill});
+        // A1: the whole order and what the app saw filled, with a new price: moomoo gets the whole 100 and the price.
+        let t = change(100.0, Some(40.0));
+        assert_eq!(modify_qty(&t, &order(40.0)), Ok(100.0));
+        let c2s = modify_request(&sim_us(), 77, &Ticket { qty: 100.0, ..t }, json!({})).unwrap();
+        assert_eq!((c2s["qty"].as_f64(), c2s["price"].as_f64(), c2s["orderID"].as_str()), (Some(100.0), Some(151.0), Some("77")));
+        // 80 more asked of the 100 with 40 filled: 120 in all.
+        assert_eq!(modify_qty(&change(120.0, Some(40.0)), &order(40.0)), Ok(120.0));
+        // Nothing filled: 0 is sent, the quantity is the whole order.
+        assert_eq!(modify_qty(&change(100.0, Some(0.0)), &order(0.0)), Ok(100.0));
+        // A2: filled whole at the broker by the time the change arrives: refused.
+        assert!(modify_qty(&change(100.0, Some(40.0)), &order(100.0)).unwrap_err().contains("already filled"));
+        // A3: an older app sends what was left (60): the whole 100 when that is what is left at the broker, else refused.
+        assert_eq!(modify_qty(&change(60.0, None), &order(40.0)), Ok(100.0));
+        assert!(modify_qty(&change(60.0, None), &order(50.0)).unwrap_err().contains("partly filled"));
+        // An older app's change of an order with nothing filled is the whole order.
+        assert_eq!(modify_qty(&change(60.0, None), &order(0.0)), Ok(60.0));
     }
 
     #[test]

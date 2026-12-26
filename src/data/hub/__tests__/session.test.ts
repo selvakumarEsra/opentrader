@@ -4,14 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // waiting one ("cancelled"); the session event reaches every window.
 const rust = vi.hoisted(() => ({
   waiting: [] as { address: string; resolve: (v: unknown) => void }[],
-  view: { signedIn: false, address: null, email: null, name: null, scopes: [], persisted: true, message: null } as Record<string, unknown>,
+  view: { signedIn: false, address: null, userId: null, email: null, name: null, scopes: [], persisted: true, message: null } as Record<string, unknown>,
   onChange: null as ((e: { payload: { session: unknown } }) => void) | null,
   header: null as string | null,
   retry: null as string | null,
   calls: [] as string[],
 }));
 const signedIn = (over: Record<string, unknown> = {}) => ({
-  signedIn: true, address: "https://hub.example", email: "asha@example.com", name: "Asha", scopes: ["rest:read", "sync:rw"], persisted: true, message: null, ...over,
+  signedIn: true, address: "https://hub.example", userId: "7", email: "asha@example.com", name: "Asha", scopes: ["rest:read", "sync:rw"], persisted: true, message: null, ...over,
 });
 
 vi.mock("../../../bindings", () => ({
@@ -159,7 +159,7 @@ describe("hub session (browser version)", () => {
 });
 
 describe("Settings > Market data hub, the account", () => {
-  const out = { signedIn: false, address: null, email: null, name: null, scopes: [], persisted: true, message: null };
+  const out = { signedIn: false, address: null, userId: null, email: null, name: null, scopes: [], persisted: true, message: null };
 
   // REQ-HSI-001.A2
   it("asks for the address first", () => {

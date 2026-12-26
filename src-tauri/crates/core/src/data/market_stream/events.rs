@@ -181,7 +181,7 @@ impl Pending {
         self.minute.is_empty() && self.second.is_empty() && self.ticks.is_empty() && self.quotes.is_empty() && self.trades.is_empty()
     }
 
-    fn minute(&mut self, agg: ChartAggregate) {
+    pub(super) fn minute(&mut self, agg: ChartAggregate) {
         let time = agg.time;
         if let Some(prev) = self.minute.insert(agg.symbol.clone(), agg) {
             if prev.time != time {
@@ -201,7 +201,7 @@ impl Pending {
 
     /// The views get the newest trade per flush; the host's alert rules get
     /// every trade (#265), with what its minute traded so far.
-    fn trade(&mut self, mut tick: TradeTick) {
+    pub(super) fn trade(&mut self, mut tick: TradeTick) {
         let price = tick.price;
         let bar = tick.trade_time.map(|time| {
             let bar = self.trade_bars.entry(tick.symbol.clone()).or_insert(Candle { time, open: price, high: price, low: price, close: price, volume: 0.0 });
@@ -218,6 +218,11 @@ impl Pending {
         tick.trade_high = bar.as_ref().map(|b| b.high);
         tick.trade_low = bar.as_ref().map(|b| b.low);
         self.trades.insert(tick.symbol.clone(), tick);
+    }
+
+    /// The newest quote of a symbol, sent at the next flush.
+    pub(super) fn quote(&mut self, quote: ChartQuote) {
+        self.quotes.insert(quote.symbol.clone(), quote);
     }
 
     /// Send the bars, and the trades when their interval is over.
@@ -325,7 +330,7 @@ fn bar_values(m: &serde_json::Value) -> Option<(String, f64, [f64; 4], f64)> {
 }
 
 /// A `quote` message: its ticker and its bid and ask (a quote without either is left out).
-fn parse_quote(m: &serde_json::Value) -> Option<(String, ChartQuote)> {
+pub(super) fn parse_quote(m: &serde_json::Value) -> Option<(String, ChartQuote)> {
     let ticker = m.get("ticker")?.as_str()?.to_string();
     let num = |k: &str| m.get(k).and_then(|v| v.as_f64()).filter(|v| v.is_finite());
     let price = |k: &str| num(k).filter(|v| *v > 0.0);
@@ -365,12 +370,12 @@ fn parse_second(m: &serde_json::Value) -> Option<SecondAggregate> {
     Some(SecondAggregate { symbol, time, open, high, low, close, volume })
 }
 
-fn parse_minute(m: &serde_json::Value) -> Option<ChartAggregate> {
+pub(super) fn parse_minute(m: &serde_json::Value) -> Option<ChartAggregate> {
     let (symbol, time, [open, high, low, close], volume) = bar_values(m)?;
     Some(ChartAggregate { symbol, time, open, high, low, close, volume, day: None })
 }
 
-fn parse_trade(ev: &serde_json::Value) -> Option<TradeTick> {
+pub(super) fn parse_trade(ev: &serde_json::Value) -> Option<TradeTick> {
     Some(TradeTick {
         symbol: ev.get("ticker")?.as_str()?.to_string(),
         price: ev.get("p")?.as_f64()?,

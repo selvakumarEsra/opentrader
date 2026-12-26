@@ -41,6 +41,7 @@
 mod clients;
 mod community;
 mod hub_auth;
+mod hub_stream;
 mod invoke;
 mod limits;
 mod poll;

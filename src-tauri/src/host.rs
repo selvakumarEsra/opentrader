@@ -34,6 +34,7 @@ mod tests {
         same::<crate::data::types::MarketTier>();
         same::<crate::data::types::LiveTicks>();
         same::<crate::data::types::ChartQuote>();
+        same::<opentrader_core::data::market_stream::hub::HubLiveTier>();
         same::<crate::data::provider::capabilities::ProviderCapabilities>();
         same::<crate::screener::ScreenerUpdate>();
     }

@@ -45,4 +45,15 @@ describe("plugin screener markets", () => {
   it("writes the rows' time as dd/mm/yyyy", () => {
     expect(m.formatDateTime(new Date(2025, 10, 13, 15, 29, 59).getTime())).toBe("13/11/2025 15:29:59");
   });
+
+  /** specs/india-hub-market.md REQ-INHUB-012: without the plugin, the hub's India market shows a screen saved on India. */
+  it("shows India from the hub when no plugin serves it", async () => {
+    served = [{ key: "hub:IN", plugin: "hub", pluginName: "Market data hub", market: "IN" }];
+    listeners.forEach((l) => l());
+    await tick();
+    expect(m.activeMarket({ market: "zerodha:IN" })).toBe("hub:IN");
+    expect(m.activeView({ market: "zerodha:IN" })).toMatchObject({ title: "India", flag: "in", currency: "INR" });
+    expect(m.missingMarketNotice({ market: "zerodha:IN" })).toBeNull();
+    expect(m.activeMarket({ market: "moomoo:US" })).toBeNull();
+  });
 });

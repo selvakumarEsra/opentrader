@@ -9,8 +9,11 @@ mod commands;
 mod deep_link;
 mod host;
 mod hub;
+mod hub_live;
 mod hub_market;
+mod hub_screener;
 mod hub_session;
+mod hub_sync;
 mod network;
 mod plugins;
 mod short_data;
@@ -184,12 +187,14 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hub::hub_company_fundamentals,
             hub::hub_fundamentals_companies,
             hub_market::hub_use_market,
+            hub_live::hub_live_tier,
             hub_session::hub_session_get,
             hub_session::hub_sign_in,
             hub_session::hub_sign_in_cancel,
             hub_session::hub_sign_out,
             hub_session::hub_auth_header,
             hub_session::hub_auth_retry,
+            hub_sync::hub_sync_call,
             plugins::fields::plugin_symbol_fields,
             plugins::broker::broker_set_symbol_map,
             plugins::broker::broker_refresh_state,
@@ -209,6 +214,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             app_update::BeforeExit,
             app_menu::AppZoomChanged,
             hub_session::HubSessionChanged,
+            opentrader_core::data::market_stream::hub::HubLiveTier,
             agent::AgentRequest,
             plugins::PluginsChanged,
             plugins::screener::PluginScreenerUpdate,
@@ -292,6 +298,12 @@ pub fn run() {
                 if window.app_handle().try_state::<plugins::Plugins>().is_some() {
                     plugins::data::drop_owner(window.app_handle(), &owner);
                 }
+                if let Some(hub) = window.app_handle().try_state::<opentrader_core::data::market_stream::hub::HubLive>() {
+                    let (tx, owner) = (hub.tx.clone(), owner.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let _ = tx.send(data::types::SubscribeMsg::DropOwner { owner }).await;
+                    });
+                }
                 if let Some(handle) = window.app_handle().try_state::<data::types::WsHandle>() {
                     let tx = handle.tx.clone();
                     tauri::async_runtime::spawn(async move {
@@ -327,6 +339,8 @@ pub fn run() {
             deep_link::init(app.handle());
             // The hub session saved by the last run (specs/hub-sign-in.md).
             hub_session::init(app.handle());
+            // The India screener state of the owner's hub, checked in the background (specs/india-hub-market.md).
+            hub_screener::init(app.handle());
             alerts::init(app.handle());
             // The data side, started as in the web server (`opentrader_core::start`):
             // this install's own gateway token, the live-data task, the
@@ -335,6 +349,8 @@ pub fn run() {
             // the provider itself for the data commands.
             let token_file = app.path().app_local_data_dir().unwrap_or_else(|_| data::cache_root()).join("gateway-install.json");
             app.manage(opentrader_core::start(&host, &provider, token_file));
+            // The hub's symbols' live data: its real-time stream or its polled snapshots (specs/hub-live-stream.md).
+            hub_live::init(app.handle(), host.clone());
             app.manage(provider);
             let screener = screener::Screener::default();
             screener.start_prefetch();
