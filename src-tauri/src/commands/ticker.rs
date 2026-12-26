@@ -36,7 +36,7 @@ pub async fn get_symbol_session(app: AppHandle, provider: State<'_, Provider>, s
         return plugin::session(&app, &r).await;
     }
     if let Some(h) = hub::route(&app, &symbol) {
-        return Ok(hub::session(&h));
+        return Ok(hub::session(&h).await);
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(core::symbol_session(&provider, &symbol).await?)

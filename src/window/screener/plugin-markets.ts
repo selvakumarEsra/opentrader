@@ -8,6 +8,9 @@ import { commands, events, type PluginMarket } from "../../bindings";
 import { filterMarketOf, marketCurrencyOf, type FilterMarket, type Screen } from "../../data/screener-catalog";
 import { translate, translateWith } from "../../i18n/translator";
 
+/** The owner's market data hub's own India market, listed when no data plugin serves India (REQ-INHUB-012). */
+export const HUB_INDIA = "hub:IN";
+
 const [list, setList] = createSignal<PluginMarket[] | null>(null);
 let started = false;
 

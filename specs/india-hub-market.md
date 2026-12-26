@@ -83,15 +83,35 @@ verifies:
 `Asia/Kolkata`, weekdays, regular hours `0915-1530` for NSE, BSE, NFO and BFO, `0900-2330` for MCX, `0900-1700` for
 CDS and BCD; served intervals 1, 3, 5, 10, 15, 30, 60 minutes and 1 day; price scale 100 (10 000 for currencies).
 
+Added 2026-12-26: the session follows the hub's calendar of the symbol's exchange (`GET <hub>/market/v1/calendar/{E}`,
+market-data-hub REQ-MKT-012): its holidays are the session's holidays (`YYYYMMDD,…`) and its special sessions
+(Muhurat, a weekend session) the session's corrections (`HHMM-HHMM:YYYYMMDD,…`). The calendar is read once per India
+day per hub and exchange, when the symbol's session is asked, and kept; the bar windows use the kept one without asking.
+When the hub cannot be asked, the last calendar kept serves (asked again after 5 minutes); with none kept, every weekday
+is a session, as before.
+
 implementations:
   - src-tauri/src/hub_market.rs:session
+  - src-tauri/src/hub_market.rs:weekday_session
+  - src-tauri/src/hub_market.rs:kept_session
+  - src-tauri/src/hub_market.rs:calendar
+  - src-tauri/src/hub_market.rs:calendar_in
+  - src-tauri/src/hub_market.rs:shape_calendar
+  - src-tauri/src/commands/ticker.rs:get_symbol_session
 
 verifies:
   - src-tauri/src/hub_market.rs:sessions_per_exchange
+  - src-tauri/src/hub_market.rs:the_session_follows_the_hub_calendar
 
 **Acceptance**
 <!-- id: REQ-INHUB-003.A1 -->
 - `NSE:RELIANCE` has session `0915-1530`, `MCX:CRUDEOIL` `0900-2330` and `CDS:USDINR` `0900-1700`, each in `Asia/Kolkata`, with no seconds interval.
+<!-- id: REQ-INHUB-003.A2 -->
+- With the hub's NSE calendar holding 25/12/2026 and 26/01/2027 and a Muhurat session on 08/11/2026 18:00–19:15, `NSE:RELIANCE`'s session has holidays `20261225,20270126` and corrections `1800-1915:20261108`.
+<!-- id: REQ-INHUB-003.A3 -->
+- A second session asked the same India day sends no calendar request.
+<!-- id: REQ-INHUB-003.A4 -->
+- When the calendar request fails (503) the next day, the kept calendar still serves; with no hub reachable and none kept, the session has no holidays and no corrections, every weekday a session.
 
 <!-- id: REQ-INHUB-004 -->
 ## Quotes and details MUST come from the hub's snapshot and ticker answers
@@ -347,10 +367,14 @@ keys. Without the hub, India keeps REQ-SCREEN-MKT-004's columns from the plugin'
 
 As built (26/12/2026): with a data plugin serving India, its market (`zerodha:IN`) takes its columns from the hub's
 state and each row's live bar from the plugin's row; with no plugin, the hub's own market `hub:IN` lists the state's
-last bars (the whole market's snapshot is not polled from the hub), and a screen saved on India shows whichever
-serves it. The NSE calendar is weekdays with the session opening 09:15 India time (the hub's session answer carries no
-holidays). The state's `listing` and `type` give the screener's listing (`secondary` for the BSE row of a dual
-listing).
+rows, and a screen saved on India shows whichever serves it. In `hub:IN` the rows a panel shows on screen are live:
+the panel tells the app which rows those are, and while a panel shows the market the app polls the hub's bulk
+snapshots of those rows only (all panels together at most 200 tickers, in requests of at most 100, the hub's cap) every
+10 s; with a `stream:rt` token it gives them to the hub's live task (specs/hub-live-stream.md), whose trades move their
+prices between polls, and polls every 60 s for the day's bar. Rows off screen show the state's last bar; the whole
+market's snapshot is not polled. The NSE calendar is the hub's (REQ-INHUB-003: weekdays without the hub's NSE
+holidays, read when the market opens), the session opening 09:15 India time. The state's `listing` and `type` give the
+screener's listing (`secondary` for the BSE row of a dual listing).
 
 implementations:
   - src-tauri/crates/core/src/screener/india.rs:build
@@ -358,6 +382,19 @@ implementations:
   - src-tauri/src/plugins/screener.rs:india_table
   - src-tauri/src/plugins/screener.rs:hub_market
   - src-tauri/src/plugins/screener.rs:catalog_for
+  - src-tauri/src/plugins/screener.rs:hub_table
+  - src-tauri/src/plugins/screener.rs:hub_poll
+  - src-tauri/src/plugins/screener.rs:HubLiveRows
+  - src-tauri/src/plugins/screener.rs:on_hub_quote
+  - src-tauri/src/plugins/screener.rs:plugin_screener_visible
+  - src-tauri/src/plugins/screener.rs:plugin_screener_open
+  - src-tauri/src/hub_market.rs:screener_live
+  - src-tauri/src/hub_market.rs:screener_row
+  - src-tauri/src/hub_market.rs:nse_holidays
+  - src-tauri/src/host.rs:DesktopHost.on_quote
+  - src-tauri/crates/core/src/screener/india.rs:build_with
+  - src/window/screener/scan-controller.ts:createScanController
+  - src/window/screener/ScreenerPanel.tsx:ScreenerPanel
   - src/window/screener/plugin-markets.ts:activeMarket
 
 verifies:
@@ -367,6 +404,12 @@ verifies:
   - src-tauri/src/plugins/screener.rs:hub_fields_follow_the_state_held
   - src-tauri/src/plugins/screener.rs:india_joins_the_hub_state_with_the_plugins_live_bar
   - src/window/screener/__tests__/plugin-markets.test.ts:shows India from the hub when no plugin serves it
+  - src-tauri/crates/core/src/screener/india.rs:holidays_of_the_hub_calendar_have_no_session
+  - src-tauri/src/hub_market.rs:screener_live_rows_poll_the_shown_tickers_in_batches
+  - src-tauri/src/plugins/screener.rs:hub_live_rows_are_the_shown_rows
+  - src-tauri/src/plugins/screener.rs:the_hub_market_shows_the_live_price
+  - src-tauri/src/plugins/screener.rs:visible_rows_need_an_open_hub_panel
+  - src/window/screener/__tests__/scan-controller.test.ts:gives the tickers of the rows on screen
 
 **Acceptance**
 <!-- id: REQ-INHUB-012.A1 -->
@@ -377,6 +420,10 @@ verifies:
 - A non-owner token's state has no `f.revenue_ttm`, and the India filters offer no Revenue; the owner's offer it.
 <!-- id: REQ-INHUB-012.A4 -->
 - A row with `DonchCh20|h19` `null` shows no Donchian value during the session, not one from the live bar alone.
+<!-- id: REQ-INHUB-012.A5 -->
+- With the hub's NSE calendar holding Friday 25/12/2026, Last trade time at noon that day reads the session of 24/12, and a state of 24/12 steps with Monday 28/12's live bar; without the calendar 28/12's row does not step.
+<!-- id: REQ-INHUB-012.A6 -->
+- In `hub:IN`, with rows 98 to 102 on screen, the app asks the hub's bulk snapshots of those five rows only (150 rows on screen: two requests of 100 and 50; never more than 200 rows); a shown row shows the snapshot's price over the state's last close, a streamed trade of it moves it, and a row the hub has no bar of today for, or a row not shown, keeps the state's last bar.
 
 <!-- id: REQ-INHUB-013 -->
 ## The India screener state MUST download in the background and be checked with its ETag

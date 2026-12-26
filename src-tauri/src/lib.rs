@@ -171,6 +171,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             plugins::screener::plugin_screener_fields,
             plugins::screener::plugin_screener_values,
             plugins::screener::plugin_screener_status,
+            plugins::screener::plugin_screener_visible,
             commands::realtime::watch_ticks,
             commands::realtime::set_level1_subscription,
             plugins::data::plugin_watchlists,

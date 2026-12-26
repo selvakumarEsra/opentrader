@@ -255,7 +255,7 @@ fn closed_end(last: chrono::NaiveDate) -> f64 {
 /// The last `days` trading days of `iv` bars, today's included (as a data plugin's); a closed listing's end at its
 /// last session.
 pub async fn recent(r: &HubRoute, iv: Interval, days: u32) -> Result<Vec<Candle>, String> {
-    let cal = SessionCalendar::new(&session(r));
+    let cal = SessionCalendar::new(&kept_session(r));
     let closed = closed_day(&r.symbol);
     let today = closed.unwrap_or_else(|| cal.window_end());
     // A closed listing's window ends at its last session; an active one's last full days end yesterday.
@@ -324,7 +324,7 @@ async fn daily_in(memos: &DailyMemos, r: &HubRoute, days: u32) -> Result<Vec<Can
     if closed_day(&r.symbol).is_some() {
         return recent(r, Interval::day(), days).await;
     }
-    let cal = SessionCalendar::new(&session(r));
+    let cal = SessionCalendar::new(&kept_session(r));
     let today = cal.window_end();
     let first = cal.last_trading_days(days.max(1) as usize).first().copied().unwrap_or(today);
     let (from, count) = window(&cal, Interval::day(), first, today);
@@ -349,7 +349,7 @@ fn corrected_due(memos: &DailyMemos, r: &HubRoute) -> Option<chrono::NaiveDate> 
     if closed_day(&r.symbol).is_some() {
         return None;
     }
-    let today = SessionCalendar::new(&session(r)).today();
+    let today = SessionCalendar::new(&kept_session(r)).today();
     let mut m = memos.locked();
     let memo = m.entry(r.symbol.clone()).or_default();
     if memo.checked == Some(today) {
@@ -371,7 +371,7 @@ fn settle_corrected(memos: &DailyMemos, symbol: &str, _day: chrono::NaiveDate, a
 /// Bars of `iv` strictly before `before_sec`, over `span_days` trading days (the chart's scroll-back).
 pub async fn before(r: &HubRoute, iv: Interval, before_sec: f64, span_days: u32) -> Result<Vec<Candle>, String> {
     let to = before_sec - 1.0;
-    let cal = SessionCalendar::new(&session(r));
+    let cal = SessionCalendar::new(&kept_session(r));
     let Some(last) = cal.date_of(to as i64) else {
         return Ok(Vec::new());
     };
@@ -384,7 +384,28 @@ pub async fn before(r: &HubRoute, iv: Interval, before_sec: f64, span_days: u32)
 // --- session (REQ-INHUB-003)
 
 /// The exchange's trading session in India time.
-pub fn session(r: &HubRoute) -> SymbolSession {
+pub async fn session(r: &HubRoute) -> SymbolSession {
+    let mut s = weekday_session(r);
+    if let Some(c) = calendar(r).await {
+        s.holidays = c.holidays;
+        s.corrections = c.corrections;
+    }
+    s
+}
+
+/// A hub symbol's session with the calendar kept for its exchange, without asking the hub (the bar windows: the
+/// chart reads `session` before its first bars, which reads the calendar).
+fn kept_session(r: &HubRoute) -> SymbolSession {
+    let mut s = weekday_session(r);
+    if let Some(c) = CALENDARS.locked().get(&(r.address.clone(), r.exchange().to_string())).and_then(|k| k.calendar.clone()) {
+        s.holidays = c.holidays;
+        s.corrections = c.corrections;
+    }
+    s
+}
+
+/// A hub symbol's session without its exchange's calendar: every weekday a session (the hub not reachable yet).
+fn weekday_session(r: &HubRoute) -> SymbolSession {
     let (hours, pricescale) = match r.exchange() {
         "MCX" => ("0900-2330", 100),
         "CDS" | "BCD" => ("0900-1700", 10_000),
@@ -405,10 +426,124 @@ pub fn session(r: &HubRoute) -> SymbolSession {
     }
 }
 
+// --- trading calendar (REQ-INHUB-003, market-data-hub REQ-MKT-012)
+
+#[derive(Deserialize, Default)]
+struct WireHoliday {
+    #[serde(default)]
+    date: String,
+}
+
+#[derive(Deserialize, Default)]
+struct WireSpecial {
+    #[serde(default)]
+    date: String,
+    #[serde(default)]
+    open: String,
+    #[serde(default)]
+    close: String,
+}
+
+#[derive(Deserialize, Default)]
+struct WireCalendar {
+    #[serde(default)]
+    holidays: Vec<WireHoliday>,
+    #[serde(default)]
+    sessions: Vec<WireSpecial>,
+}
+
+/// An exchange's calendar in the session grammar: holidays `YYYYMMDD,…` and special sessions as corrections
+/// `HHMM-HHMM:YYYYMMDD,…;…`; `days` the holidays as dates.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HubCalendar {
+    pub holidays: String,
+    pub corrections: String,
+    pub days: std::collections::BTreeSet<chrono::NaiveDate>,
+}
+
+fn shape_calendar(w: WireCalendar) -> HubCalendar {
+    let ymd = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok();
+    let days: std::collections::BTreeSet<chrono::NaiveDate> = w.holidays.iter().filter_map(|h| ymd(&h.date)).collect();
+    let holidays = days.iter().map(|d| d.format("%Y%m%d").to_string()).collect::<Vec<_>>().join(",");
+    // Special sessions by their hours, so a correction lists every day of the same hours.
+    let mut by_hours: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for s in &w.sessions {
+        let hhmm = |t: &str| {
+            let t = t.replace(':', "");
+            (t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit())).then_some(t)
+        };
+        if let (Some(d), Some(o), Some(c)) = (ymd(&s.date), hhmm(&s.open), hhmm(&s.close)) {
+            by_hours.entry(format!("{o}-{c}")).or_default().push(d.format("%Y%m%d").to_string());
+        }
+    }
+    let corrections = by_hours.into_iter().map(|(h, ds)| format!("{h}:{}", ds.join(","))).collect::<Vec<_>>().join(";");
+    HubCalendar { holidays, corrections, days }
+}
+
+/// A calendar kept for a hub address and exchange: read once per India day; after a failure not asked again for
+/// `CALENDAR_RETRY`.
+struct KeptCalendar {
+    day: chrono::NaiveDate,
+    calendar: Option<HubCalendar>,
+    failed_at: Option<std::time::Instant>,
+}
+
+const CALENDAR_RETRY: Duration = Duration::from_secs(300);
+
+static CALENDARS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, String), KeptCalendar>>> = std::sync::LazyLock::new(Default::default);
+
+fn india_today() -> chrono::NaiveDate {
+    (chrono::Utc::now() + chrono::Duration::seconds(19_800)).date_naive()
+}
+
+/// The exchange's calendar from the hub (`GET calendar/{E}`), kept for the day. When the hub cannot be asked, the
+/// last one kept serves; with none, None: the session is every weekday (REQ-INHUB-003).
+pub async fn calendar(r: &HubRoute) -> Option<HubCalendar> {
+    calendar_in(&CALENDARS, r, india_today()).await
+}
+
+async fn calendar_in(kept: &Mutex<std::collections::HashMap<(String, String), KeptCalendar>>, r: &HubRoute, today: chrono::NaiveDate) -> Option<HubCalendar> {
+    let key = (r.address.clone(), r.exchange().to_string());
+    let last = {
+        let k = kept.locked();
+        match k.get(&key) {
+            Some(c) if c.day == today && c.calendar.is_some() => return c.calendar.clone(),
+            Some(c) if c.failed_at.is_some_and(|t| t.elapsed() < CALENDAR_RETRY) => return c.calendar.clone(),
+            Some(c) => c.calendar.clone(),
+            None => None,
+        }
+    };
+    match get::<WireCalendar>(r, "calendar", &format!("calendar/{}", r.exchange()), &[]).await {
+        Ok(w) => {
+            let c = shape_calendar(w);
+            kept.locked().insert(key, KeptCalendar { day: today, calendar: Some(c.clone()), failed_at: None });
+            Some(c)
+        }
+        Err(e) => {
+            eprintln!("[hub] {e}");
+            kept.locked().insert(key, KeptCalendar { day: today, calendar: last.clone(), failed_at: Some(std::time::Instant::now()) });
+            last
+        }
+    }
+}
+
+/// The NSE holidays kept for the configured hub (the India screener's calendar, REQ-INHUB-012); empty until read.
+pub fn nse_holidays(address: &str) -> std::collections::BTreeSet<chrono::NaiveDate> {
+    CALENDARS.locked().get(&(address.to_string(), "NSE".to_string())).and_then(|c| c.calendar.as_ref()).map(|c| c.days.clone()).unwrap_or_default()
+}
+
+/// Reads the NSE calendar of the configured hub when it is not kept for today (the India screener opening).
+pub async fn refresh_nse_calendar(address: &str, token: &str) {
+    let r = HubRoute { address: address.to_string(), token: token.to_string(), symbol: "NSE:NIFTY_50".into() };
+    calendar(&r).await;
+}
+
 // --- quotes and details (REQ-INHUB-004)
 
 #[derive(Deserialize, Default)]
 struct WireBar {
+    #[serde(default)]
+    o: Option<f64>,
     #[serde(default)]
     h: Option<f64>,
     #[serde(default)]
@@ -543,6 +678,50 @@ pub async fn live_snapshots(address: &str, token: &str, tickers: &[String]) -> R
     let r = HubRoute { address: address.to_string(), token: token.to_string(), symbol: String::new() };
     let w: WireLives = get(&r, "snapshots", "snapshot", &[("tickers", tickers.join(","))]).await?;
     Ok(w.tickers.into_iter().map(shape_live).collect())
+}
+
+/// A bulk snapshot entry as the India screener's live row (REQ-INHUB-012): today's daily bar, its change against the
+/// previous session's close; None before today's first bar (the state's last bar then serves).
+fn screener_row(w: WireLive) -> Option<opentrader_core::data::market_rest::MarketRow> {
+    let d = &w.snap.day;
+    let c = d.c.filter(|c| *c > 0.0)?;
+    let prev_close = w.snap.prev.c.filter(|p| *p > 0.0);
+    let change = prev_close.map_or(0.0, |p| c - p);
+    Some(opentrader_core::data::market_rest::MarketRow {
+        ticker: w.ticker.to_ascii_uppercase(),
+        last: c,
+        change,
+        change_percent: prev_close.map_or(0.0, |p| change / p * 100.0),
+        open: d.o.filter(|o| *o > 0.0).unwrap_or(c),
+        high: d.h.filter(|h| *h > 0.0).unwrap_or(c),
+        low: d.l.filter(|l| *l > 0.0).unwrap_or(c),
+        volume: d.v.unwrap_or(0.0),
+        prev_close,
+        live: true,
+        updated_ms: w.snap.updated.filter(|u| *u > 0.0).unwrap_or_else(|| opentrader_core::clock::now_ms()),
+        ext: Default::default(),
+    })
+}
+
+/// The India screener's live rows of `tickers` (the rows its panels show), from the hub's bulk snapshots in requests
+/// of at most `SNAPSHOT_BATCH` tickers (the hub's cap). A batch that fails is left out; all failing is an error.
+pub async fn screener_live(address: &str, token: &str, tickers: &[String]) -> Result<Vec<opentrader_core::data::market_rest::MarketRow>, String> {
+    use opentrader_core::data::market_stream::hub::SNAPSHOT_BATCH;
+    let r = HubRoute { address: address.to_string(), token: token.to_string(), symbol: String::new() };
+    let (mut out, mut last_err, mut ok) = (Vec::new(), None, false);
+    for chunk in tickers.chunks(SNAPSHOT_BATCH) {
+        match get::<WireLives>(&r, "snapshots", "snapshot", &[("tickers", chunk.join(","))]).await {
+            Ok(w) => {
+                ok = true;
+                out.extend(w.tickers.into_iter().filter_map(screener_row));
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    match (ok, last_err) {
+        (false, Some(e)) => Err(e),
+        _ => Ok(out),
+    }
 }
 
 #[derive(Deserialize)]
@@ -801,11 +980,65 @@ mod tests {
     #[test]
     fn sessions_per_exchange() {
         for (sym, hours) in [("NSE:RELIANCE", "0915-1530"), ("BFO:SENSEX", "0915-1530"), ("MCX:CRUDEOIL", "0900-2330"), ("CDS:USDINR", "0900-1700")] {
-            let s = session(&hub("https://h", sym));
+            let s = weekday_session(&hub("https://h", sym));
             assert_eq!((s.timezone.as_str(), s.session.as_str()), ("Asia/Kolkata", hours), "{sym}");
             assert!(!s.intervals.iter().any(|i| i.ends_with('S')));
         }
-        assert_eq!(session(&hub("https://h", "CDS:USDINR")).pricescale, 10_000);
+        assert_eq!(weekday_session(&hub("https://h", "CDS:USDINR")).pricescale, 10_000);
+    }
+
+    // REQ-INHUB-012.A6: the shown rows only, in requests of at most 100 tickers; a row before today's first bar is
+    // left to the state
+    #[tokio::test]
+    async fn screener_live_rows_poll_the_shown_tickers_in_batches() {
+        let first = r#"{"tickers":[{"ticker":"NSE:T0","updated":1766985300000,"change":5,"changePct":0.5,
+            "day":{"o":1000,"h":1010,"l":995,"c":1005,"v":12000},"prev":{"o":990,"h":1001,"l":985,"c":1000,"v":9000}},
+            {"ticker":"NSE:T1","day":{"o":0,"h":0,"l":0,"c":0,"v":0},"prev":{"c":50}}]}"#;
+        let (addr, seen) = stub_many(vec![(200, "", first.to_string()), (200, "", r#"{"tickers":[]}"#.to_string())]).await;
+        let tickers: Vec<String> = (0..150).map(|i| format!("NSE:T{i}")).collect();
+        let rows = screener_live(&addr, "mdh_live_secret", &tickers).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!((r.ticker.as_str(), r.last, r.open, r.high, r.low, r.volume, r.prev_close, r.live), ("NSE:T0", 1005.0, 1000.0, 1010.0, 995.0, 12000.0, Some(1000.0), true));
+        assert_eq!((r.change, r.change_percent, r.updated_ms), (5.0, 0.5, 1_766_985_300_000.0));
+        let seen = seen.await.unwrap();
+        let asked = |req: &str| -> usize {
+            let q = req.lines().next().unwrap().split("tickers=").nth(1).unwrap().split(' ').next().unwrap().to_string();
+            q.split("%2C").count()
+        };
+        assert_eq!((seen.len(), asked(&seen[0]), asked(&seen[1])), (2, 100, 50));
+        assert!(seen[0].starts_with("GET /market/v1/snapshot?tickers=NSE%3AT0%2CNSE%3AT1%2C"), "{}", seen[0]);
+        // no hub: an error, nothing shown
+        assert!(screener_live("http://127.0.0.1:9", "t", &tickers[..2]).await.is_err());
+    }
+
+    // REQ-INHUB-003.A2, A3, A4
+    #[tokio::test]
+    async fn the_session_follows_the_hub_calendar() {
+        let body = r#"{"exchange":"NSE","timezone":"Asia/Kolkata","from":"2025-01-01","to":"2027-12-31","through":"2027-12-31",
+            "holidays":[{"date":"2026-12-25","name":"Christmas"},{"date":"2027-01-26","name":"Republic Day"}],
+            "sessions":[{"date":"2026-11-08","open":"18:00","close":"19:15","name":"Muhurat trading"}]}"#;
+        let (addr, seen) = stub_many(vec![(200, "", body.to_string()), (503, "", r#"{"code":"UPSTREAM_ERROR","error":"down","ref":"r1"}"#.to_string())]).await;
+        let kept = Mutex::new(std::collections::HashMap::new());
+        let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        let r = hub(&addr, "NSE:RELIANCE");
+        // A2: holidays and the special session in the session grammar
+        let c = calendar_in(&kept, &r, d(2026, 12, 26)).await.unwrap();
+        assert_eq!(c.holidays, "20261225,20270126");
+        assert_eq!(c.corrections, "1800-1915:20261108");
+        assert!(c.days.contains(&d(2026, 12, 25)));
+        // A3: kept for the day: the same day asks nothing
+        assert_eq!(calendar_in(&kept, &r, d(2026, 12, 26)).await.as_ref(), Some(&c));
+        // A4: the next day the hub fails: the kept calendar serves
+        assert_eq!(calendar_in(&kept, &r, d(2026, 12, 27)).await.as_ref(), Some(&c));
+        let seen = seen.await.unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].starts_with("GET /market/v1/calendar/NSE "), "{}", seen[0]);
+        // A4: no hub reachable and nothing kept: every weekday a session
+        let none = hub("http://127.0.0.1:9", "NSE:RELIANCE");
+        assert_eq!(calendar_in(&Mutex::new(Default::default()), &none, d(2026, 12, 26)).await, None);
+        let s = session(&hub("http://127.0.0.1:9", "BSE:500325")).await;
+        assert_eq!((s.holidays.as_str(), s.corrections.as_str(), s.session.as_str()), ("", "", "0915-1530"));
     }
 
     // REQ-INHUB-004.A1, A2

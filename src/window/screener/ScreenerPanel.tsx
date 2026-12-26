@@ -41,8 +41,8 @@ import { trackScreener } from "../../data/screener-telemetry";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Icon } from "../../components/Icon";
 import type { Clause, FieldInfo, ScreenerProgress } from "../../bindings";
-import { POLL_MS, onScreenerUpdate, pluginMarketStatus, screenerClose, screenerFields, screenerOpen, screenerProgress, screenerScan } from "../../data/screener-api";
-import { activeMarket, formatDateTime, missingMarketNotice, pluginMarkets } from "./plugin-markets";
+import { POLL_MS, onScreenerUpdate, pluginMarketStatus, screenerClose, screenerFields, screenerOpen, screenerProgress, screenerScan, screenerVisible } from "../../data/screener-api";
+import { HUB_INDIA, activeMarket, formatDateTime, missingMarketNotice, pluginMarkets } from "./plugin-markets";
 import { nameOpensCompany, openCompanyPage } from "../../data/company-page";
 import type { PluginMarketStatus } from "../../bindings";
 
@@ -357,6 +357,15 @@ export function ScreenerPanel(props: Props) {
       void screenerClose(owner, mk).catch(() => {});
     });
   }));
+  // The hub's India market keeps the prices of the rows on screen live (specs/india-hub-market.md REQ-INHUB-012):
+  // the backend is told which rows those are, a moment after scrolling settles.
+  createEffect(() => {
+    const mk = market();
+    if (mk !== HUB_INDIA) return;
+    const tickers = ctl.visibleTickers();
+    const timer = window.setTimeout(() => void screenerVisible(owner, mk, tickers).catch(() => {}), 300);
+    onCleanup(() => window.clearTimeout(timer));
+  });
   onMount(() => {
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     onCleanup(() => window.clearInterval(tick));

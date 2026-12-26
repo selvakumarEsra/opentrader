@@ -27,6 +27,9 @@ export const screenerOpen = (owner: string, market?: Market): Promise<ScreenerSt
 /** Stop polling for `owner`. */
 export const screenerClose = (owner: string, market?: Market): Promise<null> =>
   market ? commands.pluginScreenerClose(market, owner).then(() => null) : unwrap(commands.screenerClose(owner));
+/** The rows a panel showing a plugin market shows now: the hub's India market keeps their prices live
+ *  (specs/india-hub-market.md REQ-INHUB-012). */
+export const screenerVisible = (owner: string, market: string, tickers: string[]): Promise<void> => commands.pluginScreenerVisible(market, owner, tickers);
 /** A plugin market's rows, status and error (the screener's status line). */
 export const pluginMarketStatus = (market: string): Promise<PluginMarketStatus> => commands.pluginScreenerStatus(market);
 /** Scan the market table. The custom lengths it reads ("EMA137") are asked for first: the backend computes them

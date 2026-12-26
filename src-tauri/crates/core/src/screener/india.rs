@@ -12,7 +12,7 @@ use crate::data::market_rest::{ExtHours, MarketRow, RefTicker};
 use crate::screener::state::StateFile;
 use crate::screener::table::{Join, Row, Table};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// India time: UTC+05:30 all year.
@@ -30,14 +30,17 @@ pub fn ist_midnight_ms(date: NaiveDate) -> f64 {
     ((date.and_hms_opt(0, 0, 0).expect("midnight").and_utc().timestamp() - IST_SEC) * 1000) as f64
 }
 
-fn trading(d: NaiveDate) -> bool {
-    !matches!(d.weekday(), Weekday::Sat | Weekday::Sun)
+/// NSE's trading holidays (the hub's calendar, market-data-hub REQ-MKT-012); empty: every weekday trades.
+pub type Holidays = BTreeSet<NaiveDate>;
+
+fn trading(d: NaiveDate, holidays: &Holidays) -> bool {
+    !matches!(d.weekday(), Weekday::Sat | Weekday::Sun) && !holidays.contains(&d)
 }
 
 /// The trading day before `date`.
-pub fn prev_trading_day(date: NaiveDate) -> NaiveDate {
+pub fn prev_trading_day(date: NaiveDate, holidays: &Holidays) -> NaiveDate {
     let mut d = date - Duration::days(1);
-    while !trading(d) {
+    while !trading(d, holidays) {
         d -= Duration::days(1);
     }
     d
@@ -45,17 +48,17 @@ pub fn prev_trading_day(date: NaiveDate) -> NaiveDate {
 
 /// The latest session that has opened (09:15 India time) at `utc`: a row that did not trade in it reads no for
 /// "Last trade time" (REQ-INHUB-012.A2).
-pub fn last_opened_session(utc: DateTime<Utc>) -> NaiveDate {
+pub fn last_opened_session(utc: DateTime<Utc>, holidays: &Holidays) -> NaiveDate {
     let local = utc + Duration::seconds(IST_SEC);
     let today = local.date_naive();
     let minutes = local.time().signed_duration_since(chrono::NaiveTime::MIN).num_minutes();
-    if trading(today) && minutes >= OPEN_MIN {
+    if trading(today, holidays) && minutes >= OPEN_MIN {
         today
     } else {
         let mut d = today;
         loop {
             d -= Duration::days(1);
-            if trading(d) {
+            if trading(d, holidays) {
                 return d;
             }
         }
@@ -63,10 +66,10 @@ pub fn last_opened_session(utc: DateTime<Utc>) -> NaiveDate {
 }
 
 /// How a row showing session `shown` joins a state built at the close of `asof`.
-fn join_mode(asof: NaiveDate, shown: NaiveDate) -> Join {
+fn join_mode(asof: NaiveDate, shown: NaiveDate, holidays: &Holidays) -> Join {
     if shown <= asof {
         Join::AtClose
-    } else if prev_trading_day(shown) == asof {
+    } else if prev_trading_day(shown, holidays) == asof {
         Join::Step
     } else {
         Join::Missing
@@ -110,8 +113,14 @@ fn reference(s: &StateFile, i: usize) -> RefTicker {
     }
 }
 
-/// The India table: every listing of the state, with its live bar when `live` has one (keyed by `EXCHANGE:SYMBOL`).
+/// The India table: every listing of the state, with its live bar when `live` has one (keyed by `EXCHANGE:SYMBOL`),
+/// every weekday a session.
 pub fn build(version: u32, state: Arc<StateFile>, live: &HashMap<String, MarketRow>, now: DateTime<Utc>) -> Table {
+    build_with(version, state, live, now, &Holidays::new())
+}
+
+/// `build` on NSE's calendar: no session on `holidays` (REQ-INHUB-012).
+pub fn build_with(version: u32, state: Arc<StateFile>, live: &HashMap<String, MarketRow>, now: DateTime<Utc>, holidays: &Holidays) -> Table {
     let refs: Vec<RefTicker> = (0..state.tickers.len()).map(|i| reference(&state, i)).collect();
     let rows: Vec<Row> = (0..state.tickers.len())
         .filter_map(|i| {
@@ -121,12 +130,12 @@ pub fn build(version: u32, state: Arc<StateFile>, live: &HashMap<String, MarketR
                 None => last_bar(&state, i)?,
             };
             let day = ist_date_ms(m.updated_ms);
-            let join = day.map_or(Join::Missing, |d| join_mode(state.asof, d));
+            let join = day.map_or(Join::Missing, |d| join_mode(state.asof, d, holidays));
             Some(Row { m, r: Some(i), st: Some(i), join, day })
         })
         .collect();
     let updated_ms = rows.iter().map(|r| r.m.updated_ms).filter(|t| *t > 0.0).reduce(f64::max);
-    Table { version, updated_ms, rows, refs: Arc::new(refs), state: Some(state), blbr: None, complete: true, session: Some(last_opened_session(now)) }
+    Table { version, updated_ms, rows, refs: Arc::new(refs), state: Some(state), blbr: None, complete: true, session: Some(last_opened_session(now, holidays)) }
 }
 
 #[cfg(test)]
@@ -239,10 +248,25 @@ mod tests {
         assert_eq!(by["NSE:INFY"], json!(1700.0), "max(h19, today's high)");
     }
 
+    // REQ-INHUB-012.A5: the hub's NSE holidays are no sessions
+    #[test]
+    fn holidays_of_the_hub_calendar_have_no_session() {
+        let hols: Holidays = [d(2026, 12, 25)].into_iter().collect();
+        assert_eq!(prev_trading_day(d(2026, 12, 28), &hols), d(2026, 12, 24), "Monday after a Christmas Friday");
+        assert_eq!(last_opened_session(ist(2026, 12, 25, 12, 0), &hols), d(2026, 12, 24), "on the holiday itself");
+        assert_eq!(last_opened_session(ist(2026, 12, 26, 12, 0), &hols), d(2026, 12, 24));
+        // a state of Thu 24/12 steps with Monday 28/12's live bar across the holiday, and is missing without the calendar
+        assert_eq!(join_mode(d(2026, 12, 24), d(2026, 12, 28), &hols), Join::Step);
+        assert_eq!(join_mode(d(2026, 12, 24), d(2026, 12, 28), &Holidays::new()), Join::Missing);
+        let t = build_with(1, state(), &HashMap::new(), ist(2026, 12, 25, 12, 0), &hols);
+        assert_eq!(t.session, Some(d(2026, 12, 24)));
+    }
+
     #[test]
     fn india_calendar() {
-        assert_eq!(prev_trading_day(d(2026, 12, 28)), d(2026, 12, 25));
-        assert_eq!(last_opened_session(ist(2026, 12, 26, 12, 0)), d(2026, 12, 25), "a Saturday");
+        let none = Holidays::new();
+        assert_eq!(prev_trading_day(d(2026, 12, 28), &none), d(2026, 12, 25));
+        assert_eq!(last_opened_session(ist(2026, 12, 26, 12, 0), &none), d(2026, 12, 25), "a Saturday");
         assert_eq!(ist_date_ms(ist_midnight_ms(d(2026, 12, 24))), Some(d(2026, 12, 24)));
     }
 }

@@ -17,6 +17,8 @@ impl Host for DesktopHost {
 
     fn on_quote(&self, symbol: &str, last: f64, minute: Option<&Candle>) {
         crate::alerts::on_quote(&self.0, symbol, last, minute);
+        // A shown row of the hub's India screener market takes the price (REQ-INHUB-012).
+        crate::plugins::screener::on_hub_quote(symbol, last);
     }
 }
 

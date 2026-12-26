@@ -12,12 +12,14 @@
  *
  * With the owner's market data hub set, India's columns are the hub's India screener state (hub_screener.rs,
  * specs/india-hub-market.md REQ-INHUB-012): the plugin's rows then give each listing's live bar only, and with no data
- * plugin serving India the hub's market (`hub:IN`) lists the state's last bars.
+ * plugin serving India the hub's market (`hub:IN`) lists the state's last bars, the rows its panels show live from the
+ * hub (bulk snapshots of those rows only; with `stream:rt` their trades through the hub's live task as well).
  */
 use super::Plugins;
 use chrono::NaiveDate;
 use opentrader_core::data::market_rest::{MarketRow, RefTicker};
 use opentrader_core::screener::fields::{self, FieldInfo};
+use opentrader_core::screener::india::Holidays;
 use opentrader_core::screener::scan::{self, ScanRequest, ScanResult};
 use opentrader_core::screener::state::{StateFile, STATE_VERSION};
 use opentrader_core::screener::table::{Join, Row, Table};
@@ -180,7 +182,7 @@ pub fn catalog_of(t: &Table) -> Vec<FieldInfo> {
 }
 
 /// India from the hub's state, each listing's live bar the plugin's row of it (REQ-INHUB-012).
-fn india_table(version: u32, state: Arc<StateFile>, a: &Answer) -> Table {
+fn india_table(version: u32, state: Arc<StateFile>, a: &Answer, holidays: &Holidays) -> Table {
     let live: HashMap<String, MarketRow> = a
         .rows
         .iter()
@@ -202,26 +204,185 @@ fn india_table(version: u32, state: Arc<StateFile>, a: &Answer) -> Table {
             })
         })
         .collect();
-    opentrader_core::screener::india::build(version, state, &live, opentrader_core::clock::utc_for(opentrader_core::clock::Market::India))
+    opentrader_core::screener::india::build_with(version, state, &live, opentrader_core::clock::utc_for(opentrader_core::clock::Market::India), holidays)
 }
 
-/// The hub's India market alone: the state's last bars (no data plugin gives live ones).
-fn hub_table() -> Arc<Table> {
+/// NSE's holidays of the configured hub's calendar (REQ-INHUB-012), kept by hub_market.rs; none until read.
+fn nse_holidays(app: &AppHandle) -> Holidays {
+    crate::hub_market::configured_hub(app).map(|(a, _)| crate::hub_market::nse_holidays(&a)).unwrap_or_default()
+}
+
+/// The hub's India market alone: the state's rows, the shown ones with their live bar from the hub.
+fn hub_table(app: &AppHandle) -> Arc<Table> {
     match crate::hub_screener::held() {
-        Some((state, version)) => Arc::new(opentrader_core::screener::india::build(
-            version,
-            state,
-            &HashMap::new(),
-            opentrader_core::clock::utc_for(opentrader_core::clock::Market::India),
-        )),
+        Some((state, version)) => {
+            let (live, live_version) = {
+                let h = HUB_LIVE.locked();
+                (h.live.iter().map(|(t, r)| (t.clone(), MarketRow { ticker: r.ticker.clone(), ..*r })).collect::<HashMap<_, _>>(), h.version)
+            };
+            Arc::new(opentrader_core::screener::india::build_with(
+                version.wrapping_add(live_version),
+                state,
+                &live,
+                opentrader_core::clock::utc_for(opentrader_core::clock::Market::India),
+                &nse_holidays(app),
+            ))
+        }
         None => Arc::new(Table::empty()),
     }
 }
 
+// --- the hub's India market's live rows (REQ-INHUB-012)
+
+/// Shown rows asked of the hub at most, all panels together (two bulk requests).
+const HUB_VISIBLE_MAX: usize = 2 * opentrader_core::data::market_stream::hub::SNAPSHOT_BATCH;
+/// With `stream:rt` the trades move the prices; the snapshots then only refresh the day's bar.
+const HUB_STREAM_POLL: Duration = Duration::from_secs(60);
+/// The hub live task's owner of the screener's rows.
+const HUB_STREAM_OWNER: &str = "screener:hub:IN";
+
+/// The panels showing `hub:IN`, the rows each shows, and those rows' live bars.
+#[derive(Default)]
+struct HubLiveRows {
+    owners: HashSet<String>,
+    visible: BTreeMap<String, Vec<String>>,
+    live: HashMap<String, MarketRow>,
+    /// Bumped with every change of `live`: the table's version moves with it.
+    version: u32,
+    /// `live` changed since the panels were last told.
+    dirty: bool,
+    polling: bool,
+}
+
+static HUB_LIVE: std::sync::LazyLock<Mutex<HubLiveRows>> = std::sync::LazyLock::new(Default::default);
+static HUB_WAKE: std::sync::LazyLock<tokio::sync::Notify> = std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+impl HubLiveRows {
+    /// The rows the panels show, each once, at most `HUB_VISIBLE_MAX`.
+    fn shown(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.visible.values().flatten().filter(|t| seen.insert(t.as_str())).take(HUB_VISIBLE_MAX).cloned().collect()
+    }
+
+    /// A poll's rows: the shown rows' bars replace theirs, the rows no longer shown go.
+    fn polled(&mut self, rows: Vec<MarketRow>) {
+        let shown: HashSet<String> = self.shown().into_iter().collect();
+        self.live.retain(|t, _| shown.contains(t));
+        for r in rows.into_iter().filter(|r| shown.contains(&r.ticker)) {
+            self.live.insert(r.ticker.clone(), r);
+        }
+        self.version = self.version.wrapping_add(1);
+        self.dirty = true;
+    }
+
+    /// A trade of a shown row (the hub's live task): its price, range and change move; true when it changed a row.
+    fn trade(&mut self, symbol: &str, price: f64, now_ms: f64) -> bool {
+        let Some(r) = self.live.get_mut(&symbol.to_ascii_uppercase()) else { return false };
+        if price <= 0.0 || (r.last == price && r.updated_ms >= now_ms) {
+            return false;
+        }
+        r.last = price;
+        r.high = r.high.max(price);
+        r.low = if r.low > 0.0 { r.low.min(price) } else { price };
+        if let Some(p) = r.prev_close {
+            r.change = price - p;
+            r.change_percent = r.change / p * 100.0;
+        }
+        r.updated_ms = r.updated_ms.max(now_ms);
+        self.version = self.version.wrapping_add(1);
+        self.dirty = true;
+        true
+    }
+}
+
+/// A quote of the hub's live task (`HostRef::on_quote`: every streamed trade and polled snapshot): a shown row of the
+/// hub's India market takes its price.
+pub fn on_hub_quote(symbol: &str, last: f64) {
+    HUB_LIVE.locked().trade(symbol, last, opentrader_core::clock::now_ms());
+}
+
+/// Whether the hub token holds `stream:rt` (the hub's live task streams the shown rows' trades).
+fn hub_streams(address: &str) -> bool {
+    crate::hub_session::signed_in_to(address) && crate::hub_session::has_scope(address, "stream:rt")
+}
+
+/// The shown rows go to the hub's live task when it streams, none when it polls (the screener polls them itself).
+fn subscribe_stream(app: &AppHandle, symbols: Vec<String>) {
+    if let Some(live) = app.try_state::<opentrader_core::data::market_stream::hub::HubLive>() {
+        let _ = live.tx.try_send(opentrader_core::data::market_stream::SubscribeMsg::SetWatchlist { owner: HUB_STREAM_OWNER.into(), symbols });
+    }
+}
+
+/// Polls the hub's bulk snapshots of the shown rows while a panel shows `hub:IN`: every `POLL`, or every
+/// `HUB_STREAM_POLL` while the trades stream; tells the panels when the rows changed.
+async fn hub_poll(app: AppHandle) {
+    let mut last_poll: Option<std::time::Instant> = None;
+    let mut last_shown: Vec<String> = Vec::new();
+    let mut streamed: Vec<String> = Vec::new();
+    loop {
+        let shown = {
+            let mut h = HUB_LIVE.locked();
+            if h.owners.is_empty() {
+                h.polling = false;
+                h.live.clear();
+                drop(h);
+                subscribe_stream(&app, Vec::new());
+                return;
+            }
+            h.shown()
+        };
+        let hub = crate::hub_market::configured_hub(&app);
+        let streams = hub.as_ref().is_some_and(|(a, _)| hub_streams(a));
+        let every = if streams { HUB_STREAM_POLL } else { POLL };
+        let to_stream = if streams { shown.clone() } else { Vec::new() };
+        if to_stream != streamed {
+            subscribe_stream(&app, to_stream.clone());
+            streamed = to_stream;
+        }
+        let due = shown != last_shown || last_poll.is_none_or(|t| t.elapsed() >= every);
+        if let (Some((address, token)), true, false) = (hub, due, shown.is_empty()) {
+            last_poll = Some(std::time::Instant::now());
+            match crate::hub_market::screener_live(&address, &token, &shown).await {
+                Ok(rows) => HUB_LIVE.locked().polled(rows),
+                Err(e) => eprintln!("[screener] hub live rows: {e}"),
+            }
+        }
+        last_shown = shown;
+        let version = {
+            let mut h = HUB_LIVE.locked();
+            std::mem::take(&mut h.dirty).then_some(h.version)
+        };
+        if let Some(v) = version {
+            let base = crate::hub_screener::held().map_or(0, |(_, sv)| sv);
+            let _ = PluginScreenerUpdate { key: crate::hub_screener::MARKET_KEY.into(), version: base.wrapping_add(v) }.emit(&app);
+        }
+        let _ = tokio::time::timeout(POLL, HUB_WAKE.notified()).await;
+    }
+}
+
+/// The rows a panel showing `key` shows now (`owner` as `plugin_screener_open`'s): for the hub's India market, their
+/// prices are kept live (REQ-INHUB-012); other markets need no list.
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_screener_visible(key: String, owner: String, tickers: Vec<String>) {
+    if key != crate::hub_screener::MARKET_KEY {
+        return;
+    }
+    let mut h = HUB_LIVE.locked();
+    if !h.owners.contains(&owner) {
+        return;
+    }
+    let list: Vec<String> = tickers.into_iter().map(|t| t.trim().to_ascii_uppercase()).filter(|t| !t.is_empty()).take(HUB_VISIBLE_MAX).collect();
+    if h.visible.get(&owner) != Some(&list) {
+        h.visible.insert(owner, list);
+        HUB_WAKE.notify_one();
+    }
+}
+
 impl PluginMarkets {
-    fn table(&self, key: &str) -> Arc<Table> {
+    fn table(&self, app: &AppHandle, key: &str) -> Arc<Table> {
         if key == crate::hub_screener::MARKET_KEY {
-            return hub_table();
+            return hub_table(app);
         }
         self.shown.locked().get(key).map(|s| s.table.clone()).unwrap_or_else(|| Arc::new(Table::empty()))
     }
@@ -323,7 +484,7 @@ async fn poll(app: AppHandle, market: PluginMarket) {
                 Ok(a) => {
                     let today = opentrader_core::clock::utc().date_naive();
                     s.table = Arc::new(match (market.market.as_str(), crate::hub_screener::held()) {
-                        ("IN", Some((state, _))) => india_table(version, state, &a),
+                        ("IN", Some((state, _))) => india_table(version, state, &a, &nse_holidays(&app)),
                         _ => table_of(version, &a, today),
                     });
                     s.status = PluginMarketStatus {
@@ -362,7 +523,26 @@ pub fn plugin_screener_markets(app: AppHandle) -> Vec<PluginMarket> {
 pub fn plugin_screener_open(app: AppHandle, key: String, owner: String) -> Result<PluginMarketStatus, String> {
     let pm = markets(&app);
     if key == crate::hub_screener::MARKET_KEY {
-        // The hub's India market: the state held, no plugin to ask.
+        // The hub's India market: the state held, no plugin to ask; the rows the panel shows are kept live from the hub
+        // (REQ-INHUB-012), on NSE's calendar.
+        let start = {
+            let mut h = HUB_LIVE.locked();
+            h.owners.insert(owner);
+            !std::mem::replace(&mut h.polling, true)
+        };
+        if start {
+            tauri::async_runtime::spawn(hub_poll(app.clone()));
+        }
+        if let Some((address, token)) = crate::hub_market::configured_hub(&app) {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let before = crate::hub_market::nse_holidays(&address);
+                crate::hub_market::refresh_nse_calendar(&address, &token).await;
+                if crate::hub_market::nse_holidays(&address) != before {
+                    india_state_changed(&app);
+                }
+            });
+        }
         return Ok(hub_status());
     }
     let market = pm.served(&key).ok_or_else(|| format!("No enabled plugin serves the screener market {key}"))?;
@@ -387,6 +567,13 @@ pub fn plugin_screener_open(app: AppHandle, key: String, owner: String) -> Resul
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_screener_close(app: AppHandle, key: String, owner: String) {
+    if key == crate::hub_screener::MARKET_KEY {
+        let mut h = HUB_LIVE.locked();
+        h.owners.remove(&owner);
+        h.visible.remove(&owner);
+        HUB_WAKE.notify_one();
+        return;
+    }
     if let Some(s) = markets(&app).shown.locked().get_mut(&key) {
         s.owners.remove(&owner);
     }
@@ -419,25 +606,25 @@ pub async fn plugin_screener_scan(app: AppHandle, key: String, req: ScanRequest)
                 return scan::run(&Table::empty(), &req).map_err(|e| e.to_string());
             };
             let table = match crate::hub_screener::subset(&address, &token, &tickers).await {
-                Ok(state) => opentrader_core::screener::india::build(0, Arc::new(state), &HashMap::new(), opentrader_core::clock::utc_for(opentrader_core::clock::Market::India)),
+                Ok(state) => opentrader_core::screener::india::build_with(0, Arc::new(state), &HashMap::new(), opentrader_core::clock::utc_for(opentrader_core::clock::Market::India), &nse_holidays(&app)),
                 Err(_) => Table::empty(),
             };
             return scan::run(&table, &req).map_err(|e| e.to_string());
         }
     }
-    scan::run(&markets(&app).table(&key), &req).map_err(|e| e.to_string())
+    scan::run(&markets(&app).table(&app, &key), &req).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_screener_fields(app: AppHandle, key: String) -> Vec<FieldInfo> {
-    catalog_for(&key, &markets(&app).table(&key))
+    catalog_for(&key, &markets(&app).table(&app, &key))
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_screener_values(app: AppHandle, key: String, field: String) -> Result<Vec<String>, String> {
-    fields::text_values(&markets(&app).table(&key), &field).map_err(|e| e.to_string())
+    fields::text_values(&markets(&app).table(&app, &key), &field).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -560,13 +747,68 @@ mod tests {
         assert_eq!((avail(false, "market_cap_basic"), avail(true, "market_cap_basic")), (Some(false), Some(true)));
     }
 
+    fn live_row(ticker: &str, last: f64, prev: f64) -> MarketRow {
+        MarketRow { ticker: ticker.into(), last, change: last - prev, change_percent: (last - prev) / prev * 100.0, open: prev, high: last, low: prev,
+            volume: 1e5, prev_close: Some(prev), live: true, updated_ms: 1_766_985_300_000.0, ext: Default::default() }
+    }
+
+    /// REQ-INHUB-012.A6: only the shown rows are asked and kept, each once, at most two bulk requests' worth; a
+    /// streamed trade moves a shown row and nothing else.
+    #[test]
+    fn hub_live_rows_are_the_shown_rows() {
+        let mut h = HubLiveRows::default();
+        h.visible.insert("main:screener".into(), vec!["NSE:RELIANCE".into(), "NSE:INFY".into()]);
+        h.visible.insert("w2:screener".into(), (0..300).map(|i| format!("NSE:S{i}")).chain(["NSE:INFY".to_string()]).collect());
+        let shown = h.shown();
+        assert_eq!(shown.len(), HUB_VISIBLE_MAX);
+        assert_eq!(shown.iter().filter(|t| *t == "NSE:INFY").count(), 1);
+        h.polled(vec![live_row("NSE:RELIANCE", 1560.0, 1550.0), live_row("NSE:NOTSHOWN", 10.0, 9.0)]);
+        assert!(h.live.contains_key("NSE:RELIANCE") && !h.live.contains_key("NSE:NOTSHOWN"));
+        assert!(std::mem::take(&mut h.dirty));
+        assert!(h.trade("nse:reliance", 1565.5, 1_766_985_400_000.0));
+        let r = &h.live["NSE:RELIANCE"];
+        assert_eq!((r.last, r.high, r.change, r.updated_ms), (1565.5, 1565.5, 15.5, 1_766_985_400_000.0));
+        assert!(!h.trade("NSE:TCS", 4000.0, 1.0), "a row not shown");
+        // a row no longer shown is dropped at the next poll
+        h.visible.clear();
+        h.polled(Vec::new());
+        assert!(h.live.is_empty());
+    }
+
+    /// REQ-INHUB-012.A6: the hub's India market shows a shown row's live price over the state's last close.
+    #[test]
+    fn the_hub_market_shows_the_live_price() {
+        let live: HashMap<String, MarketRow> = [("NSE:RELIANCE".to_string(), live_row("NSE:RELIANCE", 1560.0, 1550.2))].into_iter().collect();
+        let now = chrono::DateTime::from_timestamp_millis(1_766_985_400_000).unwrap();
+        let t = opentrader_core::screener::india::build_with(1, hub_state(false), &live, now, &Holidays::new());
+        let r = scan::run(&t, &serde_json::from_value(json!({"columns": ["close"], "filter": [], "range": [0, 10]})).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&r.rows[0]).unwrap()["d"][0], json!(1560.0));
+        let still = opentrader_core::screener::india::build_with(1, hub_state(false), &HashMap::new(), now, &Holidays::new());
+        let r = scan::run(&still, &serde_json::from_value(json!({"columns": ["close"], "filter": [], "range": [0, 10]})).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&r.rows[0]).unwrap()["d"][0], json!(1550.2), "no live row: the state's last close");
+    }
+
+    /// REQ-INHUB-012.A6: a panel's shown rows count only for the hub's market and an open panel.
+    #[test]
+    fn visible_rows_need_an_open_hub_panel() {
+        plugin_screener_visible("zerodha:IN".into(), "t1:screener".into(), vec!["NSE:A".into()]);
+        plugin_screener_visible(crate::hub_screener::MARKET_KEY.into(), "t1:screener".into(), vec!["NSE:A".into()]);
+        assert!(!HUB_LIVE.locked().visible.contains_key("t1:screener"), "not open");
+        HUB_LIVE.locked().owners.insert("t2:screener".into());
+        plugin_screener_visible(crate::hub_screener::MARKET_KEY.into(), "t2:screener".into(), vec![" nse:a ".into(), "".into()]);
+        assert_eq!(HUB_LIVE.locked().visible.get("t2:screener"), Some(&vec!["NSE:A".to_string()]));
+        let mut h = HUB_LIVE.locked();
+        h.owners.remove("t2:screener");
+        h.visible.remove("t2:screener");
+    }
+
     /// REQ-INHUB-012: with the plugin serving India, the hub's state gives the columns and the plugin's row the live bar.
     #[test]
     fn india_joins_the_hub_state_with_the_plugins_live_bar() {
         let a: Answer = serde_json::from_value(json!({"currency": "INR", "rows": [
             {"ticker": "NSE:RELIANCE", "name": "Reliance", "exchange": "NSE", "type": "stock", "time": 1766640600000.0, "live": true,
              "price": 1560.0, "change": 9.8, "changePercent": 0.63, "open": 1552.0, "high": 1561.0, "low": 1550.0, "volume": 2e5, "values": {}}]})).unwrap();
-        let t = india_table(1, hub_state(false), &a);
+        let t = india_table(1, hub_state(false), &a, &Holidays::new());
         let r = scan::run(&t, &serde_json::from_value(json!({"columns": ["close", "RSI"], "filter": [], "range": [0, 10]})).unwrap()).unwrap();
         assert_eq!(serde_json::to_value(&r.rows[0]).unwrap()["d"][0], json!(1560.0), "the live price");
     }
