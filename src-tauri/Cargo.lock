@@ -3085,12 +3085,15 @@ name = "opentrader-server"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "chrono",
  "futures-util",
  "opentrader-core",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
+ "tokio-tungstenite 0.24.0",
  "tower",
  "tower-http",
 ]

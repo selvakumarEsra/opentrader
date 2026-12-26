@@ -1,23 +1,31 @@
 /*
- * The browser version's sign-in to the owner's market data hub (specs/hub-sign-in.md REQ-HSI-009, REQ-HSI-004):
- * this server is the hub's `opentrader-web` client. It signs the visitor in, keeps the hub tokens here, and ties
- * them to the browser by an opaque session cookie that is not a hub token. The page never holds a hub token: it
- * calls the hub through `/hub/…`, and this server attaches the session's access token.
+ * The browser version's sign-in to the owner's market data hub (WEBB-DOC REQ-WEBB-001 to 003, REQ-WEBB-020;
+ * specs/hub-sign-in.md REQ-HSI-009): this server is the hub's public client `opentrader-web`. It signs the visitor in
+ * through the hub portal's browser OAuth flow, keeps the hub tokens here, and ties them to the browser by a sealed,
+ * opaque session cookie that is not a hub token. The page never holds a hub token: it calls the hub through
+ * `/hub/…`, and this server attaches the session's access token.
  *
- *   GET  /hub-auth/start      new `state` + PKCE verifier, redirect to the hub's authorize URL
+ *   GET  /hub-auth/start      new `state` + PKCE verifier, redirect to the hub's authorize URL (`?return=/path`)
  *   GET  /auth/callback       the hub's answer (also `/hub-auth/callback`): checked, redeemed, session cookie set
  *   GET  /hub-auth/session    who is signed in and the granted scopes (no token)
  *   POST /hub-auth/sign-out   revoked at the hub, session deleted, cookie cleared
  *   ANY  /hub/<path>          the hub's `<path>` with the session's token (401 without a session)
  *
- * Other routes of this server reach the hub for the visitor with `HubAuth::send(headers, build)` or read the token
- * with `HubAuth::bearer(headers)`.
+ * Every other route of the server is behind the sign-in gate (main.rs `gate`, `HubAuth::authenticate`): a page
+ * navigation without a session starts sign-in, a call answers 401.
+ *
+ * A session is re-checked with the hub's user-info endpoint at least every 5 minutes while it is used (its access
+ * token refreshed first when due); a 401 there, a refresh refused with `invalid_grant` or a grant without `web` ends
+ * it. With the hub unreachable it keeps working until its re-checks have failed for 15 minutes in a row. It also ends
+ * after 12 hours without use or 7 days after sign-in (the portal's web-session lifetimes, REQ-PRT-005). An ended
+ * session closes its open `/api/events` sockets.
  *
  * Configuration (environment), as the hub's deploy sets it (deploy/docker-compose.opentrader-web.prod.yml there):
- *   OPENTRADER_HUB_URL          the hub's public origin; unset = no hub sign-in
+ *   OPENTRADER_HUB_URL          the hub's public origin; unset = no hub sign-in (and the server serves nothing)
  *   OPENTRADER_OAUTH_CLIENT_ID  default `opentrader-web`
  *   OPENTRADER_PUBLIC_URL       this server's public origin; the redirect URI is `<it>/auth/callback`, the one the
  *                               hub operator registers (REQ-ASI-003)
+ *   OPENTRADER_SESSION_KEY      seals the session cookie; at least 32 bytes
  *
  * Sessions live in memory: a restart signs visitors out.
  */
@@ -27,11 +35,12 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
-use opentrader_core::hub_oauth::{self, Grant, GrantError, Metadata, UserInfo, MISMATCH, NOT_COMPLETED, NO_WEB_SCOPE, SESSION_ENDED};
+use opentrader_core::hub_oauth::{self, Grant, GrantError, Metadata, OAuthError, UserInfo, MISMATCH, NOT_COMPLETED, NO_WEB_SCOPE, SESSION_ENDED};
 use opentrader_core::net::SharedClient;
 use opentrader_core::sync::LockExt;
 use reqwest::RequestBuilder;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,20 +48,65 @@ use std::time::{Duration, Instant};
 static CLIENT: SharedClient = SharedClient::new(|b| b.connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)));
 
 pub const COOKIE: &str = "ot_hub_session";
+/// The scopes the server asks for (REQ-WEBB-002.A1); the hub adds `rest:read` to every app grant.
+pub const SCOPES: &str = "web sync:rw community:rw stream:rt";
+/// The shortest session key (REQ-WEBB-016).
+pub const MIN_KEY: usize = 32;
 /// An unanswered sign-in is forgotten after this.
 const PENDING_FOR: Duration = Duration::from_secs(600);
 /// Sign-ins started and not answered, at most (older ones go first).
 const MAX_PENDING: usize = 10_000;
-/// A session unused this long is dropped (the hub's refresh token lives 30 days after its last use).
-const IDLE_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
+/// The longest return target kept for a sign-in.
+const MAX_RETURN: usize = 2048;
 /// The hub paths the page may reach through `/hub/`.
 const HUB_PATHS: [&str; 5] = ["market/v1/", "v1/", "app/v1/", "community/", "oauth/userinfo"];
+
+/// How long sessions live and how often they are re-checked (REQ-WEBB-003); shorter in the tests.
+#[derive(Clone, Copy, Debug)]
+pub struct Lifetimes {
+    pub recheck: Duration,
+    pub idle: Duration,
+    pub max: Duration,
+    /// Re-checks failing for the network this long in a row end the session.
+    pub unreachable: Duration,
+}
+
+impl Default for Lifetimes {
+    fn default() -> Self {
+        Self {
+            recheck: Duration::from_secs(5 * 60),
+            idle: Duration::from_secs(12 * 3600),
+            max: Duration::from_secs(7 * 24 * 3600),
+            unreachable: Duration::from_secs(15 * 60),
+        }
+    }
+}
 
 pub struct WebSession {
     grant: Grant,
     user: UserInfo,
     scope: Mutex<String>,
+    created: Instant,
     used: Mutex<Instant>,
+    checked: Mutex<Instant>,
+    /// Since when the re-checks fail for the network.
+    failing: Mutex<Option<Instant>>,
+    /// One re-check at a time.
+    checking: tokio::sync::Mutex<()>,
+    /// true once the session ended: its event sockets close.
+    ended: tokio::sync::watch::Sender<bool>,
+}
+
+impl WebSession {
+    /// Told when the session ends (its `/api/events` sockets close then).
+    pub fn ended(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.ended.subscribe()
+    }
+
+    /// Whether the grant holds `scope` (e.g. `stream:rt`, REQ-WEBB-020.A3).
+    pub fn has_scope(&self, scope: &str) -> bool {
+        hub_oauth::has_scope(&self.scope.locked(), scope)
+    }
 }
 
 /// Why a hub request for the visitor was not made or answered.
@@ -69,10 +123,13 @@ pub struct HubAuth {
     hub: String,
     client_id: String,
     redirect: String,
+    key: Vec<u8>,
+    life: Lifetimes,
     /// Page origins allowed to post here (`OPENTRADER_ALLOWED_ORIGINS`); None = any.
     origins: Option<Vec<String>>,
     meta: tokio::sync::Mutex<Option<Metadata>>,
-    pending: Mutex<HashMap<String, (String, Instant)>>,
+    /// state → (verifier, started, return target)
+    pending: Mutex<HashMap<String, (String, Instant, String)>>,
     sessions: Mutex<HashMap<String, Arc<WebSession>>>,
 }
 
@@ -85,12 +142,43 @@ struct View {
     scopes: Vec<String>,
 }
 
+/// HMAC-SHA256 (RFC 2104) of `msg` under `key`.
+fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let pad = |b: u8| k.iter().map(|x| x ^ b).collect::<Vec<u8>>();
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(msg).finalize();
+    Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize().into()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Compared in a time that does not depend on where they differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// A return target of this origin: a path, never `//host`, a scheme or a backslash; else `/` (REQ-WEBB-002.A4).
+pub fn local_target(t: &str) -> String {
+    let ok = t.starts_with('/') && !t.starts_with("//") && !t.contains('\\') && !t.contains("/\t") && t.len() <= MAX_RETURN
+        && !t.chars().any(char::is_control);
+    if ok { t.to_string() } else { "/".to_string() }
+}
+
 impl HubAuth {
-    pub fn new(hub: &str, client_id: &str, public_url: &str, origins: Option<Vec<String>>) -> Arc<Self> {
+    pub fn new(hub: &str, client_id: &str, public_url: &str, origins: Option<Vec<String>>, key: &[u8], life: Lifetimes) -> Arc<Self> {
         Arc::new(Self {
             hub: hub.trim().trim_end_matches('/').to_string(),
             client_id: client_id.to_string(),
             redirect: format!("{}/auth/callback", public_url.trim().trim_end_matches('/')),
+            key: key.to_vec(),
+            life,
             origins,
             meta: tokio::sync::Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
@@ -98,15 +186,21 @@ impl HubAuth {
         })
     }
 
-    /// From the environment; None (with a log line) when the hub or this server's public origin is not set.
+    /// From the environment; None (with a log line) when the hub, this server's public origin or a long enough
+    /// session key is not set.
     pub fn from_env(origins: Option<Vec<String>>) -> Option<Arc<Self>> {
         let hub = std::env::var("OPENTRADER_HUB_URL").ok().filter(|v| !v.trim().is_empty())?;
         let Some(public) = std::env::var("OPENTRADER_PUBLIC_URL").ok().filter(|v| !v.trim().is_empty()) else {
             eprintln!("[server] OPENTRADER_HUB_URL is set but OPENTRADER_PUBLIC_URL is not: no hub sign-in");
             return None;
         };
+        let key = std::env::var("OPENTRADER_SESSION_KEY").unwrap_or_default();
+        if key.len() < MIN_KEY {
+            eprintln!("[server] OPENTRADER_SESSION_KEY is missing or shorter than {MIN_KEY} bytes: no hub sign-in");
+            return None;
+        }
         let client = std::env::var("OPENTRADER_OAUTH_CLIENT_ID").unwrap_or_else(|_| hub_oauth::WEB_CLIENT.into());
-        Some(Self::new(&hub, &client, &public, origins))
+        Some(Self::new(&hub, &client, &public, origins, key.as_bytes(), Lifetimes::default()))
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
@@ -138,16 +232,88 @@ impl HubAuth {
         }
     }
 
-    /// The visitor's session, from the cookie.
+    /// The cookie value of session `id`: the id and its seal.
+    fn seal(&self, id: &str) -> String {
+        format!("{id}.{}", hex(&hmac(&self.key, id.as_bytes())))
+    }
+
+    /// The session id of a cookie value whose seal verifies (REQ-WEBB-001.A4).
+    fn unseal<'a>(&self, value: &'a str) -> Option<&'a str> {
+        let (id, sig) = value.rsplit_once('.')?;
+        same(hex(&hmac(&self.key, id.as_bytes())).as_bytes(), sig.as_bytes()).then_some(id)
+    }
+
+    /// The visitor's session from the cookie, within its lifetimes; no re-check (see `authenticate`).
     pub fn session(&self, headers: &HeaderMap) -> Option<Arc<WebSession>> {
-        let id = cookie_of(headers)?;
-        let s = self.sessions.locked().get(&id).cloned()?;
-        *s.used.locked() = Instant::now();
+        let value = cookie_of(headers)?;
+        let id = self.unseal(&value)?;
+        let s = self.sessions.locked().get(id).cloned()?;
+        let now = Instant::now();
+        if now.duration_since(*s.used.locked()) >= self.life.idle || now.duration_since(s.created) >= self.life.max {
+            self.end(&s);
+            return None;
+        }
+        *s.used.locked() = now;
         Some(s)
     }
 
-    fn drop_session(&self, s: &Arc<WebSession>) {
+    /// The visitor's session, re-checked with the hub when due (REQ-WEBB-003): None when there is none or it ended.
+    pub async fn authenticate(&self, headers: &HeaderMap) -> Option<Arc<WebSession>> {
+        let s = self.session(headers)?;
+        if s.checked.locked().elapsed() < self.life.recheck {
+            return Some(s);
+        }
+        let keep = {
+            let _one = s.checking.lock().await;
+            if s.checked.locked().elapsed() < self.life.recheck {
+                !*s.ended.borrow()
+            } else {
+                match self.recheck(&s).await {
+                    Check::Valid => {
+                        *s.checked.locked() = Instant::now();
+                        *s.failing.locked() = None;
+                        true
+                    }
+                    Check::Ended => false,
+                    Check::Unreachable => {
+                        let since = *s.failing.locked().get_or_insert_with(Instant::now);
+                        *s.checked.locked() = Instant::now();
+                        since.elapsed() < self.life.unreachable
+                    }
+                }
+            }
+        };
+        if !keep {
+            self.end(&s);
+            return None;
+        }
+        Some(s)
+    }
+
+    async fn recheck(&self, s: &WebSession) -> Check {
+        let access = match s.grant.access().await {
+            Ok(t) => t,
+            Err(GrantError::Ended) => return Check::Ended,
+            Err(GrantError::Network) => return Check::Unreachable,
+        };
+        match hub_oauth::userinfo(&self.hub, &access).await {
+            // An admin who took `web` away ends the session too.
+            Ok(u) if !u.scopes.is_empty() && !u.scopes.iter().any(|x| x == "web") => Check::Ended,
+            Ok(_) => Check::Valid,
+            Err(OAuthError::Hub(status)) if status == "401" || status == "403" => Check::Ended,
+            Err(_) => Check::Unreachable,
+        }
+    }
+
+    /// Ends a session here: no more hub calls with its tokens, its sockets close.
+    fn end(&self, s: &Arc<WebSession>) {
         self.sessions.locked().retain(|_, x| !Arc::ptr_eq(x, s));
+        s.ended.send_replace(true);
+    }
+
+    /// Signed-in sessions held (for the metrics).
+    pub fn count(&self) -> usize {
+        self.sessions.locked().len()
     }
 
     /// The visitor's hub access token (refreshed first when due), for a route of this server that calls the hub.
@@ -156,7 +322,7 @@ impl HubAuth {
         match s.grant.access().await {
             Ok(t) => Some(t),
             Err(_) => {
-                self.drop_session(&s);
+                self.end(&s);
                 None
             }
         }
@@ -169,7 +335,7 @@ impl HubAuth {
         match s.grant.send(&build).await {
             Ok(r) => r.map_err(|_| SendError::Unreachable),
             Err(GrantError::Ended) => {
-                self.drop_session(&s);
+                self.end(&s);
                 Err(SendError::Ended)
             }
             Err(GrantError::Network) => Err(SendError::Unreachable),
@@ -183,17 +349,46 @@ impl HubAuth {
     fn prune(&self) {
         let now = Instant::now();
         let mut p = self.pending.locked();
-        p.retain(|_, (_, at)| now.duration_since(*at) < PENDING_FOR);
+        p.retain(|_, (_, at, _)| now.duration_since(*at) < PENDING_FOR);
         while p.len() >= MAX_PENDING {
-            let oldest = p.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone());
+            let oldest = p.iter().min_by_key(|(_, (_, at, _))| *at).map(|(k, _)| k.clone());
             match oldest {
                 Some(k) => p.remove(&k),
                 None => break,
             };
         }
         drop(p);
-        self.sessions.locked().retain(|_, s| now.duration_since(*s.used.locked()) < IDLE_FOR);
+        let ended: Vec<Arc<WebSession>> = self
+            .sessions
+            .locked()
+            .values()
+            .filter(|s| now.duration_since(*s.used.locked()) >= self.life.idle || now.duration_since(s.created) >= self.life.max)
+            .cloned()
+            .collect();
+        for s in ended {
+            self.end(&s);
+        }
     }
+
+    /// A new sign-in that returns to `target` (a path of this origin): a redirect to the hub's authorize URL with its
+    /// own `state` and verifier, so a second click starts over (REQ-WEBB-002, REQ-HSI-009).
+    pub async fn begin(&self, target: &str) -> Response {
+        let m = match self.metadata().await {
+            Ok(m) => m,
+            Err(_) => return page(StatusCode::BAD_GATEWAY, "The market data hub cannot be reached. Try again in a moment.", true),
+        };
+        self.prune();
+        let p = hub_oauth::pkce();
+        let url = hub_oauth::authorize_url(&m, &self.client_id, &self.redirect, SCOPES, &p);
+        self.pending.locked().insert(p.state.clone(), (p.verifier.clone(), Instant::now(), local_target(target)));
+        redirect(&url, None)
+    }
+}
+
+enum Check {
+    Valid,
+    Ended,
+    Unreachable,
 }
 
 fn cookie_of(headers: &HeaderMap) -> Option<String> {
@@ -203,21 +398,24 @@ fn cookie_of(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-fn session_cookie(id: &str) -> String {
-    format!("{COOKIE}={id}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}", IDLE_FOR.as_secs())
+/// Not readable by page scripts, sent only over HTTPS, `SameSite=Lax`; a browser session cookie: the server's
+/// lifetimes end the session (REQ-WEBB-002.A3).
+fn session_cookie(value: &str) -> String {
+    format!("{COOKIE}={value}; Path=/; HttpOnly; Secure; SameSite=Lax")
 }
 
-fn cleared_cookie() -> String {
+pub fn cleared_cookie() -> String {
     format!("{COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0")
 }
 
-/// A short page for the end of a sign-in that did not lead back into the app.
-fn page(status: StatusCode, message: &str) -> Response {
+/// A short page for the end of a sign-in that did not lead back into the app; `again` offers to sign in again.
+fn page(status: StatusCode, message: &str, again: bool) -> Response {
+    let link = if again { "<a href=\"/hub-auth/start\">Sign in again</a>" } else { "<a href=\"/hub-auth/start\">Sign in with another account</a>" };
     let body = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>OpenTrader</title><style>body{{font:15px system-ui,sans-serif;\
          background:#131722;color:#d1d4dc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}}\
          main{{max-width:420px;padding:32px;background:#1e222d;border-radius:8px}}a{{color:#2962ff}}</style></head>\
-         <body><main><p>{message}</p><p><a href=\"/\">OpenTrader</a></p></main></body></html>"
+         <body><main><p>{message}</p><p>{link}</p></main></body></html>"
     );
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()
 }
@@ -230,57 +428,59 @@ fn redirect(to: &str, cookie: Option<String>) -> Response {
     r
 }
 
-/// A new sign-in: its own `state` and verifier, so a second click starts over (REQ-HSI-009, REQ-HSI-003).
-async fn start(State(h): State<Arc<HubAuth>>) -> Response {
-    let m = match h.metadata().await {
-        Ok(m) => m,
-        Err(e) => return page(StatusCode::BAD_GATEWAY, &e.to_string()),
-    };
-    h.prune();
-    let p = hub_oauth::pkce();
-    let url = hub_oauth::authorize_url(&m, &h.client_id, &h.redirect, hub_oauth::WEB_SCOPES, &p);
-    h.pending.locked().insert(p.state.clone(), (p.verifier.clone(), Instant::now()));
-    redirect(&url, None)
+async fn start(State(h): State<Arc<HubAuth>>, Query(q): Query<HashMap<String, String>>) -> Response {
+    h.begin(q.get("return").map(String::as_str).unwrap_or("/")).await
 }
 
 async fn callback(State(h): State<Arc<HubAuth>>, Query(q): Query<HashMap<String, String>>) -> Response {
-    // The state is used once: an unknown, old or replayed one is refused before anything is sent (REQ-HSI-009.A3).
+    // The state is used once: an unknown, old or replayed one is refused before anything is sent (REQ-WEBB-002.A2).
     let state = q.get("state").cloned().unwrap_or_default();
-    let Some((verifier, at)) = h.pending.locked().remove(&state) else {
-        return page(StatusCode::BAD_REQUEST, MISMATCH);
+    let Some((verifier, at, target)) = h.pending.locked().remove(&state) else {
+        return page(StatusCode::BAD_REQUEST, MISMATCH, true);
     };
     if at.elapsed() >= PENDING_FOR {
-        return page(StatusCode::BAD_REQUEST, MISMATCH);
+        return page(StatusCode::BAD_REQUEST, MISMATCH, true);
     }
     match q.get("error").map(String::as_str) {
-        Some("access_denied") => return redirect("/", None),
-        Some(_) => return page(StatusCode::BAD_REQUEST, NOT_COMPLETED),
+        Some("access_denied") => return page(StatusCode::FORBIDDEN, "Sign-in was declined at the market data hub.", true),
+        Some(_) => return page(StatusCode::BAD_REQUEST, NOT_COMPLETED, true),
         None => {}
     }
     let Some(code) = q.get("code").filter(|c| !c.is_empty()) else {
-        return page(StatusCode::BAD_REQUEST, NOT_COMPLETED);
+        return page(StatusCode::BAD_REQUEST, NOT_COMPLETED, true);
     };
     let m = match h.metadata().await {
         Ok(m) => m,
-        Err(_) => return page(StatusCode::BAD_GATEWAY, NOT_COMPLETED),
+        Err(_) => return page(StatusCode::BAD_GATEWAY, NOT_COMPLETED, true),
     };
     let tokens = match hub_oauth::redeem(&m, &h.client_id, code, &verifier, &h.redirect).await {
         Ok(t) => t,
-        Err(_) => return page(StatusCode::BAD_GATEWAY, NOT_COMPLETED),
+        Err(_) => return page(StatusCode::BAD_GATEWAY, NOT_COMPLETED, true),
     };
     let scope = tokens.scope.clone();
     let grant = Grant::new(&m, &h.client_id, tokens, Box::new(|_| {}));
-    // Without the admin-granted `web` scope: the grant ends at once, no session (REQ-HSI-009.A4).
+    // Without the admin-granted `web` scope: the grant ends at once, no session (REQ-WEBB-002.A5).
     if !hub_oauth::has_scope(&scope, "web") {
         let _ = grant.revoke().await;
-        return page(StatusCode::FORBIDDEN, NO_WEB_SCOPE);
+        return page(StatusCode::FORBIDDEN, NO_WEB_SCOPE, false);
     }
     let access = grant.tokens().await.access;
     let user = hub_oauth::userinfo(&h.hub, &access).await.unwrap_or_default();
     let id = hub_oauth::opaque_id();
-    let session = Arc::new(WebSession { grant, user, scope: Mutex::new(scope), used: Mutex::new(Instant::now()) });
+    let now = Instant::now();
+    let session = Arc::new(WebSession {
+        grant,
+        user,
+        scope: Mutex::new(scope),
+        created: now,
+        used: Mutex::new(now),
+        checked: Mutex::new(now),
+        failing: Mutex::new(None),
+        checking: tokio::sync::Mutex::new(()),
+        ended: tokio::sync::watch::channel(false).0,
+    });
     h.sessions.locked().insert(id.clone(), session);
-    redirect("/", Some(session_cookie(&id)))
+    redirect(&target, Some(session_cookie(&h.seal(&id))))
 }
 
 fn view_of(s: Option<&WebSession>) -> View {
@@ -300,13 +500,13 @@ async fn session_view(State(h): State<Arc<HubAuth>>, headers: HeaderMap) -> Resp
     ([(header::CACHE_CONTROL, "no-store")], Json(view_of(s.as_deref()))).into_response()
 }
 
-/// Revoked at the hub, deleted here, cookie cleared (REQ-HSI-007, REQ-HSI-009.A6).
+/// Revoked at the hub, ended here, cookie cleared (REQ-WEBB-003.A3, REQ-HSI-009.A6).
 async fn sign_out(State(h): State<Arc<HubAuth>>, headers: HeaderMap) -> Response {
     if !h.origin_ok(&headers) {
         return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
     }
     if let Some(s) = h.session(&headers) {
-        h.drop_session(&s);
+        h.end(&s);
         let _ = tokio::time::timeout(Duration::from_secs(5), s.grant.revoke()).await;
     }
     let mut r = Json(View::default()).into_response();
@@ -320,7 +520,7 @@ fn hub_error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(serde_json::json!({"error": {"code": code, "message": message}}))).into_response()
 }
 
-/// The page's hub call: the session's token attached here, never sent back (REQ-HSI-009.A2, A5).
+/// The page's hub call: the session's token attached here, never sent back (REQ-WEBB-020, REQ-HSI-009.A2, A5).
 async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: Method, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>, body: Bytes) -> Response {
     if !h.origin_ok(&headers) {
         return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
@@ -353,6 +553,7 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
     };
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let ct = resp.headers().get(header::CONTENT_TYPE).cloned();
+    let retry = resp.headers().get(header::RETRY_AFTER).cloned();
     let bytes = match resp.bytes().await {
         Ok(b) => b,
         Err(_) => return hub_error(StatusCode::BAD_GATEWAY, "unreachable", "hub not reachable"),
@@ -362,6 +563,10 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
     if let Some(ct) = ct {
         r.headers_mut().insert(header::CONTENT_TYPE, ct);
     }
+    // The hub's 429 says when to send again (usage events, REQ-USEC-006.A3).
+    if let Some(v) = retry {
+        r.headers_mut().insert(header::RETRY_AFTER, v);
+    }
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
@@ -369,81 +574,17 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::Form;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
-    /// A hub on this computer: metadata, token, userinfo, revoke and one Market API route.
-    #[derive(Default)]
-    struct Stub {
-        addr: Mutex<String>,
-        token_requests: AtomicUsize,
-        forms: Mutex<Vec<HashMap<String, String>>>,
-        revoked: Mutex<Vec<String>>,
-        valid: Mutex<String>,
-        scope: Mutex<String>,
-        market_auth: Mutex<Vec<String>>,
-    }
+    pub const KEY: &[u8] = b"a session key of the tests, 32 bytes or more";
 
-    async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
-        let s = Arc::new(Stub { scope: Mutex::new(scope.into()), ..Default::default() });
-        let app = Router::new()
-            .route(
-                "/.well-known/oauth-authorization-server",
-                get(|State(s): State<Arc<Stub>>| async move {
-                    let a = s.addr.locked().clone();
-                    Json(serde_json::json!({"issuer": a, "authorization_endpoint": format!("{a}/oauth/authorize"),
-                        "token_endpoint": format!("{a}/oauth/token"), "revocation_endpoint": format!("{a}/oauth/revoke")}))
-                }),
-            )
-            .route(
-                "/oauth/token",
-                post(|State(s): State<Arc<Stub>>, Form(f): Form<HashMap<String, String>>| async move {
-                    let n = s.token_requests.fetch_add(1, Ordering::SeqCst);
-                    s.forms.locked().push(f);
-                    let access = format!("mdh_live_access{n}");
-                    *s.valid.locked() = access.clone();
-                    Json(serde_json::json!({"access_token": access, "refresh_token": format!("mdh_refresh_{n}"), "token_type": "Bearer",
-                        "expires_in": 3600, "scope": s.scope.locked().clone()}))
-                }),
-            )
-            .route("/oauth/userinfo", get(|| async { Json(serde_json::json!({"sub": "7", "email": "asha@example.com", "name": "Asha"})) }))
-            .route(
-                "/oauth/revoke",
-                post(|State(s): State<Arc<Stub>>, Form(f): Form<HashMap<String, String>>| async move {
-                    s.revoked.locked().push(f.get("token").cloned().unwrap_or_default());
-                    if let Some(t) = f.get("token") {
-                        if t.starts_with("mdh_refresh_") {
-                            *s.valid.locked() = "revoked".into();
-                        }
-                    }
-                    StatusCode::OK
-                }),
-            )
-            .route(
-                "/market/v1/bars/{sym}",
-                get(|State(s): State<Arc<Stub>>, headers: HeaderMap| async move {
-                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-                    s.market_auth.locked().push(auth.clone());
-                    if auth == format!("Bearer {}", s.valid.locked()) {
-                        (StatusCode::OK, Json(serde_json::json!({"t": [1], "c": [2]}))).into_response()
-                    } else {
-                        hub_error(StatusCode::UNAUTHORIZED, "token_revoked", "x")
-                    }
-                }),
-            )
-            .with_state(s.clone());
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        *s.addr.locked() = addr.clone();
-        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        (addr, s)
-    }
+    use crate::test_hub::stub_hub;
 
     /// This server's hub routes on this computer, and a browser that does not follow redirects.
     async fn web(hub: &str) -> (String, Arc<HubAuth>, reqwest::Client) {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        let auth = HubAuth::new(hub, "opentrader-web", "https://app.hub.example", None);
+        let auth = HubAuth::new(hub, "opentrader-web", "https://app.hub.example", None, KEY, Lifetimes::default());
         let app = auth.router();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         (origin, auth, reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap())

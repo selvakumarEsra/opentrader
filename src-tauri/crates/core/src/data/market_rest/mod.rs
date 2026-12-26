@@ -25,6 +25,7 @@ pub mod allowance;
 mod cache;
 mod catalog;
 mod corporate_actions;
+mod disk;
 pub mod economics;
 mod filings;
 mod fundamentals;
@@ -44,6 +45,8 @@ mod ticks;
 pub use aggs::{daily_series_on_disk, daily_stored, fetch_daily_aggs, fetch_minute_aggs, fetch_second_aggs, fetch_second_tail, probe_oldest_bar};
 pub use cache::clear_market_data_cache;
 pub use series::{append_sessions, SessionBar};
+pub use disk::{disk_cache_usage, limit_disk_cache};
+pub(crate) use disk::written as written_to_disk;
 pub use catalog::init as init_symbol_catalog;
 pub(crate) use cache::rest_cache_root;
 pub use corporate_actions::{

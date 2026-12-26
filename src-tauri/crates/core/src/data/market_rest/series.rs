@@ -132,8 +132,9 @@ pub fn write_later(path: PathBuf, s: Series) {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, encode(&s)).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        let bytes = encode(&s);
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            super::disk::written(bytes.len());
         }
     });
 }

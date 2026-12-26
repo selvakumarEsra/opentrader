@@ -158,6 +158,11 @@ impl SessionCalendar {
         local.map_or(utc, |l| (l + self.open.min(0) as i64 * 60).min(utc))
     }
 
+    /// UNIX seconds of the exchange's midnight starting the date `d`.
+    pub fn midnight(&self, d: NaiveDate) -> Option<i64> {
+        Some(self.tz.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).earliest()?.timestamp())
+    }
+
     pub fn is_trading_day(&self, d: NaiveDate) -> bool {
         self.days[d.weekday().num_days_from_monday() as usize] && !self.closed.contains(&d)
     }
@@ -183,7 +188,8 @@ impl SessionCalendar {
     /// Up to `n` trading days ending at (and including) `end`, ascending.
     /// Stops at `FLOOR_YEAR` (deep look-backs come back shorter).
     pub fn trading_days_before(&self, end: NaiveDate, n: usize) -> Vec<NaiveDate> {
-        let mut out = Vec::with_capacity(n);
+        // No room reserved from `n`: it is a caller's number, the walk stops long before a large one.
+        let mut out = Vec::new();
         let mut cursor = end;
         while out.len() < n && cursor.year() >= FLOOR_YEAR {
             if self.is_trading_day(cursor) {

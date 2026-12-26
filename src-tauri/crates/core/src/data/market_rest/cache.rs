@@ -187,7 +187,9 @@ async fn write_day_cache(
         if let Some(parent) = path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
-        let _ = tokio::fs::write(&path, &json).await;
+        if tokio::fs::write(&path, &json).await.is_ok() {
+            super::disk::written(json.len());
+        }
     }
 }
 
