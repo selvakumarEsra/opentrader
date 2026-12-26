@@ -44,8 +44,9 @@ type StoreLike = {
  *  emitting Store's `resourceId` and therefore only fires in the SAME window —
  *  no use for cross-window sync. `emit`/`listen` are genuinely app-wide. */
 const CHANGE_EVENT = "kv://change";
-/** `from`, `write`: the window that sent it, and the number of its write of the key (see writeCount). */
-type ChangePayload = { key: string; value: string | null; from: string; write?: number };
+/** `quiet`: an account value kept for the next start; the windows save it without their owners re-reading it. `from`,
+ *  `write`: the window that sent it, and the number of its write of the key (see writeCount). */
+type ChangePayload = { key: string; value: string | null; quiet?: boolean; from: string; write?: number };
 /** This window, for as long as its page lives. */
 const WINDOW_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
@@ -122,13 +123,80 @@ function applyRemoteChange(payload: ChangePayload): void {
     if (mem.get(key) === value) return; // unchanged → our own set echo
     mem.set(key, value);
   }
-  notifyExternal(key, value);
+  if (!payload.quiet) notifyExternal(key, value);
+  notifyWrite(key, value);
 }
 
-/** @internal A key's new value written by another window (null: removed), as this window hears it: tests stand in for
- *  that window with it. The value must already be in the shared storage (browser build) or is taken as told (store). */
-export function applyOtherWindowChange(key: string, value: string | null): void {
-  applyRemoteChange({ key, value, from: "other-window" });
+// ── Account sync (data/cloud-sync) ──────────────────────────────────────────
+// The sync runs in one window: it hears every change the user makes, in that window or another one (through the
+// cross-window event above), and puts the account's values in place without hearing them back.
+type WriteCb = (key: string, value: string | null) => void;
+const writeSubs = new Set<WriteCb>();
+
+/** Calls `cb` on every change of a key made in the app (this window or another one), not on `applyFromSync`'s.
+ *  Returns the unsubscribe. */
+export function onWrite(cb: WriteCb): () => void {
+  writeSubs.add(cb);
+  return () => writeSubs.delete(cb);
+}
+
+function notifyWrite(key: string, value: string | null): void {
+  for (const cb of [...writeSubs]) {
+    try { cb(key, value); } catch (e) { console.error(`[kv] write subscriber error for ${key}`, e); }
+  }
+}
+
+/** Puts a value from the account (null: removes the key): saved and sent to the other windows like a change, and
+ *  the key's owner re-reads it, but `onWrite` does not hear it. `atStart`: only saved, for the app's next start (a
+ *  panel opened on another computer does not open here). */
+export function applyFromSync(key: string, value: string | null, atStart = false): void {
+  if (useStore) {
+    if (value === null ? !mem.has(key) : mem.get(key) === value) return;
+    if (value === null) mem.delete(key);
+    else mem.set(key, value);
+    if (atStart) quietPending.add(key);
+    else quietPending.delete(key);
+    queueWrite(key, value);
+  } else {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch (e) {
+      console.error(`[kv] persist failed for ${key}`, e);
+      return;
+    }
+  }
+  if (!atStart) notifyExternal(key, value);
+}
+
+/**
+ * Web version: follows the changes the browser's other tabs make to the keys `follow` accepts (they share the page
+ * storage), like the desktop app's windows follow each other. Returns what stops it.
+ */
+export function followOtherTabs(follow: (key: string) => boolean): () => void {
+  if (useStore || typeof window === "undefined") return () => {};
+  const onStorage = (e: StorageEvent): void => {
+    if (e.storageArea !== localStorage || !e.key || !e.key.startsWith(PREFIX) || !follow(e.key)) return;
+    notifyExternal(e.key, e.newValue);
+    notifyWrite(e.key, e.newValue);
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+/** Every saved key of the app ("ot:…"). */
+export function keys(): string[] {
+  if (useStore) return [...mem.keys()].filter((k) => k.startsWith(PREFIX));
+  const out: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(PREFIX)) out.push(k);
+    }
+  } catch {
+    /* unavailable */
+  }
+  return out;
 }
 
 // ── Write coalescing ────────────────────────────────────────────────────────
@@ -140,6 +208,7 @@ export function applyOtherWindowChange(key: string, value: string | null): void 
 const FLUSH_DELAY = 120; // ms trailing debounce
 const FLUSH_MAX_WAIT = 600; // ms hard cap measured from the first queued write
 const pending = new Map<string, string | null>(); // latest value per key; null = delete
+const quietPending = new Set<string>(); // pending keys put by the account sync for the next start
 const writeCount = new Map<string, number>(); // this window's writes of each key, to tell its latest one's echo
 
 /** Queue this window's new value of `key` (null: removed) for the store and the other windows. */
@@ -163,7 +232,7 @@ function flushPending(): Promise<void> {
   if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
   const writes: Promise<unknown>[] = [];
   for (const [key, value] of pending) {
-    broadcast?.({ key, value, from: WINDOW_ID, write: writeCount.get(key) });
+    broadcast?.({ key, value, from: WINDOW_ID, write: writeCount.get(key), ...(quietPending.has(key) && { quiet: true }) });
     if (value === null) {
       if (store) writes.push(store.delete(key).catch((e) => console.error(`[kv] remove failed for ${key}`, e)));
     } else {
@@ -171,6 +240,7 @@ function flushPending(): Promise<void> {
     }
   }
   pending.clear();
+  quietPending.clear();
   return Promise.all(writes).then(() => undefined);
 }
 
@@ -261,11 +331,15 @@ export function setItem(key: string, value: string): void {
   if (useStore) {
     if (mem.get(key) === value) return; // idempotent: skip redundant write + broadcast
     mem.set(key, value); // synchronous: reads see it immediately
+    quietPending.delete(key);
     queueWrite(key, value); // durable write + broadcast are coalesced (see flushPending)
+    notifyWrite(key, value);
     return;
   }
   try {
+    if (writeSubs.size && localStorage.getItem(key) === value) return;
     localStorage.setItem(key, value);
+    notifyWrite(key, value);
   } catch (e) {
     console.error(`[kv] persist failed for ${key}`, e);
   }
@@ -276,11 +350,15 @@ export function removeItem(key: string): void {
   if (useStore) {
     if (!mem.has(key)) return; // idempotent: nothing to remove
     mem.delete(key);
+    quietPending.delete(key);
     queueWrite(key, null); // coalesced delete + broadcast (see flushPending)
+    notifyWrite(key, null);
     return;
   }
   try {
+    if (writeSubs.size && localStorage.getItem(key) === null) return;
     localStorage.removeItem(key);
+    notifyWrite(key, null);
   } catch (e) {
     console.error(`[kv] remove failed for ${key}`, e);
   }

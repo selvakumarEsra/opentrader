@@ -15,17 +15,12 @@ vi.stubGlobal("localStorage", {
   key: (i: number) => [...stored.keys()][i] ?? null,
   get length() { return stored.size; },
 });
-vi.mock("../../../components/Dialogs", () => ({ showConfirm: vi.fn() }));
+vi.mock("../../../components/Dialogs", () => ({ showConfirm: vi.fn(), showChoice: vi.fn(() => () => {}) }));
 const { createSavedLayouts } = await import("../saved-layouts");
 const { scopeKeys, viewKeyOf } = await import("../../drawings/drawing-store");
 
 const store = await import("../../../data/layout-store");
 const kv = await import("../../../data/kv");
-/** Another window (or computer) saves `value` under `key`: stored, and heard here. */
-const otherWindow = (key: string, value: string) => {
-  stored.set(key, value);
-  kv.applyOtherWindowChange(key, value);
-};
 
 const { defaultLayoutSync } = await import("../../chart/layout-sync");
 
@@ -119,7 +114,7 @@ describe("saved layout opened in another tab", () => {
         drawings: { [`p:pane-9-old:${SYMBOL}`]: [line("own")], [`l:tab-9-old:${SYMBOL}`]: [line("in_layout")], [SYMBOL]: [line("all")] },
       },
     }];
-    otherWindow("ot:layouts", JSON.stringify(saved));
+    kv.applyFromSync("ot:layouts", JSON.stringify(saved));
     t.open("tab-2", "layout-old");
     expect(t.shown("tab-2")).toEqual(["own", "in_layout", "all"]);
     expect(t.layouts.layoutDirty()).toBe(false);
