@@ -153,7 +153,7 @@ verifies:
 <!-- id: REQ-INHUB-007 -->
 ## A data plugin that cannot answer MUST give way to the hub for an Indian symbol
 
-A data plugin serving an Indian exchange still comes first. When its answer for a chart's bars, scroll-back or the
+A data plugin serving an Indian exchange still comes first. When its answer for a chart's bars, scroll-back, the symbol's session or details, or the
 panel's snapshot fails (its broker login failed), or has no bars or no price, or does not answer within 8 seconds, and the hub serves the
 symbol, the hub answers instead, so the chart is never empty while the hub has the bars. Without the hub, the plugin's answer and its
 error stand as before.
@@ -162,6 +162,8 @@ implementations:
   - src-tauri/src/hub_market.rs:keep_plugin
   - src-tauri/src/hub_market.rs:keep_plugin_snapshot
   - src-tauri/src/hub_market.rs:plugin_first
+  - src-tauri/src/hub_market.rs:plugin_answer
+  - src-tauri/src/commands/ticker.rs:get_symbol_session
   - src-tauri/src/commands/history.rs:get_daily_history
   - src-tauri/src/commands/ticker.rs:get_ticker_snapshot
 

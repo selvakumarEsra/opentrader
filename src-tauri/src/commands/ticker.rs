@@ -16,7 +16,9 @@ use tauri::{AppHandle, State};
 pub async fn get_ticker_info(app: AppHandle, provider: State<'_, Provider>, symbol: String) -> Result<TickerInfo, String> {
     // A data plugin's symbol (plugins/data.rs), here and in the commands below.
     if let Some(r) = plugin::route(&app, &symbol) {
-        return plugin::ticker_info(&app, &r).await;
+        if let Some(done) = hub::plugin_answer(plugin::ticker_info(&app, &r), hub::route(&app, &symbol).is_some()).await {
+            return done;
+        }
     }
     // An Indian symbol of the owner's hub, when no plugin serves it (specs/india-hub-market.md), here and below.
     if let Some(h) = hub::route(&app, &symbol) {
@@ -32,8 +34,11 @@ pub async fn get_ticker_info(app: AppHandle, provider: State<'_, Provider>, symb
 #[tauri::command]
 #[specta::specta]
 pub async fn get_symbol_session(app: AppHandle, provider: State<'_, Provider>, symbol: String) -> Result<SymbolSession, String> {
+    // The chart reads the session before its bars: a plugin that cannot answer must not hold it (REQ-INHUB-007).
     if let Some(r) = plugin::route(&app, &symbol) {
-        return plugin::session(&app, &r).await;
+        if let Some(done) = hub::plugin_answer(plugin::session(&app, &r), hub::route(&app, &symbol).is_some()).await {
+            return done;
+        }
     }
     if let Some(h) = hub::route(&app, &symbol) {
         return Ok(hub::session(&h));

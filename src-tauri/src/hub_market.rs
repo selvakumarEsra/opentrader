@@ -251,6 +251,15 @@ pub async fn plugin_first<T>(answer: impl std::future::Future<Output = Result<Ve
     keep_plugin(answer, hub_serves)
 }
 
+/// The plugin's answer about a symbol (its details, its session), given at most `PLUGIN_WAIT` when the hub serves the
+/// symbol: `None` (ask the hub) when it fails or takes longer (REQ-INHUB-007).
+pub async fn plugin_answer<T>(answer: impl std::future::Future<Output = Result<T, String>>, hub_serves: bool) -> Option<Result<T, String>> {
+    if !hub_serves {
+        return Some(answer.await);
+    }
+    tokio::time::timeout(PLUGIN_WAIT, answer).await.ok().and_then(|a| a.ok()).map(Ok)
+}
+
 /// The plugin's snapshot, given at most `PLUGIN_WAIT` when the hub serves the symbol, then `keep_plugin_snapshot`'s choice.
 pub async fn plugin_snapshot_first(answer: impl std::future::Future<Output = Result<Snapshot, String>>, hub_serves: bool) -> Option<Result<Snapshot, String>> {
     let answer = if hub_serves { tokio::time::timeout(PLUGIN_WAIT, answer).await.unwrap_or_else(|_| Err("plugin did not answer in time".into())) } else { answer.await };
@@ -526,6 +535,11 @@ mod tests {
         assert!(plugin_first(never, true).await.is_none());
         let ready = async { Ok(vec![Candle { time: 1.0, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0 }]) };
         assert!(matches!(plugin_first(ready, true).await, Some(Ok(b)) if b.len() == 1));
+        // A symbol's details or session: a failing or silent plugin gives way, an answer is kept.
+        assert!(plugin_answer(std::future::pending::<Result<u8, String>>(), true).await.is_none());
+        assert!(plugin_answer(async { Err::<u8, String>("Kite login".into()) }, true).await.is_none());
+        assert!(matches!(plugin_answer(async { Ok::<u8, String>(7) }, true).await, Some(Ok(7))));
+        assert!(matches!(plugin_answer(async { Err::<u8, String>("x".into()) }, false).await, Some(Err(_))));
     }
 
     // specs/india-hub-market.md REQ-INHUB-001.A1, A2
