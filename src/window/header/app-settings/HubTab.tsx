@@ -2,13 +2,83 @@
  * Settings > Market data hub (specs/fundamentals-view.md REQ-FUND-VIEW-001): the owner's hub address and access
  * token, for the company page's fundamentals. The token goes to the OS keychain; the page sees only its last 4
  * characters.
+ *
+ * Account (specs/hub-sign-in.md): sign-in to the hub, whose session replaces the pasted token while signed in
+ * (REQ-HSI-008), and what the hub granted (REQ-HSI-006). The browser version has no address and no pasted token:
+ * its web server holds the session.
  */
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { commands, type HubStatus } from "../../../bindings";
 import { hubAddressOk } from "../../../data/company-page";
+import { cancelHubSignIn, HUB_CANCELLED, hubAccountView, hubSession, hubSignIn, hubSignOut, hubSigningIn, initHubSession, isHubWeb } from "../../../data/hub/session";
 import { translateWith } from "../../../i18n/translator";
 import { Section } from "./parts";
 import { settings, setSettings } from "./store";
+
+/** Sign in / out and the account (REQ-HSI-001, REQ-HSI-004, REQ-HSI-006). */
+export function HubAccount() {
+  const [error, setError] = createSignal<string | null>(null);
+  void initHubSession().catch(() => {});
+  const web = isHubWeb();
+  const addressSet = () => web || hubAddressOk(settings.hubAddress);
+  const signedIn = () => {
+    const v = view();
+    return v.kind === "signed-in" ? v : false;
+  };
+  const signIn = async () => {
+    setError(null);
+    try {
+      await hubSignIn();
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      if (m !== HUB_CANCELLED) setError(m);
+    }
+  };
+  const view = () => hubAccountView(hubSession(), addressSet());
+  return (
+    <Section label="ACCOUNT">
+      <Switch>
+        <Match when={view().kind === "address-needed"}>
+          <span class="app-settings-note" data-name="hub-address-needed">Set the market data hub address to sign in.</span>
+        </Match>
+        <Match when={view().kind === "signed-out"}>
+          <span class="app-settings-hub-row">
+            <button type="button" class="app-settings-btn" data-name="hub-sign-in" onClick={() => void signIn()}>
+              {hubSigningIn() ? "Sign in again" : "Sign in"}
+            </button>
+            <Show when={hubSigningIn()}>
+              <span>Continue in your browser.</span>
+              <button type="button" class="app-settings-btn" data-name="hub-sign-in-cancel" onClick={cancelHubSignIn}>Cancel</button>
+            </Show>
+          </span>
+          <Show when={error() ?? hubSession().message}>{(m) => <span class="app-settings-field-error" data-name="hub-sign-in-error">{m()}</span>}</Show>
+        </Match>
+        <Match when={signedIn()}>
+          {(v) => (
+            <>
+              <span class="app-settings-hub-row" data-name="hub-account">
+                <span>{translateWith("Signed in as {0}", v().who)}</span>
+                <button type="button" class="app-settings-btn" data-name="hub-sign-out" onClick={() => void hubSignOut()}>Sign out</button>
+              </span>
+              <Show when={v().untilClose}>
+                <span class="app-settings-note" data-name="hub-not-persisted">Signed in until the app closes</span>
+              </Show>
+              <ul class="app-settings-hub-scopes">
+                <For each={v().features}>
+                  {(f) => (
+                    <li data-name={`hub-scope-${f.scope}`} data-granted={f.granted ? "yes" : "no"}>
+                      <span>{f.label}</span>: <span>{f.granted ? "granted" : "ask your hub admin"}</span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </>
+          )}
+        </Match>
+      </Switch>
+    </Section>
+  );
+}
 
 const TEST_TEXT: Record<string, string> = {
   ok: "Connected",
@@ -52,6 +122,13 @@ export function HubTab() {
     setTest(await commands.hubTest(settings.hubAddress));
   };
 
+  if (isHubWeb()) {
+    return (
+      <div class="app-settings-network app-settings-hub">
+        <HubAccount />
+      </div>
+    );
+  }
   return (
     <div class="app-settings-network app-settings-hub">
       <Section label="ADDRESS">
@@ -70,12 +147,13 @@ export function HubTab() {
           </Show>
         </label>
       </Section>
+      <HubAccount />
       <Section label="ACCESS TOKEN">
         <Show
           when={status().tokenSet && !replacing()}
           fallback={
             <label class="app-settings-field">
-              <span class="app-settings-field-label">Token with read access</span>
+              <span class="app-settings-field-label">Token with read access (used while signed out)</span>
               <span class="app-settings-hub-row">
                 <input class="app-settings-input" type="password" autocomplete="off" data-name="hub-token" value={token()} onInput={(e) => setToken(e.currentTarget.value)} />
                 <button type="button" class="app-settings-btn" disabled={!token().trim()} onClick={() => void saveToken()}>Save</button>

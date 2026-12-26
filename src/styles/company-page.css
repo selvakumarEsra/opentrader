@@ -194,6 +194,8 @@
 
 .app-settings-hub-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .app-settings-hub-test.is-ok { color: var(--ot-teal-400); }
+.app-settings-hub-scopes { margin: 8px 0 0; padding-inline-start: 18px; }
+.app-settings-hub-scopes li[data-granted="no"] { color: var(--ot-text-secondary, inherit); }
 .app-settings-hub-test.is-token_rejected,
 .app-settings-hub-test.is-unreachable { color: var(--ot-red-400); }
 

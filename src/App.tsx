@@ -120,6 +120,7 @@ import { replayBroker } from "./data/trading/replay-broker";
 import { pluginBroker } from "./data/trading/plugin-broker";
 import { commands, events } from "./bindings";
 import { settings } from "./window/header/app-settings/store";
+import { initHubSession } from "./data/hub/session";
 import { recoverPluginSymbols, refreshPluginSessions } from "./data/session/symbol-sessions";
 import { servedExchanges } from "./data/plugin-exchanges";
 import { forgetUnknownSymbols } from "./data/unknown-symbols";
@@ -215,6 +216,8 @@ function App() {
         /* the web build has no hub: its symbols stay on the gateway */
       });
   });
+  // The hub session (specs/hub-sign-in.md): read once, then followed across the windows.
+  void initHubSession().catch(() => {});
 
   // ── Multi-tab shell ───────────────────────────────────────────────────
   // The active tab's fields back the accessor/setter pairs below, so the

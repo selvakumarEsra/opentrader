@@ -16,6 +16,13 @@ function zoneLabels(): string[] {
 
 
 const GROUPS: Record<string, string[]> = {
+  "Settings > Market data hub, the hub sign-in's messages (src-tauri/crates/core/src/hub_oauth.rs, hub_session.rs)": [
+    "This address is not a market data hub",
+    "The sign-in answer doesn't match. Try again.",
+    "The sign-in did not complete.",
+    "Your hub session ended. Sign in again.",
+    "Set the market data hub address first.",
+  ],
   "symbol search, the spread operator buttons (data/spread-symbol.ts SPREAD_OPERATORS)": [
     "Division",
     "Subtraction",
