@@ -16,6 +16,16 @@ function zoneLabels(): string[] {
 
 
 const GROUPS: Record<string, string[]> = {
+  "data/cloud-sync/hub.ts and engine.ts, account sync's own messages in Settings > Sync (the hub's are shown as it wrote them)": [
+    "The hub could not be reached. Sync tries again in a minute.",
+    "Sign in to the hub again to keep syncing.",
+    "This account has no sync access on the hub. Ask your hub admin.",
+    "The account's synced copy is full.",
+    "The hub asks to wait before syncing again.",
+    "The hub is unavailable. Sync tries again in a minute.",
+    "The hub refused the request.",
+    "Another computer changed some of these keys.",
+  ],
   "Settings > Market data hub, the hub sign-in's messages (src-tauri/crates/core/src/hub_oauth.rs, hub_session.rs)": [
     "This address is not a market data hub",
     "The sign-in answer doesn't match. Try again.",

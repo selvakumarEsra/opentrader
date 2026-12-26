@@ -80,6 +80,8 @@ pub struct HubAuth {
 #[serde(rename_all = "camelCase")]
 struct View {
     signed_in: bool,
+    /// The hub's id of the user (`sub`), for account sync's state (ASYNC-DOC).
+    user_id: Option<String>,
     email: Option<String>,
     name: Option<String>,
     scopes: Vec<String>,
@@ -288,6 +290,7 @@ fn view_of(s: Option<&WebSession>) -> View {
         None => View::default(),
         Some(s) => View {
             signed_in: true,
+            user_id: Some(s.user.sub.clone()).filter(|u| !u.is_empty()),
             email: Some(s.user.email.clone()).filter(|e| !e.is_empty()),
             name: Some(s.user.name.clone()).filter(|n| !n.is_empty()),
             scopes: s.scope.locked().split_whitespace().map(str::to_string).collect(),
@@ -353,6 +356,8 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
     };
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let ct = resp.headers().get(header::CONTENT_TYPE).cloned();
+    // A hub refusal's wait (429, 503): account sync waits for it (ASYNC-DOC REQ-ASYNC-014).
+    let retry_after = resp.headers().get(header::RETRY_AFTER).cloned();
     let bytes = match resp.bytes().await {
         Ok(b) => b,
         Err(_) => return hub_error(StatusCode::BAD_GATEWAY, "unreachable", "hub not reachable"),
@@ -361,6 +366,9 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
     *r.status_mut() = status;
     if let Some(ct) = ct {
         r.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    if let Some(ra) = retry_after {
+        r.headers_mut().insert(header::RETRY_AFTER, ra);
     }
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
@@ -382,6 +390,7 @@ mod tests {
         valid: Mutex<String>,
         scope: Mutex<String>,
         market_auth: Mutex<Vec<String>>,
+        sync_calls: Mutex<Vec<String>>,
     }
 
     async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
@@ -429,6 +438,19 @@ mod tests {
                     } else {
                         hub_error(StatusCode::UNAUTHORIZED, "token_revoked", "x")
                     }
+                }),
+            )
+            .route(
+                "/app/v1/sync",
+                any(|State(s): State<Arc<Stub>>, method: Method, headers: HeaderMap, body: String| async move {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                    s.sync_calls.locked().push(format!("{method} {auth} {body}"));
+                    if method == Method::POST {
+                        let mut r = (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({"code": "RATE_LIMITED", "error": "Daily writes used up.", "ref": "r"}))).into_response();
+                        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("3600"));
+                        return r;
+                    }
+                    Json(serde_json::json!({"rev": 0, "epoch": 0})).into_response()
                 }),
             )
             .with_state(s.clone());
@@ -583,5 +605,24 @@ mod tests {
         assert_eq!(r.status(), 200);
         assert_eq!(*stub.market_auth.locked(), ["Bearer mdh_live_access0", "Bearer mdh_live_access1"]);
         assert!(matches!(auth.send(&HeaderMap::new(), |t| reqwest::Client::new().get(&url).bearer_auth(t)).await, Err(SendError::NoSession)));
+    }
+    // specs/account-sync.md REQ-ASYNC-001 (web build: sync through this server), REQ-ASYNC-014.A1 (Retry-After kept)
+    #[tokio::test]
+    async fn account_sync_goes_through_the_server() {
+        let (hub, stub) = stub_hub("rest:read sync:rw web").await;
+        let (origin, _auth, b) = web(&hub).await;
+        let cookie = sign_in(&origin, &b).await;
+        let v = b.get(format!("{origin}/hub-auth/session")).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+        assert!(v.contains("\"userId\":\"7\""), "{v}");
+        let r = b.post(format!("{origin}/hub/app/v1/sync")).header("cookie", &cookie).header("content-type", "application/json")
+            .body(r#"{"since":0,"epoch":0,"changes":[]}"#).send().await.unwrap();
+        assert_eq!(r.status(), 429);
+        assert_eq!(r.headers()["retry-after"], "3600");
+        let r = b.delete(format!("{origin}/hub/app/v1/sync")).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(*stub.sync_calls.locked(), [
+            r#"POST Bearer mdh_live_access0 {"since":0,"epoch":0,"changes":[]}"#.to_string(),
+            "DELETE Bearer mdh_live_access0 ".to_string(),
+        ]);
     }
 }

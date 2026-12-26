@@ -44,6 +44,8 @@ pub struct HubSessionView {
     pub signed_in: bool,
     /// The hub the session belongs to.
     pub address: Option<String>,
+    /// The hub's id of the user (`sub`): account sync keeps its state per user (ASYNC-DOC REQ-ASYNC-001).
+    pub user_id: Option<String>,
     pub email: Option<String>,
     pub name: Option<String>,
     /// The scopes the hub granted (REQ-HSI-006).
@@ -242,6 +244,7 @@ impl Hub {
             Some(s) => HubSessionView {
                 signed_in: true,
                 address: Some(s.address.clone()),
+                user_id: Some(s.user.sub.clone()).filter(|u| !u.is_empty()),
                 email: Some(s.user.email.clone()).filter(|e| !e.is_empty()),
                 name: Some(s.user.name.clone()).filter(|n| !n.is_empty()),
                 scopes: s.scope.locked().split_whitespace().map(str::to_string).collect(),
