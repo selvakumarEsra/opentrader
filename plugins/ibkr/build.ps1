@@ -44,7 +44,7 @@ $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 $entry = [ordered]@{
   id = $manifest.id; name = $manifest.name; version = $version; publisher = $manifest.publisher; description = $manifest.description
   provides = $manifest.provides; api = $manifest.api; platforms = $manifest.platforms; homepage = $manifest.homepage
-  url = "https://github.com/deepentropy/opentrader/releases/download/plugin-ibkr-v$version/ibkr-$version.zip"
+  url = "https://github.com/selvakumarEsra/opentrader/releases/download/plugin-ibkr-v$version/ibkr-$version.zip"
   sha256 = $sha; signature = (Get-Content "$zip.sig" -Raw).Trim()
 }
 $entry | ConvertTo-Json -Depth 4 | Out-File -Encoding utf8 "$dist\catalog-entry.json"

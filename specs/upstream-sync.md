@@ -194,6 +194,24 @@ upstream's. Upstream's catalog entries and bumps for IBKR and MetaTrader 5 (dacd
 upstream's signatures and cannot install: today's ibkr 0.5.0 and mt5 0.3.0 entries point at upstream's zips. Each
 catalog entry points at a package released in selvakumarEsra/opentrader, with the checksum and signature of that
 package as the fork's workflow made them. An entry whose package is not fork-signed is left out of the catalog.
+The repository's `plugins/catalog.json` no longer lists upstream's ibkr and mt5 packages; the app's release merges the
+catalog from its plugin jobs' entries (REQ-UPS-011 adds IBKR and MT5 back) and `scripts/check-plugin-catalog.mjs`
+checks every entry's address, checksum and signature against `tauri.conf.json`'s pubkey before the catalog is
+uploaded: one failure fails the release before it is published.
+
+implementations:
+  - plugins/catalog.json
+  - scripts/check-plugin-catalog.mjs:catalogProblems
+  - scripts/check-plugin-catalog.mjs:minisignProblem
+  - .github/workflows/release.yml
+  - src-tauri/src/app_update.rs:verify_with
+
+verifies:
+  - src/release/__tests__/plugin-catalog.test.ts:every catalog url is a download of a selvakumarEsra/opentrader release
+  - src/release/__tests__/plugin-catalog.test.ts:checks a package's checksum and its signature against the release key
+  - src/release/__tests__/plugin-catalog.test.ts:refuses a package signed with upstream's key: the fork's release key is another
+  - src/release/__tests__/plugin-workflows.test.ts:checks the plugin catalog before uploading it
+  - src-tauri/src/app_update.rs:a_package_signed_with_upstreams_key_is_refused
 
 **Acceptance**
 <!-- id: REQ-UPS-010.A1 -->
@@ -212,6 +230,24 @@ Upstream's IBKR workflow (ef9b8beb) is reworked for the fork, like `plugin-moomo
 program on a Windows runner, signs the package with the fork's release key from the repository's secrets, and
 releases it, its `.sig`, checksums and catalog entry to selvakumarEsra/opentrader only. The MT5 plugin is built,
 signed and released by a GitHub workflow of the same kind (owner decision, 26/12/2026), never packaged by hand.
+`plugin-ibkr.yml` and `plugin-mt5.yml` follow `plugin-moomoo.yml` (tag, app-release call and manual run; the secrets
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; `plugins/package.py` for the catalog entry), but
+fail at once without the signing secrets instead of packaging unsigned. The MT5 run installs a portable MetaTrader 5
+terminal on the runner for its MetaEditor (`plugins/mt5/build.ps1 -Include … -NoSign`). The app's release calls both,
+so its catalog lists their packages.
+
+implementations:
+  - .github/workflows/plugin-ibkr.yml
+  - .github/workflows/plugin-mt5.yml
+  - .github/workflows/release.yml
+  - plugins/package.py:catalog_entry
+  - plugins/mt5/build.ps1
+  - plugins/ibkr/build.ps1
+
+verifies:
+  - src/release/__tests__/plugin-workflows.test.ts:signs with the fork's release key from the secrets, and fails without it before packaging
+  - src/release/__tests__/plugin-workflows.test.ts:releases only in selvakumarEsra/opentrader
+  - src/release/__tests__/plugin-workflows.test.ts:adds the IBKR and MT5 packages to the release, in the fork only, and waits for them
 
 **Acceptance**
 <!-- id: REQ-UPS-011.A1 -->

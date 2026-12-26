@@ -1,0 +1,159 @@
+name: Plugin mt5
+
+# Builds the MetaTrader 5 plugin (plugins/mt5) on a Windows runner: installs a MetaTrader 5 terminal there for its
+# MetaEditor, compiles the Expert Advisor and zips it with the manifest (plugins/mt5/build.ps1), signs the zip with the
+# app's release key and releases it to OUR repository, selvakumarEsra/opentrader, never to upstream
+# deepentropy/opentrader: the release job runs only there and names it. The package is never made by hand.
+#   - On a pushed tag plugin-mt5-v<version> (git tag plugin-mt5-v0.4.1 && git push origin plugin-mt5-v0.4.1): the
+#     GitHub Release of the tag in selvakumarEsra/opentrader with the zip, its .sig, the catalog entry and SHA256SUMS.
+#     The version must match plugins/mt5/opentrader-plugin.json.
+#   - Called by the app's Release workflow (release.yml) with its release tag v<app version>: the same files, and
+#     mt5-SHA256SUMS, uploaded to that (draft) release, whose plugin catalog then lists the package.
+#   - Manual run (Actions tab -> "Run workflow"): the files as workflow artifacts only.
+#
+# Outputs: mt5-<version>.zip (the catalog's package), mt5-<version>.zip.sig and catalog-entry-mt5-windows.json. The
+# secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the app's release key) are required:
+# without them the run fails before packaging, so nothing unsigned reaches a release or the catalog. Each file gets a
+# build provenance attestation (gh attestation verify <file> -R selvakumarEsra/opentrader). A tag with a "-"
+# (plugin-mt5-v0.5.0-beta.1) is a prerelease.
+on:
+  push:
+    tags: ['plugin-mt5-v*']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'The app release (v<version>) the plugin files are added to'
+        type: string
+        required: true
+
+env:
+  # The plugin's own tag (plugin-mt5-v<version>) on a push of it; empty when called or run by hand.
+  TAG: ${{ !inputs.release_tag && github.ref_type == 'tag' && startsWith(github.ref_name, 'plugin-mt5-v') && github.ref_name || '' }}
+  # The release the files go to: the app's when called, else the plugin's tag.
+  RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && startsWith(github.ref_name, 'plugin-mt5-v') && github.ref_name) || '' }}
+  # Where releases go: our repository, not upstream.
+  RELEASE_REPO: selvakumarEsra/opentrader
+  # The MetaTrader 5 terminal installed on the runner (its MetaEditor compiles the Expert Advisor).
+  MT5_SETUP: https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe
+  MT5_DIR: C:\Program Files\MetaTrader 5
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write          # build provenance attestations
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: plugins/mt5
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      # The catalog takes only packages signed with the app's release key: no key, no build.
+      - name: Check signing secrets
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: the mt5 package cannot be signed, nothing is released."; exit 1
+          fi
+
+      - name: Check version
+        run: |
+          version=$(node -p "require('./opentrader-plugin.json').version")
+          if [ -n "$TAG" ] && [ "$TAG" != "plugin-mt5-v$version" ]; then
+            echo "::error::Tag $TAG does not match the plugin version $version (expected plugin-mt5-v$version)"; exit 1
+          fi
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      # A portable terminal: its MQL5 folder (with Include\Trade\Trade.mqh) is unpacked next to it on its first start.
+      - name: Install MetaTrader 5
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          Invoke-WebRequest -Uri $env:MT5_SETUP -OutFile mt5setup.exe
+          Start-Process -FilePath .\mt5setup.exe -ArgumentList "/auto" -Wait
+          $deadline = (Get-Date).AddMinutes(10)
+          while (-not (Test-Path "$env:MT5_DIR\MetaEditor64.exe") -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5 }
+          if (-not (Test-Path "$env:MT5_DIR\MetaEditor64.exe")) { throw "MetaTrader 5 did not install" }
+          Get-Process terminal64 -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Process -FilePath "$env:MT5_DIR\terminal64.exe" -ArgumentList "/portable"
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not (Test-Path "$env:MT5_DIR\MQL5\Include\Trade\Trade.mqh") -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5 }
+          Get-Process terminal64 -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not (Test-Path "$env:MT5_DIR\MQL5\Include\Trade\Trade.mqh")) { throw "The terminal has no MQL5\Include\Trade\Trade.mqh" }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          ./build.ps1 -MetaEditor "$env:MT5_DIR\MetaEditor64.exe" -Include "$env:MT5_DIR\MQL5" -NoSign
+
+      - name: Package
+        run: |
+          version=$(node -p "require('./opentrader-plugin.json').version")
+          zip="dist/mt5-$version.zip"
+          test -f "$zip"
+          rm -f dist/compile.log
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+          echo "Package: $zip"
+
+      - name: Sign
+        run: |
+          npx --yes @tauri-apps/cli@2.12.3 signer sign "$ZIP"
+          test -f "$ZIP.sig"
+          python ../package.py entry mt5 "$ZIP" windows > dist/catalog-entry-mt5-windows.json
+
+      - name: Attest
+        if: env.RELEASE_TAG != '' && github.repository == 'selvakumarEsra/opentrader'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: plugins/mt5/dist/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mt5-windows
+          path: plugins/mt5/dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    # Only in our repository: a copy of this workflow upstream (or in another fork) never releases.
+    if: github.repository == 'selvakumarEsra/opentrader' && (inputs.release_tag != '' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'plugin-mt5-v')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          pattern: mt5-*           # only the plugin's, also when called by the app's release
+          merge-multiple: true
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "$TAG" ]; then
+            # Into the app's release, which already exists (a draft) and is published by release.yml.
+            (cd dist && sha256sum * > mt5-SHA256SUMS && cat mt5-SHA256SUMS)
+            gh release upload "$RELEASE_TAG" -R "$RELEASE_REPO" --clobber dist/*
+            exit 0
+          fi
+          version="${TAG#plugin-mt5-v}"
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          prerelease=$([[ "$version" == *-* ]] && echo --prerelease || true)
+          # Never "Latest": the app's updater reads releases/latest/download/latest.json of the app's release.
+          if ! gh release view "$TAG" -R "$RELEASE_REPO" > /dev/null 2>&1; then
+            gh release create "$TAG" -R "$RELEASE_REPO" --verify-tag --latest=false $prerelease --title "MetaTrader 5 plugin $version" --notes \
+              "The MetaTrader 5 plugin $version (Windows). The app installs it from Settings > Plugins; or install mt5-$version.zip under Settings > Plugins > Install from file. See plugins/mt5/README.md."
+          fi
+          gh release upload "$TAG" -R "$RELEASE_REPO" --clobber dist/*

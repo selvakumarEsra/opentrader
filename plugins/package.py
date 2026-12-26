@@ -1,5 +1,5 @@
-"""The package of a data plugin (moomoo, zerodha, dhan), for the plugin release workflows
-(.github/workflows/plugin-moomoo.yml, plugin-india.yml).
+"""The package of a plugin (moomoo, zerodha, dhan, ibkr; the catalog entry of mt5's), for the plugin release
+workflows (.github/workflows/plugin-moomoo.yml, plugin-india.yml, plugin-ibkr.yml, plugin-mt5.yml).
 
     python plugins/package.py zip   PLUGIN BINARY PLATFORM OUT_DIR   # writes the program and the zip, prints the zip
     python plugins/package.py entry PLUGIN ZIP PLATFORM               # prints the catalog entry of a signed ZIP

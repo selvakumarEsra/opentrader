@@ -552,12 +552,6 @@ fn load_saved(app: &AppHandle, update: &Update) -> Option<Vec<u8>> {
 /// release's latest.json) with the updater public key of tauri.conf.json.
 /// Plugin packages are signed with the same key (plugins).
 pub(crate) fn verify(app: &AppHandle, bytes: &[u8], signature: &str) -> Result<(), String> {
-    let b64 = |s: &str| {
-        base64::engine::general_purpose::STANDARD
-            .decode(s.trim())
-            .map_err(|e| e.to_string())
-            .and_then(|v| String::from_utf8(v).map_err(|e| e.to_string()))
-    };
     let pubkey = app
         .config()
         .plugins
@@ -566,6 +560,17 @@ pub(crate) fn verify(app: &AppHandle, bytes: &[u8], signature: &str) -> Result<(
         .and_then(|u| u.get("pubkey"))
         .and_then(|k| k.as_str())
         .ok_or("no updater public key")?;
+    verify_with(pubkey, bytes, signature)
+}
+
+/// `verify` with the public key given (base64, as tauri.conf.json has it).
+fn verify_with(pubkey: &str, bytes: &[u8], signature: &str) -> Result<(), String> {
+    let b64 = |s: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(s.trim())
+            .map_err(|e| e.to_string())
+            .and_then(|v| String::from_utf8(v).map_err(|e| e.to_string()))
+    };
     let key = minisign_verify::PublicKey::decode(&b64(pubkey)?).map_err(|e| e.to_string())?;
     let signature = minisign_verify::Signature::decode(&b64(signature)?).map_err(|e| e.to_string())?;
     key.verify(bytes, &signature, true).map_err(|e| e.to_string())
@@ -929,6 +934,22 @@ pub async fn app_system_info() -> SystemInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ-UPS-010.A4: a package signed with upstream's key (its ibkr 0.5.0 signature) does not check against the
+    /// fork's release key, so the catalog install refuses it; one signed with the key it names checks.
+    #[test]
+    fn a_package_signed_with_upstreams_key_is_refused() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let fork_key = conf["plugins"]["updater"]["pubkey"].as_str().unwrap();
+        let upstream_sig = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRdGx6RUJ3cGVSM3ArZjdSYzNWMm00eGs3MlBMaFNrK0tSZGVzemZaaHEvdUVaM0dwK0RoeXpWcW0vL3ZLRkR5bmcweUxuS0hXR255VkI0MDlRMTJjSE1YaGNJWHVpb2c4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NDMxMDEwCWZpbGU6aWJrci0wLjUuMC56aXAKd1NGcmJKUDVWMXBGYWpFR0E4RnVFMlBpTW1uTGowV1JTa1hpcmxTSVU4TEJVVGF3U1hYMGZFVURXWE0zUkZra00xdHN3QXJheExYeE1yZlR2d1ZyREE9PQo=";
+        assert!(verify_with(fork_key, b"any package", upstream_sig).is_err());
+
+        // A throwaway key and a package `tauri signer sign` signed with it.
+        let test_key = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ3NUI0Q0UzQzNCNzBEOUMKUldTY0RiZkQ0MHhiMTNTbnQwZGYzZUg4ZTd0b2N0L3kvb0FnL3BEQ0txTndYSFl3cXplcHZNTHMK";
+        let test_sig = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTY0RiZkQ0MHhiMTk0Nk4rTVJlMFlTM2UxVTJoOUtBdWhRTyt2QzZBVnNydnUvNDh6eGxnVk9pMmU3L2UySlpYY1FSRUgyNVY4cWVHNVFDT0krelNzcE1tblQrbnMwYVFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Mjg3OTg4CWZpbGU6ZGVtby0xLjAuMC56aXAKOTcyL2VuL2lvWmh4akdZc2g2T2g1VFVmT29aRjgzZHRBMVhlUzFnMkVzTm9TYTRVV3ZDU3BrY0FqZXJiTTJSbnJXbHVvUHF1cWQrLzFNMTFnSUtoRFE9PQo=";
+        assert_eq!(verify_with(test_key, b"fixture plugin package\n", test_sig), Ok(()));
+        assert!(verify_with(fork_key, b"fixture plugin package\n", test_sig).is_err());
+    }
 
     const H: Duration = Duration::from_secs(60 * 60);
 
