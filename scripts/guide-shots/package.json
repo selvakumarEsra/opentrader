@@ -1,0 +1,9 @@
+{
+  "name": "opentrader-guide-shots",
+  "private": true,
+  "description": "Captures the hub site's user-guide screenshots in the browser version (see README.md)",
+  "type": "module",
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}
