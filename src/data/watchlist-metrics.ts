@@ -6,8 +6,9 @@
  *
  * A value belongs to the full symbol (specs/upstream-sync.md REQ-UPS-014): a US listing reads the app's US table by
  * its ticker, a symbol of an exchange a data plugin's screener market serves reads that market's table by its full
- * name, and any other (a hub symbol with no such market, futures, forex, a formula, a CSV series) has no value, so
- * NSE:INFY never shows NYSE:INFY's.
+ * name (an NSE or BSE listing reads the hub's India state when the hub serves India, specs/india-hub-market.md
+ * REQ-INHUB-014), and any other (a hub symbol with no such market, futures, forex, a formula, a CSV series) has no
+ * value, so NSE:INFY never shows NYSE:INFY's.
  */
 import { createEffect, onCleanup, untrack } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
@@ -22,6 +23,9 @@ export const RVOL_FIELD = "relative_volume_10d_calc";
 /** Field of a row's currency (the unit of its prices and amounts). */
 const CURRENCY_FIELD = "currency";
 const bare = (s: string) => (s.split(":").pop() ?? s).toUpperCase();
+/** The exchanges of the hub's India screener state. */
+const HUB_EXCHANGES = ["NSE", "BSE"];
+
 /** The US table: the app's own USA market (no plugin market key). */
 const US = "";
 
@@ -66,11 +70,16 @@ export function metricCurrencyOf(symbol: string): string | null {
 }
 
 /** The plugin screener markets and the exchanges their plugins serve (none outside the desktop app). */
-async function readMarkets(): Promise<Map<string, string>> {
+export async function readMarkets(): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   try {
     const [markets, status] = await Promise.all([commands.pluginScreenerMarkets(), commands.pluginsStatus()]);
     for (const m of markets as PluginMarket[]) {
+      // The hub's India market (specs/india-hub-market.md REQ-INHUB-014): NSE and BSE rows, by full ticker.
+      if (m.plugin === "hub") {
+        for (const e of HUB_EXCHANGES) if (!out.has(e)) out.set(e, m.key);
+        continue;
+      }
       const p = status.plugins.find((x) => x.manifest.id === m.plugin);
       for (const e of [p?.manifest.exchange, ...(p?.manifest.exchanges ?? [])]) if (e && !out.has(e.toUpperCase())) out.set(e.toUpperCase(), m.key);
     }
@@ -78,6 +87,18 @@ async function readMarkets(): Promise<Map<string, string>> {
     // No plugin markets: the US table only.
   }
   return out;
+}
+
+/** A table's scanned rows into `next` (field -> slot -> value): a row the table does not hold, or a value it has not,
+ *  leaves no value (the cell shows a dash). */
+export function takeRows(next: Record<string, Record<string, Value>>, columns: string[], market: string, rows: { s: string; d: unknown[] }[]): void {
+  for (const r of rows) {
+    const key = r.s.toUpperCase();
+    columns.forEach((f, i) => {
+      const v = r.d[i];
+      if (typeof v === "number" || (typeof v === "string" && v)) (next[f] ??= {})[slot(market, key)] = v;
+    });
+  }
 }
 
 /** Keep `fields` of `symbols` loaded while any field is asked for (call in a component: stops with it). */
@@ -103,13 +124,7 @@ export function useWatchlistMetrics(symbols: () => string[], fields: () => strin
       [...tables].map(async ([market, keys]) => {
         const tickers = [...keys];
         const res = await screenerScan({ columns, filter: [], sort: null, range: [0, tickers.length], tickers }, market || undefined).catch(() => null);
-        for (const r of res?.rows ?? []) {
-          const key = r.s.toUpperCase();
-          columns.forEach((f, i) => {
-            const v = r.d[i];
-            if (typeof v === "number" || (typeof v === "string" && v)) next[f][slot(market, key)] = v;
-          });
-        }
+        takeRows(next, columns, market, res?.rows ?? []);
       }),
     );
     setValues(reconcile(next));

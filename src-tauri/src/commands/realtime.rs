@@ -28,6 +28,8 @@ pub async fn set_chart_subscription(
     let owner = core::chart_owner(window.label(), &pane);
     // A data plugin's symbol streams from its plugin; the app's own live task drops the slot.
     let symbol = if crate::plugins::data::set_chart(&app, &owner, symbol.as_deref()) { None } else { symbol };
+    // A hub symbol's bid and ask: its snapshot, polled (specs/india-hub-market.md REQ-INHUB-008).
+    crate::hub_market::watch_chart(&app, &owner, symbol.as_deref());
     Ok(core::subscribe(&live, SubscribeMsg::SetChart { owner, symbol: core::live_symbol(symbol) }).await?)
 }
 
@@ -60,6 +62,8 @@ pub async fn set_level1_subscription(
 ) -> Result<(), String> {
     let owner = core::chart_owner(window.label(), &key);
     let symbols = crate::plugins::data::set_level1(&app, &owner, symbols);
+    // A hub symbol's level 1: its quote, read when the view opens and at each poll (REQ-INHUB-008).
+    crate::hub_market::watch_level1(&app, &owner, &symbols);
     Ok(core::subscribe(&live, SubscribeMsg::SetLevel1 { owner, symbols: core::live_symbols(symbols) }).await?)
 }
 

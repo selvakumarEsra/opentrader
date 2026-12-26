@@ -29,7 +29,7 @@
 import type { IndicatorRegistryEntry } from "lightweight-charts-indicators";
 import type { ChartContext, LogEntry } from "oakscriptjs/script";
 import * as scripts from "../../../data/oakscript-store";
-import { getOakEngine, OakEngineError } from "../../oakscript/engine";
+import { forgetOakRuns, getOakEngine, OakEngineError } from "../../oakscript/engine";
 import type { OakBar, OakCompiledMeta, OakSourceData, OakSymbolData } from "../../oakscript/engine-types";
 import { BUILTIN_SOURCES, externalSource } from "oakscriptjs";
 import type { StudyCalcContext } from "./indicator-layer";
@@ -81,6 +81,9 @@ type Run = {
   error: string | null;
   /** Why the last run calculated every bar instead of the newest ones (null: it did not). */
   fullRunReason: string | null;
+  /** Its study or chart went while it calculated: dropped once it ends, unless the study is calculated again first
+   *  (releaseUserScriptRuns). */
+  released: boolean;
 };
 
 type Runtime = {
@@ -182,6 +185,10 @@ async function runInWorker(rt: Runtime, run: Run, runKey: string, scriptId: stri
     run.error = err instanceof Error ? err.message : String(err);
     console.warn(`[oakscript] "${scriptId}" run failed:`, err instanceof Error ? err.message : err);
   } finally {
+    if (run.released && rt.runs.get(runKey) === run) {
+      rt.runs.delete(runKey);
+      forgetOakRuns([runKey]);
+    }
     // The result drawn meanwhile when the next calculation waits (or nothing waits).
     if (!run.pacer.done(performance.now() - startedAt) || structural) dispatchUpdated(scriptId, structural);
   }
@@ -210,10 +217,11 @@ function makeCalculate(scriptId: string): IndicatorRegistryEntry["calculate"] {
     const runKey = `${chartId ?? ""}|${studyId ?? ""}`;
     let run = rt.runs.get(runKey);
     if (!run) {
-      const made: Run = { key: null, result: null, resultSeries: null, pacer: null as never, shape: null, requests: noRequests(), error: null, fullRunReason: null };
+      const made: Run = { key: null, result: null, resultSeries: null, pacer: null as never, shape: null, requests: noRequests(), error: null, fullRunReason: null, released: false };
       made.pacer = new LivePacer<QueuedRun>((job) => void runInWorker(rt, made, runKey, scriptId, job), () => made.key);
       rt.runs.set(runKey, (run = made));
     }
+    run.released = false;
     // The result before stays while a run calculates on the same series (a live update, more history); on another
     // series it would be drawn on bars it was not calculated on (#308): the study shows loading instead.
     const kept = run.resultSeries === seriesOf(chart) ? run.result : null;
@@ -308,6 +316,28 @@ export function userScriptFullRunReason(scriptId: string): string | null {
   if (!rt) return null;
   for (const r of rt.runs.values()) if (r.fullRunReason !== null) return r.fullRunReason;
   return null;
+}
+
+/** The chart `chartId` has only `studies` left (none: it is closed): the runs of the others are dropped with their
+ *  results. A chart in a hidden tab, or with its studies hidden, still has them. */
+export function releaseUserScriptRuns(chartId: string, studies: readonly string[] = []): void {
+  const kept = new Set(studies.map((id) => `${chartId}|${id}`));
+  const gone: string[] = [];
+  for (const rt of runtimes.values()) {
+    for (const [key, run] of rt.runs) {
+      if (!key.startsWith(`${chartId}|`) || kept.has(key)) continue;
+      run.pacer.cancel();
+      if (!run.pacer.running) {
+        rt.runs.delete(key);
+        gone.push(key);
+        continue;
+      }
+      // Kept until it ends: the study added again meanwhile waits for it (one calculation at a time per study).
+      Object.assign(run, { key: null, result: null, resultSeries: null, shape: null, error: null, fullRunReason: null, released: true });
+    }
+  }
+  // Their live-update state (the last results kept for the deltas) goes with them.
+  forgetOakRuns(gone);
 }
 
 /** Editor-side hook: a script was deleted — drop its cached runtime so the

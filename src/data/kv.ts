@@ -184,6 +184,12 @@ export function followOtherTabs(follow: (key: string) => boolean): () => void {
   return () => window.removeEventListener("storage", onStorage);
 }
 
+/** @internal A key's new value written by another window (null: removed), as this window hears it: tests stand in for
+ *  that window with it. The value must already be in the shared storage (browser build) or is taken as told (store). */
+export function applyOtherWindowChange(key: string, value: string | null): void {
+  applyRemoteChange({ key, value, from: "other-window" });
+}
+
 /** Every saved key of the app ("ot:…"). */
 export function keys(): string[] {
   if (useStore) return [...mem.keys()].filter((k) => k.startsWith(PREFIX));

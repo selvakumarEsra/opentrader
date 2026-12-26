@@ -182,6 +182,15 @@ let resultVersionSeq = 0;
 /** A job before it is sent: the whole bars and accessor values (runOffThread sends what changed). */
 type StudyWork = Omit<StudyJob, 'id' | 'kind' | 'prev' | 'barsFrom' | 'data'> & { data: Record<string, unknown> };
 
+/** Margins of a study's scale on no scale: the pane's `pane` (reference), or the ones its script declares
+ *  (`scale_margins`) when it is over the series (`overSeries`: the reference applies a study's own margins there only;
+ *  specs/upstream-sync.md REQ-UPS-017.A4). */
+export function noScaleMargins(pane: { top: number; bottom: number }, entry: IndicatorRegistryEntry, overSeries: boolean): { top: number; bottom: number } {
+  const declared = (entry.metadata as { scaleMargins?: { top?: number; bottom?: number } } | undefined)?.scaleMargins;
+  if (!declared || !overSeries) return { top: pane.top, bottom: pane.bottom };
+  return { top: declared.top ?? pane.top, bottom: declared.bottom ?? pane.bottom };
+}
+
 /** What a worker calculation of a study was asked for: its bars, inputs and chart context (`chart`: the context's
  *  values, without the clock) before the data it reads. */
 export function studyJobKey(bars: ArrayLike<Bar>, inputsKey: string, chart: Record<string, unknown>): string {
@@ -1253,10 +1262,7 @@ export class IndicatorLayer {
   /** Margins of the study's scale on no scale: the pane's (reference), or the ones its script declares
    *  (`scale_margins`) when it is over the series (the reference applies a study's own margins there only). */
   private noScaleMargins(entry: IndicatorRegistryEntry): { top: number; bottom: number } {
-    const pane = this.chart.options().overlayPriceScales.scaleMargins;
-    const declared = (entry.metadata as { scaleMargins?: { top?: number; bottom?: number } } | undefined)?.scaleMargins;
-    if (!declared || !this.pricePane) return { top: pane.top, bottom: pane.bottom };
-    return { top: declared.top ?? pane.top, bottom: declared.bottom ?? pane.bottom };
+    return noScaleMargins(this.chart.options().overlayPriceScales.scaleMargins, entry, this.pricePane);
   }
 
   /** Pin a plot series to the entry's dedicated hidden scale when its

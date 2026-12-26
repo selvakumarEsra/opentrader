@@ -151,7 +151,7 @@ pub struct StateFile {
 }
 
 impl StateFile {
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         if self.version != STATE_VERSION {
             return Err(anyhow!("screener state version {} (app reads {STATE_VERSION})", self.version));
         }

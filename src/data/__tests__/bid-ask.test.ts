@@ -17,4 +17,14 @@ describe("bid and ask", () => {
     expect(bidAskFor("NASDAQ:AAPL")).toEqual({ time: 3000, bid: 10, ask: 10.2 });
     expect(bidAskFor("NASDAQ:MSFT")).toBeUndefined();
   });
+
+  // specs/india-hub-market.md REQ-INHUB-008.A1, A3: the hub's quote sends an empty side as 0: no Ask line, the Bid stays.
+  it("clears a side the hub's quote leaves empty", () => {
+    takeQuote("NSE:RELIANCE", { time: 1000, bid: 100.5, ask: 100.6 });
+    expect(bidAskFor("NSE:RELIANCE")).toEqual({ time: 1000, bid: 100.5, ask: 100.6 });
+    takeQuote("NSE:RELIANCE", { time: 2000, bid: 100.5, ask: 0 });
+    expect(bidAskFor("NSE:RELIANCE")).toEqual({ time: 2000, bid: 100.5, ask: null });
+    takeQuote("NSE:RELIANCE", { time: 3000, bid: 0, ask: 0 });
+    expect(bidAskFor("NSE:RELIANCE")).toEqual({ time: 3000, bid: null, ask: null });
+  });
 });

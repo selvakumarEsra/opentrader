@@ -16,7 +16,10 @@ export function takeQuote(symbol: string, q: BidAsk): void {
   const key = symbol.toUpperCase();
   const kept = quotes[key];
   if (kept && q.time > 0 && kept.time > q.time) return;
-  setQuotes(key, { time: q.time, bid: q.bid ?? kept?.bid ?? null, ask: q.ask ?? kept?.ask ?? null });
+  // A side sent as 0 or less is empty (the hub's quote leaves it so, specs/india-hub-market.md REQ-INHUB-008): no line
+  // and no label; a side not sent keeps its last value.
+  const side = (v: number | null | undefined, k: number | null | undefined) => (v == null ? (k ?? null) : v > 0 ? v : null);
+  setQuotes(key, { time: q.time, bid: side(q.bid, kept?.bid), ask: side(q.ask, kept?.ask) });
 }
 
 let started = false;
