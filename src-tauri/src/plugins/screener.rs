@@ -116,7 +116,7 @@ pub fn table_of(version: u32, a: &Answer, today: NaiveDate) -> Table {
     let refs: Vec<RefTicker> = a
         .rows
         .iter()
-        .map(|r| RefTicker { ticker: r.ticker.clone(), name: r.name.clone(), kind: r.kind.clone(), exchange: r.exchange.clone(), currency: a.currency.clone() })
+        .map(|r| RefTicker { ticker: r.ticker.clone(), name: r.name.clone(), kind: r.kind.clone(), exchange: r.exchange.clone(), currency: a.currency.clone(), market: "stocks".into(), primary: None })
         .collect();
     let n = a.rows.len();
     let mut num: HashMap<String, Vec<Option<f64>>> = HashMap::new();
