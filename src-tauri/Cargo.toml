@@ -73,6 +73,9 @@ futures-util = "0.3"
 keyring = { version = "3", features = ["windows-native"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+# The GUI test driver's web view snapshot (e2e_driver.rs, debug builds): already in the tree through the web view.
+objc2 = "0.6"
+block2 = "0.6"
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust"] }
 # OpenSSL built into the binary (HTTPS and the market stream go through native-tls): a binary linked to the build

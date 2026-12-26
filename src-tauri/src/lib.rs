@@ -8,6 +8,8 @@ mod local_model;
 mod app_update;
 mod commands;
 mod deep_link;
+#[cfg(debug_assertions)]
+mod e2e_driver;
 mod host;
 mod hub;
 #[cfg(test)]
@@ -344,6 +346,9 @@ pub fn run() {
             deep_link::init(app.handle());
             // The hub session saved by the last run (specs/hub-sign-in.md).
             hub_session::init(app.handle());
+            // The desktop GUI test's driver (debug builds, OPENTRADER_E2E_DRIVER; scripts/desktop-e2e).
+            #[cfg(debug_assertions)]
+            e2e_driver::init(app.handle());
             // The India screener state of the owner's hub, checked in the background (specs/india-hub-market.md).
             hub_screener::init(app.handle());
             alerts::init(app.handle());
