@@ -121,6 +121,9 @@ implementations:
   - src-tauri/crates/server/src/hub_auth.rs:sign_out
   - src-tauri/crates/server/src/main.rs:run_events
   - src/web/server.ts:signInAgain
+  - src/data/cloud-sync/index.ts:signOutOfHub
+  - src/window/shell/hub-sign-out.ts:signOutFromHub
+  - src/data/community/session.ts:signOut
 
 verifies:
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_003_a1_a_revoked_grant_ends_the_session_and_its_socket
@@ -129,6 +132,9 @@ verifies:
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_003_a3_sign_out_revokes_and_the_old_cookie_fails
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_003_a4_an_unreachable_hub_ends_a_session_only_after_its_grace
   - src/web/__tests__/sign-in-again.test.ts
+  - src/data/cloud-sync/__tests__/hub-sync-web.test.ts:signs out without asking when no synced data is in the browser, keeping the browser's own data
+  - src/data/cloud-sync/__tests__/hub-sync-web.test.ts:with sync on and synced watchlists, asks; cancel keeps all, confirm removes them and deletes nothing at the hub
+  - src/data/cloud-sync/__tests__/hub-sync-web.test.ts:the Community's sign-out takes the same flow
 
 **Acceptance**
 <!-- id: REQ-WEBB-003.A1 -->
@@ -141,6 +147,10 @@ verifies:
 - With the hub unreachable, an existing session keeps working until its next re-check fails for 15 minutes in a row; no new session can start.
 <!-- id: REQ-WEBB-003.A5 -->
 - With sync on and synced watchlists in the browser's storage, Sign out shows a confirmation; cancelling leaves the session and the stored data unchanged, and confirming leaves no synced data in the browser's storage and makes no delete request for the hub's copy.
+
+Note (27/12/2026): every Sign out of the web app (Settings > Sync, the Community's menu and Account view) is the one
+flow of account sync's sign-out (REQ-ASYNC-011, `signOutOfHub`). It asks only when synced data is in the browser (a
+sync state is stored, so sync was on here); without it, it signs out at once and removes nothing.
 
 <!-- id: REQ-WEBB-004 -->
 ## The web server MUST read Indian listings from the hub with its own hub token
@@ -164,6 +174,8 @@ verifies:
 **Acceptance**
 <!-- id: REQ-WEBB-004.A1 -->
 - With the hub configured, `get_daily_history` for `NSE:RELIANCE` reaches the stub hub's `/market/v1/bars` with the configured token; `NASDAQ:AAPL` reaches the stub gateway only.
+
+Note: the stub gateway is the core's `stub-gateway` feature (`gateway::use_stub`), on only in the server's tests.
 <!-- id: REQ-WEBB-004.A2 -->
 - Without a hub configured, an Indian symbol answers an error naming the missing hub, and no request for it goes to the OpenTrader gateway.
 <!-- id: REQ-WEBB-004.A3 -->
@@ -464,11 +476,14 @@ verifies:
 
 The hub deploys a pinned image (REQ-WEB-001), so a fork release tag `v<version>` (REQ-FORK-002) also builds the web
 image (`npm run build:web`, then the server's Dockerfile) for `linux/arm64`, the hub's platform, and publishes it to
-the fork's GitHub container registry as `opentrader-web:<version>`. A published version is never overwritten.
+the fork's GitHub container registry as `opentrader-web:<version>`. A published version is never overwritten. The
+build needs more than Node's default heap: the `build:web` script sets it (6 GiB) itself, so the same command builds on
+every platform and in the workflow.
 
 implementations:
   - .github/workflows/web-image.yml
   - .github/workflows/release.yml
+  - package.json
 
 verifies:
   - src/data/__tests__/web-build.test.ts
@@ -480,6 +495,8 @@ verifies:
 - Re-running the release workflow for a version whose image exists fails the image step and leaves the published image unchanged.
 <!-- id: REQ-WEBB-017.A3 -->
 - A failed image build leaves the app release a draft, as a failed plugin build does (REQ-FORK-002.A2).
+<!-- id: REQ-WEBB-017.A4 -->
+- `npm run build:web` completes on a computer whose Node has its default heap, with no `NODE_OPTIONS` set; the image workflow builds with that script.
 
 <!-- id: REQ-WEBB-018 -->
 ## A page opened on an old build MUST reload itself once
@@ -541,10 +558,12 @@ implementations:
   - src-tauri/crates/server/src/hub_auth.rs:proxy
   - src-tauri/crates/server/src/main.rs:CSP
   - src-tauri/crates/server/src/invoke.rs:set_chart_subscription
+  - src-tauri/crates/server/src/hub_stream.rs:stream
 
 verifies:
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_020_a1_a4_hub_calls_carry_the_users_token_and_stop_with_the_session
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_020_a3_indian_symbols_are_not_streamed_from_the_gateway
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_020_a3_the_stream_needs_stream_rt_after_the_sign_in_gate
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_002_a3_the_cookie_and_no_token_in_any_answer
 
 **Acceptance**

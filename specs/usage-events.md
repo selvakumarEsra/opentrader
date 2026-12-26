@@ -130,6 +130,7 @@ verifies:
   - src/data/__tests__/analytics.test.ts:A4 a repeated beta_screen_action once per 30 s; beta_screen_shown once per run and screen
   - src/data/__tests__/analytics.test.ts:A5 screener_changed with a field outside the screener catalogue is rejected
   - src/data/__tests__/usage-catalogue.test.ts:is the hub's file, when the hub checkout is next to this one
+  - src/data/__tests__/usage-catalogue.test.ts:names every screener field and column set the app's screener_changed events can carry
 
 **Acceptance**
 <!-- id: REQ-USEC-004.A1 -->

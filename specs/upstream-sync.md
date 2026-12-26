@@ -497,7 +497,8 @@ absent. Hub sign-in (HSI-DOC) is not upstream's and stays. The paid plan stays o
 unset). With community off, the community client sends nothing (`request` refuses before any fetch) and a session
 token saved by an earlier build is neither read from the credential store nor sent. Usage events go only to the
 owner's hub, opt-in and while signed in (USEC-DOC), never to upstream or an analytics service.
-The fork's market stream opens no TRADES (`trade:`) channels, which come with upstream's paid tier.
+The fork's market stream opens no TRADES (`trade:`) channels, which come with upstream's paid tier; nor does its
+stream entitlement check, which measures the bar and level 1 quote channels only.
 
 implementations:
   - src/data/community/api.ts:COMMUNITY_ENABLED
@@ -506,8 +507,10 @@ implementations:
   - src/data/community/session.ts:signIn
   - src/community-shared/post-thread.ts
   - src/data/analytics.ts:flush
+  - src-tauri/crates/core/src/data/provider/gateway.rs:stream_probe_channels
 
 verifies:
+  - src-tauri/crates/core/src/data/provider/gateway.rs:req_ups_015_the_stream_entitlement_check_opens_no_trades_channel
   - src/release/__tests__/upstream-hosts.test.ts:names no *.opentrader.markets host but api.opentrader.markets outside the gated spots
   - src/release/__tests__/upstream-hosts.test.ts:the release workflow's builds set no upstream host and leave community off
   - src/data/community/__tests__/community-off.test.ts:is off when unset or 0
@@ -526,6 +529,8 @@ verifies:
 - A dev build with `VITE_COMMUNITY_ENABLED=1` shows the Community tab.
 <!-- id: REQ-UPS-015.A5 -->
 - Over the run of A2, with usage events opted in, no request goes to `demo.opentrader.markets` or any `*.opentrader.markets` host other than `api.opentrader.markets`, while US charts still load from `api.opentrader.markets`.
+<!-- id: REQ-UPS-015.A6 -->
+- The stream entitlement check at start subscribes to `bar1m:`, `bar1s:` and `quote:` channels of its probe ticker and to no `trade:` channel; trades read as not granted.
 
 <!-- id: REQ-UPS-016 -->
 ## The fork MUST stay on its newer script and drawing libraries when upstream bumps them
