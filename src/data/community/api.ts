@@ -16,8 +16,13 @@ import type {
 /** The community server; VITE_COMMUNITY_URL points a dev build at a local one. */
 export const COMMUNITY_URL = ((import.meta.env.VITE_COMMUNITY_URL as string | undefined) ?? "https://community.opentrader.markets").replace(/\/+$/, "");
 
-/** The Community tab is shown (VITE_COMMUNITY_ENABLED=0 hides it, e.g. for a self-hosted build). */
-export const COMMUNITY_ENABLED = import.meta.env.VITE_COMMUNITY_ENABLED !== "0";
+/**
+ * Community is on: the Community tab, share actions, notifications, community sign-in and the suggestions link. Off
+ * unless the build sets VITE_COMMUNITY_ENABLED=1 (REQ-UPS-015: a release build calls no upstream community or account
+ * server); the Community website build (mode `community`) is the community itself. Off, no request reaches the server
+ * and a saved session token is neither read nor sent.
+ */
+export const COMMUNITY_ENABLED = import.meta.env.VITE_COMMUNITY_ENABLED === "1" || import.meta.env.MODE === "community";
 
 /** General: the posts about no one ticker. */
 export const GENERAL = "c:general";
@@ -63,7 +68,13 @@ export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorized = fn;
 }
 
+/** The error of a call made while community is off: nothing is sent. */
+function communityOff(): CommunityError {
+  return new CommunityError(0, "Community is off in this build.");
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (!COMMUNITY_ENABLED) throw communityOff();
   const headers: Record<string, string> = {};
   if (token) headers.authorization = `Bearer ${token}`;
   if (body !== undefined) headers["content-type"] = "application/json";
@@ -120,6 +131,7 @@ export const api = {
   deleteSnapshot: (id: string) => request<{ ok: true }>("DELETE", `/me/snapshots/${enc(id)}`),
   /** A snapshot's picture (private: fetched with the session), as an object URL. */
   snapshotImage: async (id: string): Promise<string> => {
+    if (!COMMUNITY_ENABLED) throw communityOff();
     const res = await fetch(`${COMMUNITY_URL}/me/snapshots/${enc(id)}/image`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
     if (!res.ok) throw new CommunityError(res.status, "The snapshot's picture is unavailable.");
     return URL.createObjectURL(await res.blob());

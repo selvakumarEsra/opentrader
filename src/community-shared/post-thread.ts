@@ -7,7 +7,7 @@
  */
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { COMMUNITY_URL, api, type ChartAttachment, type Comment, type Post, type Ratings, type Reason, type ReplyKind } from "../data/community/api";
+import { COMMUNITY_ENABLED, COMMUNITY_URL, api, type ChartAttachment, type Comment, type Post, type Ratings, type Reason, type ReplyKind } from "../data/community/api";
 import { withPostingCheck } from "../data/community/posting-check";
 import { me } from "../data/community/session";
 import { errorText } from "./parts";
@@ -71,6 +71,7 @@ export function createPostThread(opts: {
   let closed = false;
   const connect = (postId: string, delay = 2000) => {
     socket?.close();
+    if (!COMMUNITY_ENABLED) return;
     try {
       const base = COMMUNITY_URL ? COMMUNITY_URL.replace(/^http/, "ws") : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
       socket = new WebSocket(`${base}/posts/${encodeURIComponent(postId)}/live`);

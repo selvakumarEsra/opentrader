@@ -323,7 +323,28 @@ sign-in are off by default in release builds (`VITE_COMMUNITY_ENABLED` unset or 
 replaces them; only a build that sets it to `1` and points `VITE_COMMUNITY_URL` at `<hub>/community` (REQ-HSI-010)
 shows them. Off, the Community tab, share actions, notifications, community sign-in and the suggestions link are
 absent. Hub sign-in (HSI-DOC) is not upstream's and stays. The paid plan stays off as well (`VITE_PAID_ENABLED`
-unset).
+unset). With community off, the community client sends nothing (`request` refuses before any fetch) and a session
+token saved by an earlier build is neither read from the credential store nor sent. The desktop's usage events go
+only to a relay the build names (`VITE_ANALYTICS_URL`), never to upstream's web version: without one they are off.
+The fork's market stream opens no TRADES (`trade:`) channels, which come with upstream's paid tier.
+
+implementations:
+  - src/data/community/api.ts:COMMUNITY_ENABLED
+  - src/data/community/api.ts:request
+  - src/data/community/session.ts:initSession
+  - src/data/community/session.ts:signIn
+  - src/community-shared/post-thread.ts
+  - src/data/analytics.ts:ANALYTICS_HOST
+  - src/data/analytics.ts:analyticsAvailable
+
+verifies:
+  - src/release/__tests__/upstream-hosts.test.ts:names no *.opentrader.markets host but api.opentrader.markets outside the gated spots
+  - src/release/__tests__/upstream-hosts.test.ts:the release workflow's builds set no upstream host and leave community off
+  - src/data/community/__tests__/community-off.test.ts:is off when unset or 0
+  - src/data/community/__tests__/community-off.test.ts:does not read nor send a saved session token, and calls no server
+  - src/data/community/__tests__/community-off.test.ts:is on and restores the saved session from the credential store
+  - src/data/__tests__/analytics-relay.test.ts:is none without VITE_ANALYTICS_URL: statistics are unavailable even with a project key
+  - src/data/__tests__/deep-link.test.ts:opens no post, charts still
 
 **Acceptance**
 <!-- id: REQ-UPS-015.A1 -->

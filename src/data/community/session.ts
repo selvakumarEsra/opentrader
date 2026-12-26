@@ -12,7 +12,7 @@ import { createSignal } from "solid-js";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { commands } from "../../bindings";
 import * as kv from "../kv";
-import { COMMUNITY_URL, api, request, setApiToken, setUnauthorizedHandler, type Me } from "./api";
+import { COMMUNITY_ENABLED, COMMUNITY_URL, api, request, setApiToken, setUnauthorizedHandler, type Me } from "./api";
 
 /** In a browser: the web version, or the Community website. */
 const WEB = import.meta.env.MODE === "web" || import.meta.env.MODE === "community";
@@ -62,6 +62,11 @@ let initStarted = false;
 export async function initSession(): Promise<void> {
   if (initStarted) return;
   initStarted = true;
+  // Community off (REQ-UPS-015): a session saved by an earlier build stays in the credential store, unread and unsent.
+  if (!COMMUNITY_ENABLED) {
+    setReady(true);
+    return;
+  }
   const token = await readToken();
   if (token) {
     setApiToken(token);
@@ -128,6 +133,7 @@ function webReturn(): { redirect: string; open: (url: string) => Promise<string>
 
 /** Signs in with `provider`. Rejects with "cancelled" when the user gave up. */
 export async function signIn(provider: string): Promise<void> {
+  if (!COMMUNITY_ENABLED) throw new Error("Community is off in this build.");
   if (signingIn()) return;
   setSigningIn(true);
   try {

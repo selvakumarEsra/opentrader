@@ -6,9 +6,10 @@
  * random id per desktop install, one per browser tab session on the web. Users
  * can switch it off (Settings > Service > Privacy).
  *
- * Both versions send through the web version's relay (`/ingest`, the
+ * Both versions send through a relay (`/ingest`, the
  * Cloudflare Worker), which adds the city, region and country Cloudflare
- * reports, and the IP address. One switch covers it all (Settings > Service >
+ * reports, and the IP address: the web version's own, the desktop's
+ * VITE_ANALYTICS_URL (none: nothing is sent). One switch covers it all (Settings > Service >
  * Privacy > Send usage statistics, on by default).
  * See https://opentrader.markets/privacy.html.
  *
@@ -28,8 +29,12 @@ import { embedConfig } from "../embed/config";
 const KEY = (import.meta.env.VITE_POSTHOG_KEY as string | undefined) ?? "";
 const WEB = import.meta.env.MODE === "web";
 const VERSION = (import.meta.env.VITE_APP_VERSION as string | undefined) ?? "";
-/** The relay: same origin on the web, the web version's address on the desktop. */
-const HOST = WEB ? "/ingest" : "https://demo.opentrader.markets/ingest";
+/**
+ * The relay: same origin on the web; on the desktop the fork's own relay, VITE_ANALYTICS_URL (`https://<host>/ingest`),
+ * and none without it. Never upstream's web version (REQ-UPS-015): a desktop build without a relay sends nothing.
+ */
+export const ANALYTICS_HOST = WEB ? "/ingest" : ((import.meta.env.VITE_ANALYTICS_URL as string | undefined) ?? "").replace(/\/+$/, "");
+const HOST = ANALYTICS_HOST;
 
 export const PRIVACY_URL = "https://opentrader.markets/privacy.html";
 
@@ -64,7 +69,7 @@ export function setAnalyticsEnabled(on: boolean): void {
 }
 
 /** Whether this build sends statistics at all. */
-export const analyticsAvailable = (): boolean => KEY !== "" && !import.meta.env.DEV;
+export const analyticsAvailable = (): boolean => KEY !== "" && HOST !== "" && !import.meta.env.DEV;
 
 function randomId(): string {
   const b = crypto.getRandomValues(new Uint8Array(16));

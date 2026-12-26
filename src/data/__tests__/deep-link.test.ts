@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Community links are read in a build with community on (VITE_COMMUNITY_ENABLED=1); off is the last case.
+vi.hoisted(() => vi.stubEnv("VITE_COMMUNITY_ENABLED", "1"));
+
 import { linkedPost, openedLink, postOfLink } from "../deep-link";
 
 describe("opentrader:// links", () => {
@@ -30,5 +34,17 @@ describe("links the app opens (#350)", () => {
     expect(openedLink("opentrader://chart?symbol=ARRY&interval=60")).toEqual({ chart: { symbol: "ARRY", interval: "60" } });
     expect(openedLink("https://demo.opentrader.markets/chart/?symbol=ARRY")).toEqual({ chart: { symbol: "ARRY" } });
     expect(openedLink("hello")).toBeNull();
+  });
+});
+
+describe("links the app opens with community off (REQ-UPS-015)", () => {
+  it("opens no post, charts still", async () => {
+    vi.resetModules();
+    vi.stubEnv("VITE_COMMUNITY_ENABLED", undefined);
+    const off = await import("../deep-link");
+    expect(off.openedLink("opentrader://post/tkjs1al6fa")).toBeNull();
+    expect(off.postOfLink("https://community.opentrader.markets/p/tkjs1al6fa", "https://community.opentrader.markets")).toBeNull();
+    expect(off.openedLink("opentrader://chart?symbol=ARRY")).toEqual({ chart: { symbol: "ARRY" } });
+    vi.unstubAllEnvs();
   });
 });
