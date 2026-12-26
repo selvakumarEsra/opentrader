@@ -85,6 +85,8 @@ pub async fn set_level1_subscription(
 ) -> Result<(), String> {
     let owner = core::chart_owner(window.label(), &key);
     let symbols = crate::plugins::data::set_level1(&app, &owner, symbols);
+    // A hub symbol's level 1: the hub task reads its quote when the view opens and at each poll, or streams it
+    // (specs/india-hub-market.md REQ-INHUB-008, specs/hub-live-stream.md).
     let (gateway, hubs) = split(core::live_symbols(symbols));
     to_hub(&hub, SubscribeMsg::SetLevel1 { owner: owner.clone(), symbols: hubs }).await?;
     Ok(core::subscribe(&live, SubscribeMsg::SetLevel1 { owner, symbols: gateway }).await?)

@@ -8,7 +8,8 @@
  * to lose when the drawer or app closes. Saves are keyed to the script id the
  * model belongs to, so a debounced save can never land in another script
  * after a switch. One monaco model per script id (cached by URI) keeps each
- * script's undo stack alive across switches and drawer close/reopen.
+ * script's undo stack alive across switches and drawer close/reopen; it takes
+ * the source saved in another window meanwhile (editor-source.ts).
  *
  * A built-in study's source shows read-only (`readOnly` prop): its own model,
  * never saved; typing in it shows the read-only message.
@@ -26,6 +27,7 @@ import type { OakProfile } from "./engine-types";
 import { PROFILER_GUTTER_CHARS, ProfilerGutter } from "./profiler/ProfilerGutter";
 import { hotLines, profileRows } from "./profiler/rows";
 import { DiffDecorations } from "./diff-decorations";
+import { noteSource, takeStoredSource } from "./editor-source";
 import { translate } from "../../i18n/translator";
 
 const AUTOSAVE_MS = 400;
@@ -47,8 +49,8 @@ type Props = {
   profile?: OakProfile | null;
   /** Bumped to show the slowest line of the next profile (profiler mode turned on). */
   revealSlowest?: number;
-  /** The editor's commands the panel calls (its More menu). */
-  onReady?: (api: { commandPalette: () => void }) => void;
+  /** The editor's commands the panel calls (its More menu; `flush` writes the pending autosave now). */
+  onReady?: (api: { commandPalette: () => void; flush: () => void }) => void;
   /** Under the chart: the editor's "New window" (Alt+Shift+W) and "New tab" (Alt+Shift+T) commands (#325), in its
    *  context menu and command palette as the reference's. */
   onOpenEditor?: (where: "window" | "tab") => void;
@@ -71,6 +73,14 @@ export default function OakScriptEditor(props: Props) {
   /** The current model is a read-only source (never saved). */
   let readOnlyActive = false;
 
+  /** The shown script takes the source saved elsewhere, unless it has unsaved text. */
+  const followStored = () => {
+    const model = editor?.getModel();
+    if (!model || !activeId || readOnlyActive) return;
+    // Already saved: the autosave this edit starts finds nothing to write.
+    if (takeStoredSource(model, activeId)) lastSaved = model.getValue();
+  };
+
   const flushSave = () => {
     if (saveTimer !== undefined) {
       clearTimeout(saveTimer);
@@ -79,9 +89,14 @@ export default function OakScriptEditor(props: Props) {
     const model = editor?.getModel();
     if (!model || !activeId || readOnlyActive) return;
     const source = model.getValue();
-    if (source === lastSaved) return;
+    if (source === lastSaved) {
+      // Nothing of ours to write: what was saved elsewhere while there was shows now.
+      followStored();
+      return;
+    }
     lastSaved = source;
     scripts.saveSource(activeId, source);
+    if (scripts.loadScript(activeId)?.source === source) noteSource(model, source);
     props.onSaved?.(activeId, source);
   };
 
@@ -108,6 +123,7 @@ export default function OakScriptEditor(props: Props) {
         editor?.focus();
         editor?.trigger("menu", "editor.action.quickCommand", null);
       },
+      flush: flushSave,
     });
 
     editor.onDidChangeModelContent(() => {
@@ -164,6 +180,12 @@ export default function OakScriptEditor(props: Props) {
         lastSaved = d.source; // already saved: the autosave this edit starts finds nothing to write
       }
       model.pushEditOperations([], [{ range: model.getFullModelRange(), text: d.source }], () => null);
+      noteSource(model, d.source);
+    }),
+  );
+  onCleanup(
+    scripts.onScriptSavedElsewhere((id) => {
+      if (id === activeId) followStored();
     }),
   );
 
@@ -182,7 +204,10 @@ export default function OakScriptEditor(props: Props) {
       const script = scripts.loadScript(id);
       if (!script) return;
       const uri = monaco.Uri.parse(`file:///oakscript/${id}.js`);
-      model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(script.source, "javascript", uri);
+      const cached = monaco.editor.getModel(uri);
+      model = cached ?? monaco.editor.createModel(script.source, "javascript", uri);
+      if (cached) takeStoredSource(cached, id);
+      else noteSource(model, script.source);
     }
     activeId = id;
     readOnlyActive = ro !== null;

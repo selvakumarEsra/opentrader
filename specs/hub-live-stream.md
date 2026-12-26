@@ -99,6 +99,7 @@ verifies:
   - src-tauri/crates/core/src/data/market_stream/hub.rs:bars_reach_their_chart_once_per_flush
   - src-tauri/crates/core/src/data/market_stream/hub.rs:trades_carry_their_change_against_the_previous_close
   - src-tauri/crates/core/src/data/market_stream/hub.rs:quotes_reach_charts_and_level_1_with_their_sides
+  - src-tauri/crates/core/src/data/market_stream/hub.rs:the_polled_quotes_come_from_one_poll
 
 **Acceptance**
 <!-- id: REQ-HLS-003.A1 -->

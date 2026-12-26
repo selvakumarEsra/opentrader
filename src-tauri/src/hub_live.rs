@@ -9,6 +9,7 @@
  */
 use futures_util::future::BoxFuture;
 use opentrader_core::data::market_stream::hub::{self, HubConfig, HubLive, HubSnap, HubSource, HubTier};
+use opentrader_core::data::types::ChartQuote;
 use opentrader_core::host::HostRef;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -36,7 +37,7 @@ pub fn init(app: &AppHandle, host: HostRef) {
 pub fn changed() {
     let Some(app) = APP.get().cloned() else { return };
     tauri::async_runtime::spawn(async move {
-        let configured = crate::hub_market::hub_config(&app);
+        let configured = crate::hub_market::configured_hub(&app);
         let view = crate::hub_session::hub_session_get();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (&configured, view.signed_in, &view.email, &view.scopes).hash(&mut h);
@@ -57,7 +58,7 @@ pub fn changed() {
 /// What the current config was made of (address, token, account, scopes), hashed.
 static PRINT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
-/// The task's config from the hub's address and pasted token (`hub_market::hub_config`): a signed-in session's
+/// The task's config from the hub's address and pasted token (`hub_market::configured_hub`): a signed-in session's
 /// scopes say whether it holds `stream:rt` (REQ-HSI-006.A3); a pasted token's are not known, so it is tried once.
 fn config_of(configured: Option<(String, String)>, session_rt: impl Fn(&str) -> Option<bool>) -> HubConfig {
     match configured {
@@ -79,7 +80,7 @@ impl HubSource for Desktop {
     fn token(&self, address: &str) -> BoxFuture<'static, Option<String>> {
         let (address, app) = (address.to_string(), APP.get().cloned());
         Box::pin(async move {
-            let pasted = app.as_ref().and_then(crate::hub_market::hub_config).map(|(_, t)| t);
+            let pasted = app.as_ref().and_then(crate::hub_market::configured_hub).map(|(_, t)| t);
             crate::hub_session::bearer(&address, pasted.as_deref()).await
         })
     }
@@ -87,8 +88,17 @@ impl HubSource for Desktop {
     fn snapshots(&self, tickers: Vec<String>) -> BoxFuture<'static, Result<Vec<HubSnap>, String>> {
         let app = APP.get().cloned();
         Box::pin(async move {
-            let (address, pasted) = app.as_ref().and_then(crate::hub_market::hub_config).ok_or("hub not configured")?;
+            let (address, pasted) = app.as_ref().and_then(crate::hub_market::configured_hub).ok_or("hub not configured")?;
             crate::hub_market::live_snapshots(&address, &pasted, &tickers).await
+        })
+    }
+
+    fn quote(&self, ticker: String) -> BoxFuture<'static, Result<ChartQuote, String>> {
+        let app = APP.get().cloned();
+        Box::pin(async move {
+            let app = app.ok_or("hub not configured")?;
+            let r = crate::hub_market::route(&app, &ticker).ok_or("hub not configured")?;
+            crate::hub_market::quote(&r).await
         })
     }
 }

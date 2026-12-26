@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 // The backtests the chart asks for, answered at once.
-const backtests = vi.hoisted(() => ({ runs: 0 }));
+const backtests = vi.hoisted(() => ({ runs: 0, forgotten: [] as string[] }));
 vi.mock("../../../../backtester/client", () => ({
   BacktestFailed: class extends Error {},
+  forgetBacktestRuns: (channels: readonly string[]) => backtests.forgotten.push(...channels),
   getBacktestClient: () => ({
     run: async () => {
       backtests.runs++;
@@ -14,7 +15,8 @@ vi.mock("../../../../backtester/client", () => ({
 vi.mock("../../../../data/app-events", () => ({ emitAppEvent: () => undefined }));
 
 import { STRATEGIES } from "../../../../backtester/strategies";
-import { getStrategyEntry, strategyId } from "../strategy-entries";
+import { strategyTester } from "../../../../data/strategy-tester-store";
+import { getStrategyEntry, releaseStrategyRuns, strategyId } from "../strategy-entries";
 
 const bars = Array.from({ length: 10 }, (_, i) => ({ time: 1_790_812_800 + i * 300, open: 1, high: 1, low: 1, close: 1, volume: 1 }));
 const settle = async () => {
@@ -36,6 +38,40 @@ describe("strategy run key", () => {
     // A new bar still runs it (a live update: after the pause of the run before, live-pace.ts).
     calc([...bars, { ...bars[9], time: bars[9].time + 300 }], {}, { ...chart, now: 3_000 });
     await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
+    expect(backtests.runs).toBe(runs + 1);
+  });
+});
+
+describe("runs of a strategy on a chart that goes", () => {
+  const key = STRATEGIES[0].key;
+  const id = strategyId(key);
+  const calculate = (chartId: string) =>
+    (getStrategyEntry(id)!.calculate as unknown as (b: unknown, i: unknown, ctx: unknown) => unknown)(bars, {}, { chartId, studyId: id, tickerid: "LOCAL:EUR", timeframe: "5", sessionType: "regular" });
+
+  it("a run that ends after the chart closed leaves nothing in the tester", async () => {
+    calculate("closed");
+    expect(strategyTester.run("closed", key)?.status).toBe("running");
+    releaseStrategyRuns("closed");
+    strategyTester.dropChart("closed");
+    await settle();
+    expect(strategyTester.run("closed", key)).toBeUndefined();
+  });
+
+  it("the runs of the studies still on the chart stay, a removed one is dropped", async () => {
+    calculate("open");
+    await settle();
+    const runs = backtests.runs;
+    releaseStrategyRuns("open", [id, "rsi"]);
+    releaseStrategyRuns("other");
+    calculate("open");
+    await settle();
+    expect(backtests.runs).toBe(runs);
+    expect(backtests.forgotten).not.toContain(`open|${key}`);
+    releaseStrategyRuns("open", ["rsi"]);
+    // Its live-update state (the last report kept for the deltas) goes with it.
+    expect(backtests.forgotten).toContain(`open|${key}`);
+    calculate("open");
     await settle();
     expect(backtests.runs).toBe(runs + 1);
   });

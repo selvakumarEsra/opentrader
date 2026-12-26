@@ -12,6 +12,7 @@ import { isScaleKey, type ScaleKey } from "../chart/scales/scale-layout";
 import { DEFAULT_LAYOUT, LAYOUT_NUMBERING, LAYOUT_SPECS, renumberCharts, type LayoutId } from "../chart/layouts";
 import type { SavedReplay } from "../../data/replay";
 import { CHART_TYPE_IDS, DEFAULT_CHART_TYPE, type ChartTypeId } from "../chart/chart-types";
+import type { SavedView } from "../chart/saved-view";
 import { SYMBOLS } from "../../data/symbol-search";
 import type { LinkChannels, LinkColor, TabLink } from "./tab-linking";
 import { linkGroup, setLinkGroup } from "../../data/link-groups";
@@ -26,6 +27,7 @@ import { revivePaneSizes, type PaneSizes } from "../chart/pane-sizes";
 import { scriptIdOfStudy, withoutDeletedScripts } from "../chart/indicators/script-studies";
 import { COMPARE_COLORS, reviveCompareStyle, type CompareStyleState } from "../chart/compare/compare-style";
 import { reviveScreen, type ScreenTab } from "../screens/screen-tab";
+import { reviveLayoutStep, type LayoutStep } from "./layout-step";
 
 /** A study's persisted overrides — the inputs + plot styles the user set in the
  *  indicator Settings dialog. Keyed by indicator registry id on the pane. */
@@ -193,7 +195,7 @@ export type PaneChart = {
    *  anchored view instead of snapping to the latest bar. Ignored on restore
    *  when out of bounds for the loaded bar count (e.g. a shorter-history
    *  symbol), in which case the default framing is used. */
-  visibleLogicalRange?: { from: number; to: number; last?: number; barSpacing?: number; rightOffset?: number };
+  visibleLogicalRange?: SavedView;
   /** A chart added by a larger template opens at the active chart's bar
    *  spacing and right offset (bars from the last bar to the right edge), as
    *  the reference app copies them to a new chart; dropped once the chart
@@ -245,6 +247,9 @@ export type TabChart = {
   /** Cached display name of `savedLayoutId` — shown in the header save badge
    *  without a store lookup. Kept in sync on save / open / rename. */
   savedLayoutName?: string;
+  /** What the tab and its saved layout held when they were last in step (layout-step.ts): tells a change made here from
+   *  one made on another computer or in another window. */
+  layoutStep?: LayoutStep;
   /** Bar Replay left with "Save this replay": continued on the next open. */
   replaySession?: SavedReplay;
   /** The panels the tab shows (see app-dialogs `showPanels`). Absent = a new tab's. */
@@ -513,6 +518,7 @@ function revivePane(p: Partial<PaneChart>): PaneChart {
             ...(typeof p.visibleLogicalRange.last === "number" ? { last: p.visibleLogicalRange.last } : {}),
             ...(typeof p.visibleLogicalRange.barSpacing === "number" ? { barSpacing: p.visibleLogicalRange.barSpacing } : {}),
             ...(typeof p.visibleLogicalRange.rightOffset === "number" ? { rightOffset: p.visibleLogicalRange.rightOffset } : {}),
+            ...(typeof p.visibleLogicalRange.series === "string" ? { series: p.visibleLogicalRange.series } : {}),
           }
         : undefined,
     seriesHidden: p.seriesHidden === true ? true : undefined,
@@ -591,6 +597,7 @@ export function migrateTab(raw: any): TabChart {
     pinned,
     savedLayoutId,
     savedLayoutName,
+    layoutStep: reviveLayoutStep(raw?.layoutStep),
     replaySession,
     panels,
     watchlist,

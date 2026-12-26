@@ -64,7 +64,7 @@ function MiniChart(props: { symbol: string; onOpen: (symbol: string) => void }) 
       setState("loading");
       setZoom(1);
       let alive = true;
-      const now = Math.floor(serverNow() / 1000);
+      const now = Math.floor(serverNow(sym) / 1000);
       const res = s === "1" ? "1" : s === "5" ? "5" : "1D";
       getBarsBefore(sym, res, now + 86_400, "ETH", daysOf(r, now))
         .then((rows) => {

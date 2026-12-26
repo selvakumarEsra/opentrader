@@ -162,11 +162,12 @@ function valueUnit(col: ColumnRef, market: FilterMarket): string | null {
   return unitOf(col, market) || null;
 }
 
-/** Input text of a value: volumes and money in K / M / B ("500 K"), as the reference app. */
+/** Input text of a value: volumes and money in K / M / B ("500 K"), as the reference app; not grouped, so that it is
+ *  read back as it is in a language with a decimal comma. */
 function inputText(col: ColumnRef | undefined, v: number | null): string {
   if (v === null) return "";
   const fmt = col ? COLUMN_BY_ID[col.id]?.fmt : undefined;
-  return fmt === "volume" || fmt === "signedVolume" || fmt === "money" || fmt === "signedMoney" ? abbrev(v) : String(v);
+  return fmt === "volume" || fmt === "signedVolume" || fmt === "money" || fmt === "signedMoney" ? abbrev(v).replace(/,/g, "") : String(v);
 }
 
 /** Number input with the reference app stepper (increase / decrease). `col`: the column whose format the text

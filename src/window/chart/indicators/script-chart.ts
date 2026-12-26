@@ -10,6 +10,7 @@
  * study gets the library defaults. Reactive:
  * read inside an effect, the context updates once they arrive.
  */
+import { isIndianSymbol } from "../../../data/india-symbols";
 import { createSignal } from "solid-js";
 import { TradingCalendar } from "oakscriptjs";
 import type { ChartContext, SymbolInfo } from "oakscriptjs/script";
@@ -126,7 +127,23 @@ export function scriptSymbolFields(symbol: string): SymbolInfo {
   };
   if (info.root) fields.root = info.root;
   if (!company) Object.assign(fields, NO_COMPANY_FIGURES);
+  if (isIndianSymbol(symbol)) Object.assign(fields, indianFields(info, sessions));
   return fields;
+}
+
+/** An Indian listing's (the hub's details, specs/india-hub-market.md REQ-INHUB-009): the fields the hub answers, each
+ *  na when it answers null or its details could not be read, so a script never stops on one of them. */
+function indianFields(info: SymbolDetails, sessions: SymbolSessions): SymbolInfo {
+  return {
+    country: info.country ?? "IN",
+    currency: info.currency ?? "INR",
+    isin: info.isin ?? null,
+    sector: info.sector ?? null,
+    industry: info.industry ?? null,
+    sharesOutstandingTotal: info.sharesOutstanding ?? null,
+    expirationDate: info.expiration ? expirationTime(info.expiration, sessions) : null,
+    root: info.root ?? null,
+  };
 }
 
 /** The figures of a company, none for another symbol. */

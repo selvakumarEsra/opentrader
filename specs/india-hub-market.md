@@ -164,6 +164,27 @@ given no time, the other server's reading is used, then a plugin's, then the com
 only Indian symbols from the hub still gets the hub's time. A missing, non-numeric or pre-2017 value is ignored, as
 upstream ignores one.
 
+implementations:
+  - src-tauri/crates/core/src/clock.rs:Clock
+  - src-tauri/crates/core/src/clock.rs:Market
+  - src-tauri/crates/core/src/clock.rs:header_ms
+  - src-tauri/crates/core/src/data/calendar.rs:SessionCalendar
+  - src-tauri/src/hub_market.rs:observe_time
+  - src/data/server-clock.ts:serverNow
+  - src/data/diagnostics.ts:formatDiagnostics
+  - src/window/chart/view/decorations.ts:createDecorations
+  - src/data/alert-engine.ts:onTick
+  - src/data/market-session.ts:marketSession
+
+verifies:
+  - src-tauri/crates/core/src/clock.rs:the_hubs_time_sets_the_clock
+  - src-tauri/crates/core/src/clock.rs:bad_hub_headers_are_left_out
+  - src-tauri/crates/core/src/clock.rs:a_hub_time_keeps_plugins_out
+  - src-tauri/crates/core/src/clock.rs:each_market_reads_its_own_server
+  - src-tauri/src/hub_market.rs:a_hub_answer_sets_the_indian_clock
+  - src/data/__tests__/server-clock-markets.test.ts:reads the hub's time for an Indian symbol and the gateway's for the others
+  - src/data/__tests__/server-clock-markets.test.ts:tells the Indian symbols' clock in Diagnostics
+
 **Acceptance**
 <!-- id: REQ-INHUB-007.A1 -->
 - With this computer's clock 5 minutes slow, a hub answer with `X-Server-Time` T makes the app clock read T (within the request's round trip), and Diagnostics names `hub` as the source.
@@ -189,6 +210,27 @@ Sell buttons (11a3d824, #18) and in level 1 windows (643e6e87, `level1.rs`). For
 A `quote` of `null`, a price that is not above 0, or a side without a price leaves that side empty: no line, no label
 and no spread (never a 0 spread from the last price).
 
+implementations:
+  - src-tauri/src/hub_market.rs:chart_quote
+  - src-tauri/src/hub_market.rs:live_snapshots
+  - src-tauri/src/hub_market.rs:quote
+  - src-tauri/crates/core/src/data/market_stream/hub.rs:Task.poll
+  - src-tauri/src/commands/realtime.rs:set_level1_subscription
+  - src/data/bid-ask.ts:takeQuote
+  - src/data/level1.ts:takeLevel1
+  - src/window/chart/view/buy-sell-quote.ts:buySellQuote
+
+verifies:
+  - src-tauri/src/hub_market.rs:quotes_shape_bid_and_ask
+  - src-tauri/src/hub_market.rs:level1_reads_the_quote_route
+  - src-tauri/crates/core/src/data/market_stream/hub.rs:the_polled_quotes_come_from_one_poll
+  - src-tauri/src/hub_market.rs:polls_bulk_snapshots_for_the_live_views
+  - src/data/__tests__/bid-ask.test.ts:clears a side the hub's quote leaves empty
+  - src/data/__tests__/level1.test.ts:takes the hub's quote, an empty side left empty
+  - src/window/chart/view/__tests__/buy-sell-quote.test.ts:shows a hub symbol's bid and ask when no broker quotes it
+  - src/window/chart/view/__tests__/buy-sell-quote.test.ts:shows the broker's quote over the hub's
+  - src/window/chart/view/__tests__/buy-sell-quote.test.ts:gives no spread for an empty side
+
 **Acceptance**
 <!-- id: REQ-INHUB-008.A1 -->
 - A snapshot of `NSE:RELIANCE` with `quote` bid 100.5 × 200 and ask 100.6 × 150 draws Bid at 100.5 and Ask at 100.6, and the Buy / Sell buttons show a spread of 0.1.
@@ -209,6 +251,17 @@ none. For a hub symbol the details of REQ-INHUB-004 also read the hub's `isin`, 
 `syminfo.expiration_date`; `syminfo.country` is `IN`, `syminfo.currency` `INR` and `syminfo.timezone`
 `Asia/Kolkata`. A field the hub answers `null` (or leaves out) reads `na`; a script never stops on a hub symbol for a
 field of this list. `marketCap` is shown only when the hub gives it (owner token).
+
+implementations:
+  - src-tauri/src/hub_market.rs:shape_info
+  - src-tauri/src/hub_market.rs:script_type
+  - src/window/chart/indicators/script-chart.ts:scriptSymbolFields
+
+verifies:
+  - src-tauri/src/hub_market.rs:details_carry_the_syminfo_fields
+  - src/window/chart/indicators/__tests__/script-symbol-fields.test.ts:an Indian listing of the hub: its ISIN, India, India time
+  - src/window/chart/indicators/__tests__/script-symbol-fields.test.ts:an NFO future of the hub: its root and its expiry
+  - src/window/chart/indicators/__tests__/script-symbol-fields.test.ts:a null field, or details that failed, read na
 
 **Acceptance**
 <!-- id: REQ-INHUB-009.A1 -->
@@ -231,6 +284,16 @@ as `EXCHANGE:SYMBOL~YYYYMMDD` and lists it with `closed` (market-data-hub REQ-MK
 - charts it from the hub's daily bars only, never joined with the active listing's bars, and asks no snapshot poll,
   quote or minute bars for it.
 
+implementations:
+  - src-tauri/src/hub_market.rs:closed_day
+  - src-tauri/src/hub_market.rs:search_rows
+  - src-tauri/src/hub_market.rs:bars
+  - src-tauri/src/hub_market.rs:recent
+  - src-tauri/src/hub_market.rs:poll_sets
+
+verifies:
+  - src-tauri/src/hub_market.rs:closed_listings
+
 **Acceptance**
 <!-- id: REQ-INHUB-010.A1 -->
 - The hub's rows `NSE:XYZ` (`closed` `null`) and `NSE:XYZ~20190315` (`closed` `2019-03-15`) give two search lines, the second with the closed sign and 15/03/2019.
@@ -248,6 +311,16 @@ whose bars were corrected is read again. The hub's `GET /market/v1/splits?ticker
 of DAILY-SERIES-DOC, or a memo) is kept under that value, read at most once a day per symbol: when it changes, the
 cached bars are dropped and read from the hub again. `null` keeps the cache. A splits request that fails keeps the
 cache and does not hold the chart back.
+
+implementations:
+  - src-tauri/src/hub_market.rs:daily
+  - src-tauri/src/hub_market.rs:daily_in
+  - src-tauri/src/hub_market.rs:take_corrected
+  - src-tauri/src/hub_market.rs:settle_corrected
+  - src-tauri/src/commands/history.rs:get_daily_history
+
+verifies:
+  - src-tauri/src/hub_market.rs:corrected_drops_the_kept_daily_bars
 
 **Acceptance**
 <!-- id: REQ-INHUB-011.A1 -->
@@ -272,6 +345,29 @@ technicals (REQ-ISR-010), VWAP (the session's typical price from the live bar) a
 fundamentals (REQ-ISR-009). A field whose key the answer lacks is not offered for India, as upstream offers only held
 keys. Without the hub, India keeps REQ-SCREEN-MKT-004's columns from the plugin's bar store.
 
+As built (26/12/2026): with a data plugin serving India, its market (`zerodha:IN`) takes its columns from the hub's
+state and each row's live bar from the plugin's row; with no plugin, the hub's own market `hub:IN` lists the state's
+last bars (the whole market's snapshot is not polled from the hub), and a screen saved on India shows whichever
+serves it. The NSE calendar is weekdays with the session opening 09:15 India time (the hub's session answer carries no
+holidays). The state's `listing` and `type` give the screener's listing (`secondary` for the BSE row of a dual
+listing).
+
+implementations:
+  - src-tauri/crates/core/src/screener/india.rs:build
+  - src-tauri/crates/core/src/screener/india.rs:last_opened_session
+  - src-tauri/src/plugins/screener.rs:india_table
+  - src-tauri/src/plugins/screener.rs:hub_market
+  - src-tauri/src/plugins/screener.rs:catalog_for
+  - src/window/screener/plugin-markets.ts:activeMarket
+
+verifies:
+  - src-tauri/crates/core/src/screener/india.rs:lists_the_states_columns_one_listing_per_company
+  - src-tauri/crates/core/src/screener/india.rs:last_trade_time_follows_the_nse_open
+  - src-tauri/crates/core/src/screener/india.rs:no_donchian_without_its_carry_over
+  - src-tauri/src/plugins/screener.rs:hub_fields_follow_the_state_held
+  - src-tauri/src/plugins/screener.rs:india_joins_the_hub_state_with_the_plugins_live_bar
+  - src/window/screener/__tests__/plugin-markets.test.ts:shows India from the hub when no plugin serves it
+
 **Acceptance**
 <!-- id: REQ-INHUB-012.A1 -->
 - With the hub set and the broker logged out, India lists `NSE:RELIANCE` with RSI, `AvgValue.Traded_30d` and `Aroon.Up` from the state, and the Primary listing filter leaves out `BSE:RELIANCE`.
@@ -292,6 +388,18 @@ which the hub does not answer): a 304 keeps the copy (market-data-hub REQ-ISR-01
 no India state for this token: India keeps its plugin columns and the check is not retried until the token changes.
 503 `not_ready` is retried after its `Retry-After`. Saving or forgetting the token drops the copy.
 
+implementations:
+  - src-tauri/src/hub_screener.rs:check
+  - src-tauri/src/hub_screener.rs:init
+  - src-tauri/src/hub_screener.rs:token_changed
+  - src-tauri/src/hub_screener.rs:settled
+  - src-tauri/src/hub_market.rs:token_changed
+
+verifies:
+  - src-tauri/src/hub_screener.rs:an_unchanged_state_is_a_304
+  - src-tauri/src/hub_screener.rs:refusals_and_retries
+  - src-tauri/src/hub_screener.rs:a_new_token_asks_afresh
+
 **Acceptance**
 <!-- id: REQ-INHUB-013.A1 -->
 - The second check of an unchanged state sends the first answer's ETag, gets 304, and the screener opens without a download.
@@ -309,6 +417,19 @@ exchange is read from the India state by its full ticker (`NSE:INFY`), from the 
 symbols, from `?tickers=` (market-data-hub REQ-ISR-013); a US symbol or a bare ticker reads the US market as
 before. An Indian symbol the state does not hold, or any symbol while no India state is held, shows a dash, never a
 US value.
+
+implementations:
+  - src/data/watchlist-metrics.ts:readMarkets
+  - src/data/watchlist-metrics.ts:metricRoute
+  - src/data/watchlist-metrics.ts:takeRows
+  - src-tauri/src/hub_screener.rs:subset
+  - src-tauri/src/plugins/screener.rs:plugin_screener_scan
+
+verifies:
+  - src/data/__tests__/watchlist-metrics-hub.test.ts:reads an Indian symbol from the hub's India state by its full ticker
+  - src/data/__tests__/watchlist-metrics-hub.test.ts:has no value for an Indian symbol while no India market is served
+  - src/data/__tests__/watchlist-metrics-hub.test.ts:leaves a dash for a row or a value the state does not hold
+  - src-tauri/src/hub_screener.rs:rows_of_a_few_symbols
 
 **Acceptance**
 <!-- id: REQ-INHUB-014.A1 -->

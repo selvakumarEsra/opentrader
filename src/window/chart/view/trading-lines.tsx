@@ -26,6 +26,8 @@
  * the last replayed price, the spread between). One-click trading is
  * app-wide (trading-prefs.ts).
  */
+import { bidAskFor } from "../../../data/bid-ask";
+import { buySellQuote } from "./buy-sell-quote";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import type { Time } from "lightweight-charts";
 import { Icon } from "../../../components/Icon";
@@ -1015,9 +1017,7 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
     });
     const quoted = createMemo(() => {
       broker.version();
-      const q = broker.quote();
-      if (!q || q.bid == null || q.ask == null || q.symbol.toUpperCase() !== (cx.props.symbol ?? "").toUpperCase()) return null;
-      return { bid: q.bid, ask: q.ask };
+      return buySellQuote(cx.props.symbol, broker.quote(), bidAskFor(cx.props.symbol));
     });
     const decimals = () => Math.max(2, String(tick()).split(".")[1]?.length ?? 2);
     const preset = () => tradingUi.activePreset();

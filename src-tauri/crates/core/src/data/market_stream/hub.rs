@@ -88,7 +88,7 @@ pub struct HubSnap {
     pub volume: f64,
     /// The newest minute bar of today, when there is one.
     pub minute: Option<Candle>,
-    /// The best bid and ask stored for today (`symbol` empty).
+    /// The best bid and ask stored for today, a side the hub leaves empty as 0 (the page clears it).
     pub quote: Option<ChartQuote>,
 }
 
@@ -99,6 +99,8 @@ pub trait HubSource: Send + Sync + 'static {
     fn token(&self, address: &str) -> BoxFuture<'static, Option<String>>;
     /// Snapshots of up to `SNAPSHOT_BATCH` hub tickers.
     fn snapshots(&self, tickers: Vec<String>) -> BoxFuture<'static, Result<Vec<HubSnap>, String>>;
+    /// The level 1 quote of a hub ticker (`GET quote/{T}`, REQ-INHUB-008), an empty side as 0.
+    fn quote(&self, ticker: String) -> BoxFuture<'static, Result<ChartQuote, String>>;
 }
 
 /// The spec's timings; tests shorten them.
@@ -369,6 +371,22 @@ impl Task {
                 }
             }
         }
+        // Level 1 views read the quote route, when they open and at each poll, while no stream runs (REQ-INHUB-008).
+        if emit {
+            let mut level1: Vec<String> = self.state.level1_symbols().iter().filter(|s| is_hub_symbol(s)).map(|s| hub_ticker(s)).collect();
+            level1.sort();
+            level1.dedup();
+            for t in level1 {
+                match self.source.quote(t.clone()).await {
+                    Ok(q) => {
+                        for symbol in named(self.state.level1_symbols(), &t) {
+                            let _ = ChartQuote { symbol, ..q.clone() }.emit(&self.host);
+                        }
+                    }
+                    Err(e) => note(format!("level 1 quote failed: {e}")),
+                }
+            }
+        }
     }
 
     fn emit_snapshot(&self, s: &HubSnap) {
@@ -400,9 +418,9 @@ impl Task {
             }
         }
         if let Some(q) = &s.quote {
-            let mut quoted = self.state.chart_symbols();
-            quoted.extend(self.state.level1_symbols());
-            for symbol in named(quoted, &s.ticker) {
+            let level1 = self.state.level1_symbols();
+            let charts: HashSet<String> = self.state.chart_symbols().into_iter().filter(|c| !level1.contains(c)).collect();
+            for symbol in named(charts, &s.ticker) {
                 let _ = ChartQuote { symbol, ..q.clone() }.emit(host);
             }
         }
@@ -540,8 +558,9 @@ impl Task {
                 }
                 "quote" => {
                     if let Some(ticker) = field(&m, "ticker") {
-                        // Both sides empty clear both lines; one empty side clears that side only.
-                        let quote = parse_quote(&m).map(|(_, q)| q).unwrap_or_else(|| ChartQuote {
+                        // The hub's quote is all of the symbol's bid and ask: an empty side goes as 0, which clears
+                        // that side only (as the polled quote, REQ-INHUB-008).
+                        let mut quote = parse_quote(&m).map(|(_, q)| q).unwrap_or_else(|| ChartQuote {
                             symbol: String::new(),
                             time: m.get("t").and_then(|v| v.as_f64()).unwrap_or(0.0),
                             bid: None,
@@ -551,6 +570,8 @@ impl Task {
                             bid_exchange: None,
                             ask_exchange: None,
                         });
+                        quote.bid = Some(quote.bid.unwrap_or(0.0));
+                        quote.ask = Some(quote.ask.unwrap_or(0.0));
                         let mut quoted = self.state.chart_symbols();
                         quoted.extend(self.state.level1_symbols());
                         for symbol in named(quoted, ticker) {
@@ -672,6 +693,11 @@ pub(super) mod tests {
             self.asked.locked().push(tickers.clone());
             let out = self.snaps.locked().iter().filter(|s| tickers.contains(&s.ticker)).cloned().collect();
             Box::pin(async move { Ok(out) })
+        }
+        fn quote(&self, ticker: String) -> BoxFuture<'static, Result<ChartQuote, String>> {
+            self.asked.locked().push(vec![format!("quote/{ticker}")]);
+            let q = ChartQuote { symbol: String::new(), time: 1.0, bid: Some(100.5), ask: Some(100.6), bid_size: Some(200.0), ask_size: Some(150.0), bid_exchange: Some("XNSE".into()), ask_exchange: Some("XNSE".into()) };
+            Box::pin(async move { Ok(q) })
         }
     }
 
@@ -1028,7 +1054,7 @@ pub(super) mod tests {
         let rel = quotes.iter().find(|q| q["symbol"] == "NSE:RELIANCE").unwrap();
         assert_eq!((rel["bid"].as_f64(), rel["ask"].as_f64(), rel["bidExchange"].as_str()), (Some(100.5), Some(100.6), Some("XNSE")));
         let infy = quotes.iter().find(|q| q["symbol"] == "NSE:INFY").unwrap();
-        assert!(infy["bid"].is_null() && infy["ask"].as_f64() == Some(10.0));
+        assert_eq!((infy["bid"].as_f64(), infy["ask"].as_f64(), infy["bidSize"].is_null()), (Some(0.0), Some(10.0), true));
     }
 
     // REQ-HLS-004.A1: a hub that answered pings and goes silent ends the session; the next one subscribes the same.
@@ -1111,5 +1137,33 @@ pub(super) mod tests {
             c.epoch += 1;
         });
         wait_for("polled", || *live.tier.borrow() == HubTier::Polled).await;
+    }
+
+    // REQ-INHUB-008 with HLS-DOC: one poll for the hub's symbols. Without a stream, a chart's bid and ask come from
+    // the bulk snapshot and a level 1 view's from the quote route; nothing else polls them.
+    #[tokio::test]
+    async fn the_polled_quotes_come_from_one_poll() {
+        let _turn = TURN.lock().await;
+        let src = Fake::new("http://127.0.0.1:9", Some(false));
+        let mut s = snap("NSE:RELIANCE", 105.0, 100.0);
+        s.quote = Some(ChartQuote { symbol: String::new(), time: 1.0, bid: Some(100.5), ask: Some(0.0), bid_size: Some(200.0), ask_size: None, bid_exchange: Some("XNSE".into()), ask_exchange: None });
+        src.snaps.locked().push(s);
+        let rec = Arc::new(Rec::default());
+        let live = spawn_hub(rec.clone(), src.clone(), fast());
+        live.tx.send(chart("main:0", Some("NSE:RELIANCE"))).await.unwrap();
+        live.tx.send(SubscribeMsg::SetLevel1 { owner: "main:desk".into(), symbols: vec!["NSE:INFY".into()] }).await.unwrap();
+        wait_for("both quotes", || {
+            let q = rec.of("chart-quote");
+            q.iter().any(|q| q["symbol"] == "NSE:RELIANCE") && q.iter().any(|q| q["symbol"] == "NSE:INFY")
+        })
+        .await;
+        let q = rec.of("chart-quote");
+        let rel = q.iter().find(|q| q["symbol"] == "NSE:RELIANCE").unwrap();
+        assert_eq!((rel["bid"].as_f64(), rel["ask"].as_f64()), (Some(100.5), Some(0.0)), "the empty ask clears its side");
+        let infy = q.iter().find(|q| q["symbol"] == "NSE:INFY").unwrap();
+        assert_eq!((infy["bid"].as_f64(), infy["bidExchange"].as_str()), (Some(100.5), Some("XNSE")));
+        let asked = src.asked.locked().clone();
+        assert!(asked.iter().any(|a| a == &vec!["quote/NSE:INFY".to_string()]));
+        assert!(!asked.iter().any(|a| a == &vec!["quote/NSE:RELIANCE".to_string()]), "a chart's quote comes with its snapshot");
     }
 }
