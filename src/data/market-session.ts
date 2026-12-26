@@ -11,6 +11,6 @@ export type { MarketSession } from "./session";
 
 /** Market state of `symbol` at `now`, or null until its sessions resolve.
  *  Reactive: re-reads once the session arrives (sessionsVersion). */
-export function marketSession(symbol: string, now: Date = new Date(serverNow())): MarketSession | null {
+export function marketSession(symbol: string, now: Date = new Date(serverNow(symbol))): MarketSession | null {
   return cachedSymbolSessions(symbol)?.status(now.getTime() / 1000) ?? null;
 }

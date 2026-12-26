@@ -399,7 +399,8 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     const text = last && timeBased && !isEconomicSymbol(props.symbol) && !isLocalSymbol(props.symbol) && !cx.replayWatermark()
       ? countdownText(
           props.interval ?? "1D",
-          serverNow() / 1000,
+          // The symbol's server time: an Indian symbol's the hub's (REQ-INHUB-007).
+          serverNow(props.symbol) / 1000,
           typeof last.time === "number" ? (last.time as number) : undefined,
           props.session ?? "RTH",
           cachedSymbolSessions(props.symbol ?? ""),
