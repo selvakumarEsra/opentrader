@@ -11,7 +11,7 @@
 use crate::data::calendar::SessionCalendar;
 use crate::data::interval::{BarUnit, Interval};
 use crate::data::session::{Subsession, SymbolSession};
-use crate::data::types::{Candle, Snapshot, SymbolSearchResult, TickerInfo};
+use crate::data::types::{Candle, ChartQuote, Snapshot, SymbolSearchResult, TickerInfo};
 use crate::plugins::data::{window, window_of};
 use opentrader_core::net::SharedClient;
 use opentrader_core::sync::LockExt;
@@ -57,7 +57,11 @@ impl HubRoute {
 #[specta::specta]
 pub fn hub_use_market(address: String) {
     let checked = crate::hub::checked_address(&address);
-    CONFIG.locked().address = checked.clone();
+    let before = std::mem::replace(&mut CONFIG.locked().address, checked.clone());
+    // Another hub's India screener state is not this one's (REQ-INHUB-013).
+    if before.is_some() && before != checked {
+        crate::hub_screener::token_changed();
+    }
     // A session of another hub ends before anything goes to this one (specs/hub-sign-in.md REQ-HSI-001.A4).
     crate::hub_session::address_changed(checked);
 }
@@ -65,6 +69,13 @@ pub fn hub_use_market(address: String) {
 /// The token was saved or forgotten: read it again at the next route.
 pub fn token_changed() {
     CONFIG.locked().token = None;
+    // The India screener state read with the old token goes too (REQ-INHUB-013).
+    crate::hub_screener::token_changed();
+}
+
+/// The hub's address and pasted token while the hub can be asked (the India screener state, REQ-INHUB-012).
+pub fn configured_hub(app: &AppHandle) -> Option<(String, String)> {
+    configured(app)
 }
 
 /// The hub route of `symbol`, when the hub is set and the symbol's exchange is Indian. The caller asks the data
@@ -134,6 +145,7 @@ async fn get<T: DeserializeOwned>(r: &HubRoute, what: &str, path: &str, query: &
             crate::hub_session::SendError::Ended => format!("{what}: hub session ended"),
             crate::hub_session::SendError::Unreachable => format!("{what}: hub not reachable"),
         })?;
+    observe_time(resp.headers());
     let status = resp.status();
     let body = resp.bytes().await.map_err(|_| format!("{what}: hub not reachable"))?;
     if !status.is_success() {
@@ -144,6 +156,14 @@ async fn get<T: DeserializeOwned>(r: &HubRoute, what: &str, path: &str, query: &
         });
     }
     serde_json::from_slice(&body).map_err(|e| format!("{what}: unreadable hub answer: {e}"))
+}
+
+/// The hub's time on an answer sets the Indian symbols' clock (REQ-INHUB-007); a missing or bad value is left out.
+pub(crate) fn observe_time(headers: &reqwest::header::HeaderMap) {
+    use opentrader_core::clock;
+    if let Some(ms) = clock::header_ms(headers.get(clock::HEADER).and_then(|v| v.to_str().ok())) {
+        clock::observe(ms, clock::Source::Hub);
+    }
 }
 
 // --- bars (REQ-INHUB-002)
@@ -198,6 +218,12 @@ pub async fn bars(r: &HubRoute, iv: Interval, from: f64, to: f64, count: u64) ->
     let Some(tf) = tf(iv) else {
         return Ok(Vec::new());
     };
+    // A closed listing has daily bars only, none after its last session (REQ-INHUB-010).
+    let to = match closed_day(&r.symbol) {
+        Some(_) if iv.unit() != BarUnit::Day => return Ok(Vec::new()),
+        Some(last) => to.min(closed_end(last)),
+        None => to,
+    };
     let query = [
         ("tf", tf),
         ("from", ((from.max(0.0) * 1000.0) as i64).to_string()),
@@ -211,17 +237,132 @@ pub async fn bars(r: &HubRoute, iv: Interval, from: f64, to: f64, count: u64) ->
     Ok(out)
 }
 
+/// The Indian symbols' server time (the hub's, REQ-UPS-006).
 fn now() -> f64 {
-    opentrader_core::clock::now()
+    opentrader_core::clock::now_for(opentrader_core::clock::Market::India)
 }
 
-/// The last `days` trading days of `iv` bars, today's included (as a data plugin's).
+/// The last second of a closed listing's last session.
+fn closed_end(last: chrono::NaiveDate) -> f64 {
+    // India time has no daylight saving: UTC+05:30 all year.
+    let next = (last + chrono::Duration::days(1)).and_hms_opt(0, 0, 0).expect("midnight");
+    (next.and_utc().timestamp() - 19_800 - 1) as f64
+}
+
+/// The last `days` trading days of `iv` bars, today's included (as a data plugin's); a closed listing's end at its
+/// last session.
 pub async fn recent(r: &HubRoute, iv: Interval, days: u32) -> Result<Vec<Candle>, String> {
+    let cal = SessionCalendar::new(&session(r));
+    let closed = closed_day(&r.symbol);
+    let today = closed.unwrap_or_else(|| cal.window_end());
+    // A closed listing's window ends at its last session; an active one's last full days end yesterday.
+    let days_to = closed.map_or_else(|| cal.last_trading_days(days.max(1) as usize), |d| cal.trading_days_before(d, days.max(1) as usize));
+    let first = days_to.first().copied().unwrap_or(today);
+    let (from, count) = window(&cal, iv, first, today);
+    Ok(window_of(&bars(r, iv, from, now(), count).await?, from, count))
+}
+
+// --- daily bars kept under the hub's `corrected` (REQ-INHUB-011)
+
+/// A hub symbol's closed daily bars, kept under the `corrected` of the splits answer they were read with.
+#[derive(Clone, Default)]
+pub struct DailyMemo {
+    corrected: Option<String>,
+    /// The day (India time) `corrected` was last asked: at most once a day per symbol.
+    checked: Option<chrono::NaiveDate>,
+    bars: Vec<Candle>,
+}
+
+pub type DailyMemos = Mutex<std::collections::HashMap<String, DailyMemo>>;
+
+static DAILY: std::sync::LazyLock<DailyMemos> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Deserialize)]
+struct WireSplits {
+    #[serde(default)]
+    corrected: Option<String>,
+}
+
+/// The time the hub last corrected the listing's stored daily bars (`splits?ticker=`'s `corrected`); None: never.
+async fn corrected(r: &HubRoute) -> Result<Option<String>, String> {
+    let w: WireSplits = get(r, "splits", "splits", &[("ticker", r.symbol.clone())]).await?;
+    Ok(w.corrected.filter(|c| !c.is_empty()))
+}
+
+/// A `corrected` answer for kept bars: true when they are dropped (a value other than the one they are kept under);
+/// `null` keeps them.
+fn take_corrected(m: &mut DailyMemo, answer: Option<String>) -> bool {
+    match answer {
+        Some(c) if m.corrected.as_deref() != Some(c.as_str()) => {
+            let had = !m.bars.is_empty();
+            *m = DailyMemo { corrected: Some(c), checked: m.checked, bars: Vec::new() };
+            had
+        }
+        _ => false,
+    }
+}
+
+/// The last `days` sessions of daily bars, the closed ones kept: a later read asks the hub only for the sessions after
+/// the kept ones, until the hub's `corrected` of the symbol changes (checked once a day, after the bars are served,
+/// so a failed or slow check never holds the chart back).
+pub async fn daily(r: &HubRoute, days: u32) -> Result<Vec<Candle>, String> {
+    let out = daily_in(&DAILY, r, days).await?;
+    if let Some(check) = corrected_due(&DAILY, r) {
+        let r = r.clone();
+        tauri::async_runtime::spawn(async move {
+            let answer = corrected(&r).await;
+            settle_corrected(&DAILY, &r.symbol, check, answer);
+        });
+    }
+    Ok(out)
+}
+
+async fn daily_in(memos: &DailyMemos, r: &HubRoute, days: u32) -> Result<Vec<Candle>, String> {
+    if closed_day(&r.symbol).is_some() {
+        return recent(r, Interval::day(), days).await;
+    }
     let cal = SessionCalendar::new(&session(r));
     let today = cal.window_end();
     let first = cal.last_trading_days(days.max(1) as usize).first().copied().unwrap_or(today);
-    let (from, count) = window(&cal, iv, first, today);
-    Ok(window_of(&bars(r, iv, from, now(), count).await?, from, count))
+    let (from, count) = window(&cal, Interval::day(), first, today);
+    let kept = memos.locked().get(&r.symbol).map(|m| m.bars.clone()).unwrap_or_default();
+    let covers = kept.first().is_some_and(|b| b.time <= from);
+    let mut all = if covers {
+        let after = kept.last().map_or(from, |b| b.time + 1.0);
+        let tail = bars(r, Interval::day(), after, now(), count).await?;
+        kept.into_iter().filter(|b| b.time < after).chain(tail).collect()
+    } else {
+        bars(r, Interval::day(), from, now(), count).await?
+    };
+    all.dedup_by(|b, a| a.time == b.time);
+    // Only the closed sessions are kept: today's bar is still forming.
+    let closed: Vec<Candle> = all.iter().filter(|b| cal.date_of(b.time as i64).is_some_and(|d| d < cal.today())).cloned().collect();
+    memos.locked().entry(r.symbol.clone()).or_default().bars = closed;
+    Ok(window_of(&all, from, count))
+}
+
+/// The day to check `corrected` for, when it was not checked today.
+fn corrected_due(memos: &DailyMemos, r: &HubRoute) -> Option<chrono::NaiveDate> {
+    if closed_day(&r.symbol).is_some() {
+        return None;
+    }
+    let today = SessionCalendar::new(&session(r)).today();
+    let mut m = memos.locked();
+    let memo = m.entry(r.symbol.clone()).or_default();
+    if memo.checked == Some(today) {
+        return None;
+    }
+    memo.checked = Some(today);
+    Some(today)
+}
+
+/// A `corrected` check's answer: a failed one keeps the bars (and is asked again on another day).
+fn settle_corrected(memos: &DailyMemos, symbol: &str, _day: chrono::NaiveDate, answer: Result<Option<String>, String>) {
+    if let Ok(answer) = answer {
+        if let Some(m) = memos.locked().get_mut(symbol) {
+            take_corrected(m, answer);
+        }
+    }
 }
 
 /// Bars of `iv` strictly before `before_sec`, over `span_days` trading days (the chart's scroll-back).
@@ -288,6 +429,9 @@ struct WireSnapshot {
     day: WireBar,
     #[serde(default)]
     prev: WireBar,
+    /// The latest best bid and ask of today's session, or null (market-data-hub REQ-MKT-010).
+    #[serde(default)]
+    quote: Option<WireQuote>,
 }
 
 /// The panel's numbers: the day's, or the previous session's before the day's first bar.
@@ -312,7 +456,162 @@ pub async fn snapshot(r: &HubRoute) -> Result<Snapshot, String> {
     Ok(shape_snapshot(ticker_of(&r.symbol), w))
 }
 
+// --- bid and ask (REQ-INHUB-008)
+
+/// A hub quote (market-data-hub REQ-MKT-010): `t` in Unix ms, an empty side `null`.
+#[derive(Deserialize, Clone, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+struct WireQuote {
+    #[serde(default)]
+    t: Option<f64>,
+    #[serde(default)]
+    bid: Option<f64>,
+    #[serde(default)]
+    bid_size: Option<f64>,
+    #[serde(default)]
+    ask: Option<f64>,
+    #[serde(default)]
+    ask_size: Option<f64>,
+    #[serde(default)]
+    bid_exchange: Option<String>,
+    #[serde(default)]
+    ask_exchange: Option<String>,
+}
+
 #[derive(Deserialize)]
+struct WireQuoteAnswer {
+    #[serde(default)]
+    quote: Option<WireQuote>,
+}
+
+/// The windows' quote of a hub quote. The hub's quote is all of the symbol's bid and ask, so a side it leaves empty
+/// (no quote, a price not above 0, no price) is sent as 0: the page then shows no line, no label and no spread for it
+/// rather than keeping the side it had.
+fn chart_quote(symbol: &str, q: Option<WireQuote>) -> ChartQuote {
+    let q = q.unwrap_or_default();
+    let price = |v: Option<f64>| v.filter(|p| p.is_finite() && *p > 0.0);
+    let (bid, ask) = (price(q.bid), price(q.ask));
+    ChartQuote {
+        symbol: symbol.to_string(),
+        time: q.t.unwrap_or(0.0),
+        bid: Some(bid.unwrap_or(0.0)),
+        ask: Some(ask.unwrap_or(0.0)),
+        bid_size: bid.and(q.bid_size),
+        ask_size: ask.and(q.ask_size),
+        bid_exchange: bid.and(q.bid_exchange),
+        ask_exchange: ask.and(q.ask_exchange),
+    }
+}
+
+/// The bid and ask of the snapshot poll (a chart's lines and labels).
+pub async fn snapshot_quote(r: &HubRoute) -> Result<ChartQuote, String> {
+    let w: WireSnapshot = get(r, "snapshot", &format!("snapshot/{}", r.symbol), &[]).await?;
+    Ok(chart_quote(&r.symbol, w.quote))
+}
+
+/// Level 1 of a symbol (`GET quote/{T}`, a level 1 window).
+pub async fn quote(r: &HubRoute) -> Result<ChartQuote, String> {
+    let w: WireQuoteAnswer = get(r, "quote", &format!("quote/{}", r.symbol), &[]).await?;
+    Ok(chart_quote(&r.symbol, w.quote))
+}
+
+/// How often the bid and ask of the hub symbols shown are read again (the hub has no stream yet).
+const QUOTE_POLL: Duration = Duration::from_secs(5);
+
+/// The hub symbols the windows show: charts' (`owner` → symbol) and level 1 views' (`owner` → symbols).
+#[derive(Default)]
+struct Watched {
+    charts: std::collections::BTreeMap<String, String>,
+    level1: std::collections::BTreeMap<String, Vec<String>>,
+    polling: bool,
+}
+
+static WATCHED: Mutex<Watched> = Mutex::new(Watched { charts: std::collections::BTreeMap::new(), level1: std::collections::BTreeMap::new(), polling: false });
+static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// What a poll reads: the snapshots of the charted symbols, the quotes of the level 1 ones. A closed listing has
+/// neither (REQ-INHUB-010).
+fn poll_sets(w: &Watched) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+    let open = |s: &String| closed_day(s).is_none();
+    let level1: std::collections::BTreeSet<String> = w.level1.values().flatten().filter(|s| open(s)).map(|s| s.to_ascii_uppercase()).collect();
+    let charts = w.charts.values().filter(|s| open(s)).map(|s| s.to_ascii_uppercase()).filter(|s| !level1.contains(s)).collect();
+    (charts, level1)
+}
+
+/// A chart (`owner`) shows `symbol`, none: it shows no symbol the plugins do not serve.
+pub fn watch_chart(app: &AppHandle, owner: &str, symbol: Option<&str>) {
+    {
+        let mut w = WATCHED.locked();
+        match symbol {
+            Some(s) => w.charts.insert(owner.to_string(), s.to_string()),
+            None => w.charts.remove(owner),
+        };
+    }
+    start_quotes(app);
+}
+
+/// A level 1 view (`owner`) shows `symbols` (none: it closed). A newly shown symbol is read at once.
+pub fn watch_level1(app: &AppHandle, owner: &str, symbols: &[String]) {
+    {
+        let mut w = WATCHED.locked();
+        if symbols.is_empty() {
+            w.level1.remove(owner);
+        } else {
+            w.level1.insert(owner.to_string(), symbols.to_vec());
+        }
+    }
+    start_quotes(app);
+    WAKE.notify_one();
+}
+
+/// A closed window's charts and level 1 views.
+pub fn drop_owner(owner: &str) {
+    let prefix = format!("{owner}:");
+    let mut w = WATCHED.locked();
+    w.charts.retain(|k, _| k != owner && !k.starts_with(&prefix));
+    w.level1.retain(|k, _| k != owner && !k.starts_with(&prefix));
+}
+
+fn start_quotes(app: &AppHandle) {
+    let mut w = WATCHED.locked();
+    if w.polling || (w.charts.is_empty() && w.level1.is_empty()) {
+        return;
+    }
+    w.polling = true;
+    tauri::async_runtime::spawn(poll_quotes(app.clone()));
+}
+
+async fn poll_quotes(app: AppHandle) {
+    use tauri_specta::Event as _;
+    loop {
+        let (charts, level1) = {
+            let mut w = WATCHED.locked();
+            if w.charts.is_empty() && w.level1.is_empty() {
+                w.polling = false;
+                return;
+            }
+            poll_sets(&w)
+        };
+        for (symbol, level) in charts.into_iter().map(|s| (s, false)).chain(level1.into_iter().map(|s| (s, true))) {
+            // Asked again each time: a data plugin enabled since, or the hub forgotten, takes the symbol away.
+            if crate::plugins::data::route(&app, &symbol).is_some() {
+                continue;
+            }
+            let Some(r) = route(&app, &symbol) else { continue };
+            let q = if level { quote(&r).await } else { snapshot_quote(&r).await };
+            if let Ok(q) = q {
+                let _ = q.emit(&app);
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(QUOTE_POLL) => {}
+            _ = WAKE.notified() => {}
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct WireTicker {
     #[serde(default)]
     name: Option<String>,
@@ -320,6 +619,45 @@ struct WireTicker {
     r#type: Option<String>,
     #[serde(default)]
     currency: Option<String>,
+    // The reference fields scripts read as `syminfo.*` (market-data-hub REQ-MKT-008, REQ-INHUB-009).
+    #[serde(default)]
+    isin: Option<String>,
+    #[serde(default)]
+    sector: Option<String>,
+    #[serde(default)]
+    industry: Option<String>,
+    #[serde(default)]
+    shares_outstanding: Option<f64>,
+    #[serde(default)]
+    root: Option<String>,
+    #[serde(default)]
+    expiration: Option<String>,
+    /// The owner's token only (REQ-ISR-004).
+    #[serde(default)]
+    market_cap: Option<f64>,
+}
+
+/// The type scripts read (`syminfo.type`) of a hub listing's type.
+fn script_type(kind: &str) -> String {
+    match kind {
+        "etf" => "fund",
+        "future" => "futures",
+        k => k,
+    }
+    .to_string()
+}
+
+/// A closed listing's symbol (`XYZ~20190315`, REQ-INHUB-010): the ticker and its last session (`2019-03-15`).
+fn closed_of(ticker: &str) -> Option<(&str, String)> {
+    let (base, day) = ticker.split_once('~')?;
+    let ok = day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| (base, format!("{}-{}-{}", &day[..4], &day[4..6], &day[6..])))
+}
+
+/// The last session of a closed listing's symbol, None for an active one.
+pub fn closed_day(symbol: &str) -> Option<chrono::NaiveDate> {
+    let (_, day) = closed_of(ticker_of(symbol))?;
+    chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()
 }
 
 fn ticker_of(symbol: &str) -> &str {
@@ -327,21 +665,29 @@ fn ticker_of(symbol: &str) -> &str {
 }
 
 fn shape_info(r: &HubRoute, w: WireTicker) -> TickerInfo {
+    let text = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
     TickerInfo {
         ticker: ticker_of(&r.symbol).to_string(),
-        name: w.name.filter(|n| !n.is_empty()),
+        name: text(w.name),
         exchange: Some(r.exchange().to_string()),
-        industry: None,
-        sector: None,
+        industry: text(w.industry),
+        sector: text(w.sector),
         currency: w.currency.or(Some("INR".into())),
         description: None,
         homepage_url: None,
         total_employees: None,
-        market_cap: None,
+        // Shown only when the hub gives it (the owner's token).
+        market_cap: w.market_cap.filter(|v| v.is_finite() && *v > 0.0),
         figi: None,
-        symbol_type: w.r#type.clone(),
+        symbol_type: w.r#type.as_deref().map(script_type),
         security_type: w.r#type,
         icon_url: None,
+        shares_outstanding: w.shares_outstanding.filter(|v| v.is_finite() && *v > 0.0),
+        root: text(w.root),
+        isin: text(w.isin),
+        country: Some("IN".into()),
+        expiration: text(w.expiration),
+        closed: closed_of(ticker_of(&r.symbol)).map(|(_, d)| d),
         ..Default::default()
     }
 }
@@ -362,6 +708,9 @@ struct WireRow {
     market: Option<String>,
     #[serde(default)]
     r#type: Option<String>,
+    /// The last session (`YYYY-MM-DD`) of a closed listing, null for the active one (REQ-INHUB-010).
+    #[serde(default)]
+    closed: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -387,6 +736,10 @@ fn search_rows(w: WireRows) -> Vec<SymbolSearchResult> {
         .filter_map(|row| {
             let (exchange, ticker) = row.ticker.split_once(':')?;
             let kind = row.r#type.unwrap_or_default();
+            // A closed listing's line: its ticker, the closed sign and its date come from `closed` (the page writes
+            // the symbol `EXCHANGE:SYMBOL~YYYYMMDD` back from them).
+            let closed = row.closed.filter(|d| !d.is_empty());
+            let ticker = if closed.is_some() { ticker.split_once('~').map_or(ticker, |(t, _)| t) } else { ticker };
             Some(SymbolSearchResult {
                 ticker: ticker.to_string(),
                 name: row.name.filter(|n| !n.is_empty()),
@@ -394,7 +747,7 @@ fn search_rows(w: WireRows) -> Vec<SymbolSearchResult> {
                 locale: Some("in".into()),
                 exchange: Some(exchange.to_string()),
                 r#type: Some(kind).filter(|k| !k.is_empty()),
-                closed: None,
+                closed,
             })
         })
         .collect()
@@ -525,5 +878,155 @@ mod tests {
         let e = bars(&hub("http://127.0.0.1:9", "NSE:X"), Interval::day(), 0.0, 1.0, 1).await.unwrap_err();
         assert_eq!(e, "bars: hub not reachable");
         assert!(!e.contains("mdh_live_secret"));
+    }
+
+    /// A hub on this computer answering `answers` in turn (status, extra header lines, body); gives back the requests.
+    async fn stub_many(answers: Vec<(u16, &'static str, String)>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let task = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for (status, headers, body) in answers {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).await.unwrap();
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                s.write_all(reply.as_bytes()).await.unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            }
+            seen
+        });
+        (addr, task)
+    }
+
+    fn query_of(req: &str, key: &str) -> Option<f64> {
+        let line = req.lines().next()?;
+        let q = line.split('?').nth(1)?.split(' ').next()?;
+        q.split('&').find_map(|kv| kv.strip_prefix(&format!("{key}=")).and_then(|v| v.parse().ok()))
+    }
+
+    // REQ-INHUB-007.A1: a hub answer's X-Server-Time sets the Indian symbols' clock, source `hub`.
+    #[tokio::test]
+    async fn a_hub_answer_sets_the_indian_clock() {
+        use opentrader_core::clock;
+        let ahead = (clock::system_ms() + 300_000.0).round();
+        let header: &'static str = Box::leak(format!("x-server-time: {ahead}\r\n").into_boxed_str());
+        let (addr, _req) = stub_many(vec![(200, header, r#"{"name":"RELIANCE INDUSTRIES LTD"}"#.into())]).await;
+        ticker_info(&hub(&addr, "NSE:RELIANCE")).await.unwrap();
+        let r = clock::reading();
+        assert_eq!(r.india.source, Some(clock::Source::Hub));
+        assert!((r.india.now - ahead).abs() < 5_000.0, "{} vs {ahead}", r.india.now);
+        assert!((r.india.offset - 300_000.0).abs() < 5_000.0);
+    }
+
+    // REQ-INHUB-008.A1, A3: the snapshot's quote gives both sides; a missing quote or an ask of 0 empties the side.
+    #[test]
+    fn quotes_shape_bid_and_ask() {
+        let snap: WireSnapshot = serde_json::from_str(r#"{"day":{},"prev":{},"quote":{"t":1766030100000,"bid":100.5,"bidSize":200,"ask":100.6,"askSize":150,"bidExchange":"XNSE","askExchange":"XNSE"}}"#).unwrap();
+        let q = chart_quote("NSE:RELIANCE", snap.quote);
+        assert_eq!((q.bid, q.ask, q.bid_size, q.ask_size), (Some(100.5), Some(100.6), Some(200.0), Some(150.0)));
+        assert!((q.ask.unwrap() - q.bid.unwrap() - 0.1).abs() < 1e-9, "a spread of 0.1");
+        let none: WireQuoteAnswer = serde_json::from_str(r#"{"quote":null}"#).unwrap();
+        let q = chart_quote("NSE:RELIANCE", none.quote);
+        assert_eq!((q.bid, q.ask), (Some(0.0), Some(0.0)), "no quote: both sides empty");
+        let one: WireQuoteAnswer = serde_json::from_str(r#"{"quote":{"t":1,"bid":100.5,"bidSize":200,"ask":0,"askSize":null}}"#).unwrap();
+        let q = chart_quote("NSE:RELIANCE", one.quote);
+        assert_eq!((q.bid, q.ask, q.ask_size), (Some(100.5), Some(0.0), None), "the bid stays, the ask is empty");
+    }
+
+    // REQ-INHUB-008.A2: a level 1 view reads `quote/{T}` with the token.
+    #[tokio::test]
+    async fn level1_reads_the_quote_route() {
+        let (addr, req) = stub_many(vec![(200, "", r#"{"quote":{"t":1766030100000,"bid":100.5,"bidSize":200,"ask":100.6,"askSize":150,"bidExchange":"XNSE","askExchange":"XNSE"}}"#.into())]).await;
+        let q = quote(&hub(&addr, "NSE:RELIANCE")).await.unwrap();
+        let req = req.await.unwrap();
+        assert!(req[0].starts_with("GET /market/v1/quote/NSE:RELIANCE "), "{}", req[0]);
+        assert!(req[0].to_lowercase().contains("authorization: bearer mdh_live_secret"));
+        assert_eq!((q.bid, q.bid_size, q.ask, q.ask_size), (Some(100.5), Some(200.0), Some(100.6), Some(150.0)));
+        assert_eq!((q.bid_exchange.as_deref(), q.ask_exchange.as_deref()), (Some("XNSE"), Some("XNSE")));
+    }
+
+    // REQ-INHUB-009.A1..A3: the details carry the reference fields scripts read; a null one stays unknown (na).
+    #[test]
+    fn details_carry_the_syminfo_fields() {
+        let i = shape_info(&hub("https://h", "NSE:RELIANCE"), serde_json::from_str(r#"{"name":"RELIANCE INDUSTRIES LTD","type":"stock","currency":"INR","isin":"INE002A01018","sector":null,"industry":"Refineries","sharesOutstanding":13532000000,"listDate":"1995-11-29","root":null,"expiration":null,"marketCap":null}"#).unwrap());
+        assert_eq!((i.isin.as_deref(), i.country.as_deref(), i.currency.as_deref()), (Some("INE002A01018"), Some("IN"), Some("INR")));
+        assert_eq!((i.sector.as_deref(), i.industry.as_deref(), i.shares_outstanding), (None, Some("Refineries"), Some(13_532_000_000.0)));
+        assert_eq!((i.market_cap, i.root.as_deref(), i.symbol_type.as_deref()), (None, None, Some("stock")));
+        let f = shape_info(&hub("https://h", "NFO:NIFTY26DECFUT"), serde_json::from_str(r#"{"name":"NIFTY DEC FUT","type":"future","root":"NIFTY","expiration":"2026-12-29"}"#).unwrap());
+        assert_eq!((f.root.as_deref(), f.expiration.as_deref(), f.symbol_type.as_deref()), (Some("NIFTY"), Some("2026-12-29"), Some("futures")));
+        let owner = shape_info(&hub("https://h", "NSE:RELIANCE"), serde_json::from_str(r#"{"marketCap":1.9e13}"#).unwrap());
+        assert_eq!(owner.market_cap, Some(1.9e13), "shown when the hub gives it");
+    }
+
+    // REQ-INHUB-010.A1, A2: a closed listing is its own search line, routes to the hub, and charts daily bars only,
+    // none after its last session, with no quote poll.
+    #[tokio::test]
+    async fn closed_listings() {
+        let rows = super::search_rows(serde_json::from_str(r#"{"tickers":[{"ticker":"NSE:XYZ","name":"XYZ LTD","market":"stocks","type":"stock","closed":null},{"ticker":"NSE:XYZ~20190315","name":"XYZ LTD","market":"stocks","type":"stock","closed":"2019-03-15"}]}"#).unwrap());
+        assert_eq!((rows[0].ticker.as_str(), rows[0].closed.as_deref()), ("XYZ", None));
+        assert_eq!((rows[1].ticker.as_str(), rows[1].closed.as_deref()), ("XYZ", Some("2019-03-15")));
+        let r = route_for(Some("https://h"), Some("t"), "NSE:XYZ~20190315").unwrap();
+        assert_eq!(closed_day(&r.symbol), chrono::NaiveDate::from_ymd_opt(2019, 3, 15));
+        assert_eq!(closed_day("NSE:XYZ"), None);
+        // minutes: nothing asked (no hub listens there)
+        assert!(bars(&hub("http://127.0.0.1:9", "NSE:XYZ~20190315"), Interval::minutes(5), 0.0, 2e9, 10).await.unwrap().is_empty());
+        let (addr, req) = stub_many(vec![(200, "", r#"{"t":[1552588200000],"o":[1],"h":[2],"l":[0.5],"c":[1.5],"v":[10]}"#.into())]).await;
+        let got = recent(&hub(&addr, "NSE:XYZ~20190315"), Interval::day(), 30).await.unwrap();
+        let req = req.await.unwrap();
+        assert!(req[0].contains("tf=1d"), "{}", req[0]);
+        let end = query_of(&req[0], "to").unwrap() / 1000.0;
+        assert!(end < 1_552_674_600.0, "none after 15/03/2019 (India time): {end}");
+        assert_eq!(got.len(), 1);
+        let w = Watched {
+            charts: [("main:p1".to_string(), "NSE:XYZ~20190315".to_string()), ("main:p2".into(), "NSE:XYZ".into())].into(),
+            level1: [("main:l1".to_string(), vec!["NSE:XYZ~20190315".to_string()])].into(),
+            polling: false,
+        };
+        let (charts, level1) = poll_sets(&w);
+        assert_eq!((charts.into_iter().collect::<Vec<_>>(), level1.len()), (vec!["NSE:XYZ".to_string()], 0), "no snapshot or quote of a closed listing");
+    }
+
+    fn day_bars(days: &[i64]) -> String {
+        // 00:00 India time of each day number since 1970-01-01.
+        let t: Vec<String> = days.iter().map(|d| ((d * 86_400 - 19_800) * 1000).to_string()).collect();
+        let ones = vec!["1"; days.len()].join(",");
+        format!(r#"{{"t":[{}],"o":[{ones}],"h":[{ones}],"l":[{ones}],"c":[{ones}],"v":[{ones}]}}"#, t.join(","))
+    }
+
+    // REQ-INHUB-011.A1..A4: kept daily bars are read again in full only when `corrected` changes.
+    #[tokio::test]
+    async fn corrected_drops_the_kept_daily_bars() {
+        let memos: DailyMemos = Default::default();
+        let today = chrono::Utc::now().date_naive();
+        let day0 = today.signed_duration_since(chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days();
+        let past: Vec<i64> = (day0 - 60..day0 - 1).filter(|d| (d + 3) % 7 < 5).collect();
+        let (addr, req) = stub_many(vec![(200, "", day_bars(&past)), (200, "", day_bars(&[])), (200, "", day_bars(&past))]).await;
+        let r = hub(&addr, "NSE:RELIANCE");
+        // A first load asks the whole window and keeps the closed sessions.
+        daily_in(&memos, &r, 20).await.unwrap();
+        assert!(!memos.locked()["NSE:RELIANCE"].bars.is_empty());
+        // A4: null and the same value keep them.
+        let mut m = memos.locked()["NSE:RELIANCE"].clone();
+        assert!(!take_corrected(&mut m, None) && !m.bars.is_empty());
+        settle_corrected(&memos, "NSE:RELIANCE", today, Err("splits: hub answered HTTP 503".into()));
+        assert!(!memos.locked()["NSE:RELIANCE"].bars.is_empty(), "A3: a failed check keeps the bars");
+        // A2: the next load asks only the sessions after the kept ones.
+        daily_in(&memos, &r, 20).await.unwrap();
+        // A1: a new `corrected` drops them; the next load asks the whole window again.
+        settle_corrected(&memos, "NSE:RELIANCE", today, Ok(Some("2026-12-20T10:00:00Z".into())));
+        assert!(memos.locked()["NSE:RELIANCE"].bars.is_empty());
+        let mut same = memos.locked()["NSE:RELIANCE"].clone();
+        same.bars = vec![Candle { time: 1.0, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0 }];
+        assert!(!take_corrected(&mut same, Some("2026-12-20T10:00:00Z".into())), "the value kept under: kept");
+        daily_in(&memos, &r, 20).await.unwrap();
+        let req = req.await.unwrap();
+        let from: Vec<f64> = req.iter().map(|q| query_of(q, "from").unwrap()).collect();
+        let last_kept = (*past.last().unwrap() * 86_400 - 19_800) as f64 * 1000.0;
+        assert!(from[1] > last_kept, "A2: only after the kept sessions ({} vs {last_kept})", from[1]);
+        assert_eq!(from[2], from[0], "A1: the full range again");
     }
 }

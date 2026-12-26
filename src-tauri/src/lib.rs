@@ -11,6 +11,7 @@ mod deep_link;
 mod host;
 mod hub;
 mod hub_market;
+mod hub_screener;
 mod hub_session;
 mod network;
 mod plugins;
@@ -298,6 +299,8 @@ pub fn run() {
                 if window.app_handle().try_state::<plugins::Plugins>().is_some() {
                     plugins::data::drop_owner(window.app_handle(), &owner);
                 }
+                // And the hub quotes its charts and level 1 views showed.
+                hub_market::drop_owner(&owner);
                 if let Some(handle) = window.app_handle().try_state::<data::types::WsHandle>() {
                     let tx = handle.tx.clone();
                     tauri::async_runtime::spawn(async move {
@@ -333,6 +336,8 @@ pub fn run() {
             deep_link::init(app.handle());
             // The hub session saved by the last run (specs/hub-sign-in.md).
             hub_session::init(app.handle());
+            // The India screener state of the owner's hub, checked in the background (specs/india-hub-market.md).
+            hub_screener::init(app.handle());
             alerts::init(app.handle());
             // The data side, started as in the web server (`opentrader_core::start`):
             // this install's own gateway token, the live-data task, the

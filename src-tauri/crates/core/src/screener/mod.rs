@@ -17,6 +17,7 @@ pub mod candles;
 pub mod clock;
 pub mod closes;
 pub mod fields;
+pub mod india;
 pub mod live;
 pub mod progress;
 pub mod scan;
