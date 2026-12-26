@@ -192,6 +192,16 @@ jobs:
         shell: bash
         run: node scripts/check-community-env.mjs
 
+      # The .deb and .rpm carry the app's AppStream file: links to the hub's site, and the release notes (hub
+      # specs/public-site.md REQ-SITE-013). Needs the repository variable MDH_PUBLIC_URL (the hub's public origin).
+      - name: AppStream file for the Linux packages
+        if: matrix.platform == 'ubuntu-22.04' && env.TAG != ''
+        working-directory: opentrader
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MDH_PUBLIC_URL: ${{ vars.MDH_PUBLIC_URL }}
+        run: node scripts/linux-metainfo.mjs "$TAG"
+
       # Builds the SolidJS frontend (beforeBuildCommand) then the Tauri bundles.
       # With a tag, tauri-action uploads the installers and latest.json to the
       # draft release. On a manual run releaseId is empty, so it only builds.
