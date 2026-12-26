@@ -210,8 +210,15 @@ async fn the_desktop_hub_client_against_a_running_hub() {
     assert!(!daily.is_empty());
     // INFY's bars were corrected (the stack's seed): its daily read goes through the corrected check.
     assert!(!crate::hub_market::daily(&route("NSE:INFY"), 4000).await.expect("INFY daily").is_empty());
+    // The session follows the hub's NSE calendar (the stack's seed: Christmas, Republic Day, a Muhurat session).
+    let session = crate::hub_market::session(&route("NSE:RELIANCE")).await;
+    assert!(session.holidays.contains("20261225") && session.holidays.contains("20270126"), "{}", session.holidays);
+    assert_eq!(session.corrections, "1800-1915:20261108");
     passed += 1;
-    eprintln!("  ok   [desktop] market: details, snapshot ({}), quote {:?}/{:?}, {} daily bars", snap.last, q.bid, q.ask, daily.len());
+    eprintln!(
+        "  ok   [desktop] market: details, snapshot ({}), quote {:?}/{:?}, {} daily bars, holidays {}",
+        snap.last, q.bid, q.ask, daily.len(), session.holidays
+    );
 
     // ── account sync's calls ──
     let call = |m: &'static str, path: &'static str, body: Option<serde_json::Value>| {

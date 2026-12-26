@@ -102,6 +102,7 @@ implementations:
 verifies:
   - src-tauri/src/hub_market.rs:sessions_per_exchange
   - src-tauri/src/hub_market.rs:the_session_follows_the_hub_calendar
+  - src-tauri/src/hub_e2e.rs:the_desktop_hub_client_against_a_running_hub
 
 **Acceptance**
 <!-- id: REQ-INHUB-003.A1 -->
