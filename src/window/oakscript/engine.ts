@@ -386,6 +386,18 @@ export class OakEngine {
     });
   }
 
+  /** The study or strategy runs `keys` (run keys, strategy channels) are gone: what was sent and received for their
+   *  live updates is dropped on every worker, so their last results are not kept (a key used again starts whole). */
+  forgetRuns(keys: readonly string[]): void {
+    for (const slot of this.slots) {
+      if (!slot) continue;
+      for (const key of keys) {
+        slot.live.forget(key);
+        slot.live.forget(`backtest:${key}`);
+      }
+    }
+  }
+
   dispose(): void {
     for (const slot of this.slots) if (slot) this.restart(slot, "Engine disposed.");
     this.sources.clear();
@@ -398,6 +410,11 @@ export class OakEngine {
  *  save runs on the charts without being compiled again by them. Never disposed; the watchdog replaces a worker on
  *  failure. */
 let shared: OakEngine | null = null;
+/** OakEngine.forgetRuns on the app-wide engine, if it was made (none is made for it). */
+export function forgetOakRuns(keys: readonly string[]): void {
+  if (keys.length) shared?.forgetRuns(keys);
+}
+
 export function getOakEngine(): OakEngine {
   return (shared ??= new OakEngine());
 }

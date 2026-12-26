@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 // The backtests the chart asks for, answered at once.
-const backtests = vi.hoisted(() => ({ runs: 0 }));
+const backtests = vi.hoisted(() => ({ runs: 0, forgotten: [] as string[] }));
 vi.mock("../../../../backtester/client", () => ({
   BacktestFailed: class extends Error {},
+  forgetBacktestRuns: (channels: readonly string[]) => backtests.forgotten.push(...channels),
   getBacktestClient: () => ({
     run: async () => {
       backtests.runs++;
@@ -66,7 +67,10 @@ describe("runs of a strategy on a chart that goes", () => {
     calculate("open");
     await settle();
     expect(backtests.runs).toBe(runs);
+    expect(backtests.forgotten).not.toContain(`open|${key}`);
     releaseStrategyRuns("open", ["rsi"]);
+    // Its live-update state (the last report kept for the deltas) goes with it.
+    expect(backtests.forgotten).toContain(`open|${key}`);
     calculate("open");
     await settle();
     expect(backtests.runs).toBe(runs + 1);

@@ -8,8 +8,10 @@ const engine = vi.hoisted(() => ({
   compile: vi.fn(async () => ({ title: "S", shortTitle: "S", overlay: true, inputConfig: [], plotConfig: [], defaultInputs: {} })),
   update: vi.fn(),
 }));
+const forgotten = vi.hoisted(() => ({ keys: [] as string[] }));
 vi.mock("../../../oakscript/engine", () => ({
   getOakEngine: () => engine,
+  forgetOakRuns: (keys: readonly string[]) => forgotten.keys.push(...keys),
   OakEngineError: class OakEngineError extends Error {
     detail: { message: string; missing?: unknown[] };
     constructor(detail: { message: string }) {
@@ -67,9 +69,12 @@ describe("runs of a user script on the charts", () => {
     answers("second");
     calculate("7", "user:s1#2");
     await settle();
+    forgotten.keys.length = 0;
     releaseUserScriptRuns("7", ["rsi", "user:s1#2"]);
     expect(userScriptLogs("s1", "user:s1")).toBeNull();
     expect(userScriptLogs("s1", "user:s1#2")).toEqual([{ message: "second" }]);
+    // Its live-update state on the engine (the last result kept for the deltas) goes too; the kept study's stays.
+    expect(forgotten.keys).toEqual(["7|user:s1"]);
   });
 
   it("a run that ends after its chart closed is not kept", async () => {
@@ -77,9 +82,12 @@ describe("runs of a user script on the charts", () => {
     engine.update.mockReturnValueOnce(new Promise((r) => (end = r)));
     calculate("7");
     await settle();
+    forgotten.keys.length = 0;
     releaseUserScriptRuns("7");
+    expect(forgotten.keys).toEqual([]);
     end({ result: { plots: {}, logs: [{ message: "late" }] }, fullRunReason: "why" });
     await settle();
+    expect(forgotten.keys).toEqual(["7|user:s1"]);
     expect(userScriptLogs("s1")).toBeNull();
     expect(userScriptFullRunReason("s1")).toBeNull();
   });

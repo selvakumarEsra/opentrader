@@ -24,7 +24,7 @@
  */
 import type { IndicatorRegistryEntry } from "lightweight-charts-indicators";
 import type { ChartContext, LogEntry, StrategyProperties as ScriptStrategyProperties } from "oakscriptjs/script";
-import { BacktestFailed, getBacktestClient, type BacktestClient } from "../../../backtester/client";
+import { BacktestFailed, forgetBacktestRuns, getBacktestClient, type BacktestClient } from "../../../backtester/client";
 import type { StudyCalcContext } from "./indicator-layer";
 import { brokerProperties, DECLARATION_CHART, runOakScriptStrategy, type OtherSymbolData, type ScriptStrategy } from "../../../backtester/oakscript";
 import { SCRIPT_STRATEGIES } from "../../../backtester/scripts";
@@ -34,7 +34,7 @@ import { DEFAULT_PROPERTIES, type Bar, type StrategyProperties } from "../../../
 import type { BacktestError, BacktestOutput } from "../../../backtester/worker-types";
 import * as scripts from "../../../data/oakscript-store";
 import { strategyTester } from "../../../data/strategy-tester-store";
-import { getOakEngine, OakEngineError, type OakEngine } from "../../oakscript/engine";
+import { forgetOakRuns, getOakEngine, OakEngineError, type OakEngine } from "../../oakscript/engine";
 import { typeIdOf } from "./study-id";
 import { addRequests, chartContextKey, enterScope, noRequests, readRequests, seriesOf, type SymbolRequests } from "./symbol-requests";
 import { emitAppEvent, type AppEvents } from "../../../data/app-events";
@@ -144,7 +144,10 @@ async function run(strategyKey: string, execute: Execute, chartId: string, rt: R
     rt.visuals = null;
     if (!rt.released) strategyTester.setRun(chartId, strategyKey, { status: "error", report: null, error, bars: bars.length });
   } finally {
-    if (rt.released) runtimes.delete(`${chartId}|${strategyKey}`);
+    if (rt.released) {
+      runtimes.delete(`${chartId}|${strategyKey}`);
+      forgetLiveRuns([`${chartId}|${strategyKey}`]);
+    }
     // The result drawn meanwhile when the next run waits (or nothing waits).
     if (!rt.pacer.done(performance.now() - startedAt)) emitAppEvent(STRATEGY_UPDATED_EVENT, { chartId, key: strategyKey });
   }
@@ -321,19 +324,29 @@ export function userStrategyFullRunReason(scriptId: string): string | null {
   return null;
 }
 
+/** The live-update state of the strategy channels `channels` (the last results kept for the deltas), on the oakscript
+ *  engine (user strategies) and the backtest worker (built-ins), is dropped with their runs. */
+function forgetLiveRuns(channels: readonly string[]): void {
+  forgetOakRuns(channels);
+  forgetBacktestRuns(channels);
+}
+
 /** The chart `chartId` has only `studies` left (none: it is closed): the runs of its other strategies are dropped, as
  *  releaseUserScriptRuns does. */
 export function releaseStrategyRuns(chartId: string, studies: readonly string[] = []): void {
   const kept = new Set(studies.map((id) => `${chartId}|${strategyKeyOf(id)}`));
+  const gone: string[] = [];
   for (const [key, rt] of runtimes) {
     if (!key.startsWith(`${chartId}|`) || kept.has(key)) continue;
     rt.pacer.cancel();
     if (!rt.pacer.running) {
       runtimes.delete(key);
+      gone.push(key);
       continue;
     }
     Object.assign(rt, { key: null, shape: null, visuals: null, visualsSeries: null, fullRunReason: null, released: true });
   }
+  forgetLiveRuns(gone);
 }
 
 /** Editor-side hook: a script was deleted. */
