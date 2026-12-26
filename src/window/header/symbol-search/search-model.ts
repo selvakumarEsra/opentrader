@@ -57,6 +57,13 @@ export function persistTypeCode(code: string | null): void {
  *  the gateway); elsewhere (browser / offline) we fall back to the static list. */
 export const HAS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** Whether the symbol search can ask a backend: the desktop app's, or the browser version's server (it answers
+ *  `search_tickers` and `search_economic`; specs/web-build.md REQ-WEBB-021). Without one, the static catalogue. */
+export function backendSearch(hasTauri: boolean, mode: string): boolean {
+  return hasTauri || mode === "web";
+}
+const HAS_BACKEND = backendSearch(HAS_TAURI, import.meta.env.MODE);
+
 /** Symbol tokens of a comma list (tokenizer subset): a
  *  token runs from its first non-space character to the next comma, so it
  *  keeps trailing spaces ("MSFT " in "AAPL,MSFT , KO"). A section header's `###` is not part of its token
@@ -201,7 +208,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
   let reqSeq = 0;
   // Economy tab: the catalogue's series, the most popular for an empty query, within the Sources / Categories
   // filters (null until they arrive, or outside the tab).
-  const economy = () => HAS_TAURI && !props.compare && !multiMode() && category() === "economy";
+  const economy = () => HAS_BACKEND && !props.compare && !multiMode() && category() === "economy";
   const [econRaw, setEconRaw] = createSignal<SymbolSearchResult[] | null>(null);
   const [sources, setSources] = createSignal<string[]>([]);
   let econSeq = 0;
@@ -249,7 +256,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     const q = searchText().trim();
     const type = activeType();
     // On the Economy tab too: its empty state counts the symbols of the other markets.
-    if (!HAS_TAURI || q.length < 1) {
+    if (!HAS_BACKEND || q.length < 1) {
       reqSeq++; // cancel any in-flight request
       setLiveRaw(null);
       setSearching(false);
@@ -311,7 +318,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     const raw = liveRaw();
     // All tab: the imported series that match come first.
     const local = cat === "all" && q.length > 0 ? localRows(q) : [];
-    if (!HAS_TAURI || q.length < 1 || raw == null) {
+    if (!HAS_BACKEND || q.length < 1 || raw == null) {
       const base = filterSymbols(cat, q);
       return q.length < 1 && cat === "all" ? [...historyRows(), ...base] : [...local, ...base];
     }
@@ -325,7 +332,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     const q = searchText().trim();
     if (!q || category() === "all") return 0;
     const raw = liveRaw();
-    if (HAS_TAURI && raw == null) return 0;
+    if (HAS_BACKEND && raw == null) return 0;
     return raw ? liveResultsToRows(raw, "all", q).length : filterSymbols("all", q).length;
   });
   const categoryLabel = () => CATEGORIES.find((c) => c.id === category())?.label ?? "";

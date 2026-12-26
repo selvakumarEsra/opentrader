@@ -591,6 +591,8 @@ that visitor's hub token (REQ-WEBB-020); the server's own hub token (REQ-WEBB-00
 had or its search fails. A closed listing of a reused symbol is its own line with the closed sign and its last
 session (REQ-INHUB-010), and charts from the hub's daily bars only, none after that session. When the gateway cannot
 answer (no gateway token, or it fails), the hub's rows are the answer: the gateway token matters for US listings only.
+The dialog of the browser version asks its server as the desktop app's asks the app (fixed 27/12/2026: it took the
+missing Tauri internals for no backend and searched only its static catalogue).
 
 implementations:
   - src-tauri/crates/server/src/invoke.rs:search_tickers
@@ -601,8 +603,10 @@ implementations:
   - src-tauri/crates/server/src/hub_market.rs:closed_day
   - src-tauri/crates/server/src/hub_market.rs:bars
   - src-tauri/crates/server/src/hub_market.rs:recent
+  - src/window/header/symbol-search/search-model.ts:backendSearch
 
 verifies:
+  - src/window/header/symbol-search/__tests__/backend-search.test.ts:asks the server in the browser version, the app in the desktop app, nothing elsewhere
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_021_a1_a2_search_lists_the_hubs_indian_listings_with_the_users_token
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_021_a2_search_needs_no_server_hub_token
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_021_a3_a_closed_listing_charts_its_daily_bars_only
