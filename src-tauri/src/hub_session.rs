@@ -501,7 +501,6 @@ pub fn signed_in_to(address: &str) -> bool {
 
 /// Whether the session at `address` was granted `scope`, e.g. `stream:rt` before opening the hub's real-time stream
 /// (REQ-HSI-006.A3: without it, the app polls snapshots).
-#[allow(dead_code)] // for the hub's real-time stream (HUB-2), which asks it before connecting
 pub fn has_scope(address: &str, scope: &str) -> bool {
     hub().is_some_and(|h| h.has_scope(address, scope))
 }

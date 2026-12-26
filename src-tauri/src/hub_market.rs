@@ -60,11 +60,19 @@ pub fn hub_use_market(address: String) {
     CONFIG.locked().address = checked.clone();
     // A session of another hub ends before anything goes to this one (specs/hub-sign-in.md REQ-HSI-001.A4).
     crate::hub_session::address_changed(checked);
+    crate::hub_live::changed();
 }
 
 /// The token was saved or forgotten: read it again at the next route.
 pub fn token_changed() {
     CONFIG.locked().token = None;
+    crate::hub_live::changed();
+}
+
+/// The hub address and the pasted token (empty while only signed in), when the hub can be asked
+/// (specs/hub-live-stream.md: the live task's config).
+pub fn hub_config(app: &AppHandle) -> Option<(String, String)> {
+    configured(app)
 }
 
 /// The hub route of `symbol`, when the hub is set and the symbol's exchange is Indian. The caller asks the data
@@ -312,6 +320,105 @@ pub async fn snapshot(r: &HubRoute) -> Result<Snapshot, String> {
     Ok(shape_snapshot(ticker_of(&r.symbol), w))
 }
 
+// --- live snapshots (specs/hub-live-stream.md: the poll without a stream, and the previous close of its trades)
+
+#[derive(Deserialize, Default)]
+struct WireMinute {
+    #[serde(default)]
+    t: Option<f64>,
+    #[serde(default)]
+    o: Option<f64>,
+    #[serde(default)]
+    h: Option<f64>,
+    #[serde(default)]
+    l: Option<f64>,
+    #[serde(default)]
+    c: Option<f64>,
+    #[serde(default)]
+    v: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireQuote {
+    #[serde(default)]
+    t: Option<f64>,
+    #[serde(default)]
+    bid: Option<f64>,
+    #[serde(default)]
+    bid_size: Option<f64>,
+    #[serde(default)]
+    ask: Option<f64>,
+    #[serde(default)]
+    ask_size: Option<f64>,
+    #[serde(default)]
+    bid_exchange: Option<String>,
+    #[serde(default)]
+    ask_exchange: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireLive {
+    ticker: String,
+    #[serde(flatten)]
+    snap: WireSnapshot,
+    #[serde(default)]
+    minute: Option<WireMinute>,
+    #[serde(default)]
+    quote: Option<WireQuote>,
+}
+
+#[derive(Deserialize)]
+struct WireLives {
+    #[serde(default)]
+    tickers: Vec<WireLive>,
+}
+
+/// A bulk snapshot entry, shaped for the live views: the newest minute bar when it has a price, the quote's sides
+/// that have one (REQ-INHUB-008).
+fn shape_live(w: WireLive) -> opentrader_core::data::market_stream::hub::HubSnap {
+    use opentrader_core::data::market_stream::hub::HubSnap;
+    let prev_close = w.snap.prev.c.filter(|c| *c > 0.0);
+    let s = shape_snapshot(ticker_of(&w.ticker), w.snap);
+    let minute = w.minute.and_then(|m| {
+        let c = m.c.filter(|c| *c > 0.0)?;
+        Some(Candle { time: (m.t? / 1000.0).floor(), open: m.o.unwrap_or(c), high: m.h.unwrap_or(c), low: m.l.unwrap_or(c), close: c, volume: m.v.unwrap_or(0.0) })
+    });
+    let quote = w.quote.map(|q| {
+        let side = |p: Option<f64>, n: Option<f64>| p.filter(|p| *p > 0.0).map(|p| (p, n));
+        let (bid, ask) = (side(q.bid, q.bid_size), side(q.ask, q.ask_size));
+        opentrader_core::data::types::ChartQuote {
+            symbol: String::new(),
+            time: q.t.unwrap_or(0.0),
+            bid: bid.map(|b| b.0),
+            ask: ask.map(|a| a.0),
+            bid_size: bid.and_then(|b| b.1),
+            ask_size: ask.and_then(|a| a.1),
+            bid_exchange: q.bid_exchange.filter(|_| bid.is_some()),
+            ask_exchange: q.ask_exchange.filter(|_| ask.is_some()),
+        }
+    });
+    HubSnap {
+        prev_close,
+        ticker: w.ticker,
+        last: s.last,
+        change: s.change,
+        change_percent: s.change_percent,
+        day_high: s.day_high,
+        day_low: s.day_low,
+        volume: s.day_volume,
+        minute,
+        quote,
+    }
+}
+
+/// `GET <hub>/market/v1/snapshot?tickers=…` of up to 100 hub tickers (`NSE:RELIANCE`).
+pub async fn live_snapshots(address: &str, token: &str, tickers: &[String]) -> Result<Vec<opentrader_core::data::market_stream::hub::HubSnap>, String> {
+    let r = HubRoute { address: address.to_string(), token: token.to_string(), symbol: String::new() };
+    let w: WireLives = get(&r, "snapshots", "snapshot", &[("tickers", tickers.join(","))]).await?;
+    Ok(w.tickers.into_iter().map(shape_live).collect())
+}
+
 #[derive(Deserialize)]
 struct WireTicker {
     #[serde(default)]
@@ -502,6 +609,23 @@ mod tests {
         assert_eq!(i.ticker, "RELIANCE");
         assert_eq!(i.name.as_deref(), Some("RELIANCE INDUSTRIES LTD"));
         assert_eq!((i.exchange.as_deref(), i.currency.as_deref(), i.security_type.as_deref()), (Some("NSE"), Some("INR"), Some("stock")));
+    }
+
+    // specs/hub-live-stream.md REQ-HLS-001.A2: the bulk snapshots polled without a stream, asked with the token.
+    #[tokio::test]
+    async fn polls_bulk_snapshots_for_the_live_views() {
+        let body = r#"{"tickers":[{"ticker":"NSE:RELIANCE","updated":1,"change":5,"changePct":5,"day":{"o":100,"h":106,"l":99,"c":105,"v":20},"prev":{"c":100},"minute":{"t":1792000020000,"o":104,"h":105,"l":104,"c":105,"v":2},"quote":{"t":7,"bid":100.5,"bidSize":200,"ask":null,"askSize":null,"bidExchange":"XNSE","askExchange":"XNSE"}},{"ticker":"NSE:IDLE","day":{"c":0},"prev":{"c":0},"minute":{"t":0,"c":0},"quote":null}]}"#;
+        let (addr, req) = stub(200, body).await;
+        let got = live_snapshots(&addr, "mdh_live_secret", &["NSE:RELIANCE".into(), "NSE:IDLE".into()]).await.unwrap();
+        let req = req.await.unwrap();
+        assert!(req.starts_with("GET /market/v1/snapshot?tickers=NSE%3ARELIANCE%2CNSE%3AIDLE"), "{req}");
+        assert!(req.to_lowercase().contains("authorization: bearer mdh_live_secret"));
+        let r = &got[0];
+        assert_eq!((r.ticker.as_str(), r.last, r.change, r.prev_close), ("NSE:RELIANCE", 105.0, 5.0, Some(100.0)));
+        assert_eq!(r.minute.as_ref().map(|m| (m.time, m.close)), Some((1_792_000_020.0, 105.0)));
+        let q = r.quote.as_ref().unwrap();
+        assert_eq!((q.bid, q.ask, q.bid_exchange.as_deref(), q.ask_exchange.as_deref()), (Some(100.5), None, Some("XNSE"), None));
+        assert!(got[1].minute.is_none() && got[1].quote.is_none() && got[1].prev_close.is_none());
     }
 
     // REQ-INHUB-005.A1, A2
