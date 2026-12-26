@@ -305,8 +305,9 @@ async fn fetch_aggs_cached(
         match series::plan(stored.as_ref(), from, lc) {
             Plan::Serve => {
                 let mut out = stored.unwrap().slice(from, lc, bar_date);
-                if with_live_tail && to >= today {
-                    let (live, _) = fetch_aggs(&ticker, mult, timespan, &today.to_string(), &to.to_string(), adjusted).await?;
+                // The live part from the window's own start on, as the warm path (REQ-UPS-008).
+                if let Some((a, b)) = live_tail_window(from, to, today).filter(|_| with_live_tail) {
+                    let (live, _) = fetch_aggs(&ticker, mult, timespan, &a.to_string(), &b.to_string(), adjusted).await?;
                     out.extend(live);
                 }
                 return Ok(out);
@@ -356,14 +357,12 @@ async fn fetch_aggs_cached(
         let (all, truncated) =
             fetch_aggs(&ticker, mult, timespan, &from.to_string(), &to.to_string(), adjusted)
                 .await?;
-        if let (Some(path), Some(lc)) = (&series_path, last_closed) {
-            // A truncated answer cut its oldest session: the file starts after it.
-            let first = if truncated { all.first().and_then(bar_date).and_then(|d| d.succ_opt()) } else { Some(from) };
-            if let Some(first) = first.filter(|f| *f <= lc) {
-                let bars = all.iter().filter(|b| bar_date(b).is_some_and(|d| d >= first && d < today)).cloned().collect();
-                series::write_later(path.clone(), Series { from: first, to: lc, bars });
-                return Ok(all);
+        // Daily bars go to the stock's series file only, never to files per session (REQ-UPS-007.A1).
+        if let Some(path) = &series_path {
+            if let Some(s) = last_closed.and_then(|lc| downloaded_series(&all, from, lc, truncated, today)) {
+                series::write_later(path.clone(), s);
             }
+            return Ok(all);
         }
         // Populate the per-day disk cache in the background: the bars are already
         // in hand, so blocking the chart on ~1254 sequential file writes
@@ -393,6 +392,15 @@ async fn fetch_aggs_cached(
     Ok(cached)
 }
 
+/// The series file of a daily download of `[from, …]` whose last closed session is `lc`: its closed sessions. A
+/// truncated answer cut its oldest session, so the file starts after it; None when nothing closed is left.
+fn downloaded_series(all: &[Candle], from: NaiveDate, lc: NaiveDate, truncated: bool, today: NaiveDate) -> Option<Series> {
+    let first = if truncated { all.first().and_then(bar_date).and_then(|d| d.succ_opt()) } else { Some(from) };
+    let first = first.filter(|f| *f <= lc)?;
+    let bars = all.iter().filter(|b| bar_date(b).is_some_and(|d| d >= first && d < today)).cloned().collect();
+    Some(Series { from: first, to: lc, bars })
+}
+
 /// The dates of `[from, to]` not closed yet (today on), fetched live; none when the window ended before today. A
 /// window that starts after today (a chunk of a window ending on the UTC date, past New York's today in its
 /// evening) asks from its own start: from today on, it asked today's session again, and a seconds chart split into
@@ -403,7 +411,8 @@ pub(crate) fn live_tail_window(from: NaiveDate, to: NaiveDate, today: NaiveDate)
 
 #[cfg(test)]
 mod live_tail_tests {
-    use super::live_tail_window;
+    use super::{downloaded_series, live_tail_window};
+    use crate::data::market_rest::Candle;
     use chrono::NaiveDate;
 
     #[test]
@@ -415,5 +424,47 @@ mod live_tail_tests {
         assert_eq!(live_tail_window(d(15), d(15), d(14)), Some((d(15), d(15))));
         assert_eq!(live_tail_window(d(8), d(11), d(14)), None);
         assert_eq!(live_tail_window(d(8), d(15), d(14)), Some((d(14), d(15))));
+    }
+
+    /// specs/upstream-sync.md REQ-UPS-008.A2: a daily load served from the series (its closed sessions) with its live
+    /// tail, cut into chunks that end after today, asks today's session once.
+    #[test]
+    fn chunks_of_a_series_served_load_ask_today_once() {
+        let d = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        let today = d(14);
+        let mut asked = Vec::new();
+        for (from, to) in [(d(7), d(11)), (d(12), d(14)), (d(15), d(15))] {
+            if let Some((a, b)) = live_tail_window(from, to, today) {
+                asked.extend(a.iter_days().take_while(|x| *x <= b));
+            }
+        }
+        assert_eq!(asked, vec![d(14), d(15)]);
+    }
+
+    /// specs/upstream-sync.md REQ-UPS-007.A1: a daily download's closed sessions make the stock's series file.
+    #[test]
+    fn a_daily_download_makes_the_series_of_its_closed_sessions() {
+        let d = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        let at = |day: u32| {
+            let t = d(day).and_hms_opt(14, 30, 0).unwrap().and_utc().timestamp() as f64;
+            Candle { time: t, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0 }
+        };
+        let all = vec![at(8), at(9), at(10), at(11), at(14)];
+        let s = downloaded_series(&all, d(8), d(11), false, d(14)).unwrap();
+        assert_eq!((s.from, s.to, s.bars.len()), (d(8), d(11), 4));
+        // Truncated: the oldest session may be cut, the file starts after it.
+        let s = downloaded_series(&all, d(1), d(11), true, d(14)).unwrap();
+        assert_eq!((s.from, s.bars.len()), (d(9), 3));
+        assert!(downloaded_series(&[at(14)], d(14), d(11), true, d(14)).is_none());
+    }
+
+    /// specs/upstream-sync.md REQ-UPS-007.A1: a daily download writes no file per session.
+    #[test]
+    fn the_daily_path_writes_its_series_only() {
+        let src = include_str!("aggs.rs");
+        let body = &src[src.find("async fn fetch_aggs_cached(").unwrap()..src.find("fn downloaded_series(").unwrap()];
+        let series_branch = &body[body.find("if let Some(path) = &series_path {").unwrap()..];
+        let series_branch = &series_branch[..series_branch.find("persist_closed_days").unwrap()];
+        assert!(series_branch.contains("return Ok(all);"), "a daily download returns before the per-session files");
     }
 }

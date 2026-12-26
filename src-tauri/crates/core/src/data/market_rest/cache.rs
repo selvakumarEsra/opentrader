@@ -70,13 +70,7 @@ const CLEARABLE_CACHE_DIRS: &[&str] =
 /// forget the in-memory splits, dividends and prior-close memos. Bars are
 /// fetched again on the next load.
 pub async fn clear_market_data_cache() -> crate::error::Result<()> {
-    let root = rest_cache_root();
-    for dir in CLEARABLE_CACHE_DIRS {
-        let path = root.join(dir);
-        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-            tokio::fs::remove_dir_all(&path).await.map_err(|e| crate::error::Error::io(format!("{}: {e}", path.display())))?;
-        }
-    }
+    remove_clearable(&rest_cache_root()).await?;
     SPLITS.clear();
     DIVIDENDS.clear();
     LISTING_DATES.clear();
@@ -85,6 +79,43 @@ pub async fn clear_market_data_cache() -> crate::error::Result<()> {
         *m.lock().await = None;
     }
     Ok(())
+}
+
+/// Deletes the market-data folders of the cache root `root` (`CLEARABLE_CACHE_DIRS`): every stock's daily series and
+/// per-session files with them (specs/upstream-sync.md REQ-UPS-007.A2).
+async fn remove_clearable(root: &std::path::Path) -> crate::error::Result<()> {
+    for dir in CLEARABLE_CACHE_DIRS {
+        let path = root.join(dir);
+        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            tokio::fs::remove_dir_all(&path).await.map_err(|e| crate::error::Error::io(format!("{}: {e}", path.display())))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod clear_tests {
+    /// specs/upstream-sync.md REQ-UPS-007.A2: "Clear cache" leaves no daily bar file of any stock.
+    #[tokio::test]
+    async fn clear_cache_leaves_no_daily_bar_file() {
+        let root = std::env::temp_dir().join(format!("opentrader-clear-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let series = super::super::series::path(&root, "AAPL", "none", "day", 1);
+        let session = root.join(super::REST_CACHE_DIR).join("TPC_2").join("none").join("day1").join("2026-12-11.json");
+        let archive = root.join(crate::data::daily_archive::CACHE_DIR).join("AAPL.json");
+        for f in [&series, &session, &archive] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"x").unwrap();
+        }
+        std::fs::write(root.join("settings.json"), b"{}").unwrap();
+        super::remove_clearable(&root).await.unwrap();
+        for f in [&series, &session, &archive] {
+            assert!(!f.exists(), "{} left", f.display());
+        }
+        // The root itself and what is not market data stay.
+        assert!(root.join("settings.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// Delete the legacy cache roots in the background, once per process.
