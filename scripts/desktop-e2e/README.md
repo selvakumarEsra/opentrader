@@ -71,3 +71,8 @@ The app exchanges the code (PKCE) and Settings shows the account.
 | `usage` | usage statistics off by default; switched on, the batch lands in the hub's ClickHouse `app_events` (app `desktop`), with no e-mail |
 
 Snapshots of each area go to `$DESKTOP_E2E_WORK/shots/`.
+
+## The guide's desktop screenshots
+
+`guide-shots.mjs` takes the user guide's desktop-only screenshots in the app run the same way (see
+`scripts/guide-shots/README.md`): `GUIDE_DEST=<hub>/webapp/site/src/assets/guide node scripts/desktop-e2e/guide-shots.mjs`.

@@ -168,7 +168,9 @@ export const RECIPES = [
       await btn("Symbol search").click();
       await park(page);
       await sleep(500);
-      await page.keyboard.press("Backspace");
+      // An Indian query: the server answers from the hub (NSE, BSE) and the gateway (US listings), REQ-WEBB-021.
+      await page.keyboard.type("RELI");
+      await page.locator(DIALOG).getByText("RELIANCE", { exact: true }).first().waitFor({ timeout: 15000 });
       await sleep(1200);
       return box(DIALOG);
     },
@@ -583,27 +585,6 @@ export const RECIPES = [
     },
   },
   {
-    file: "your-data-hours",
-    async run(c) {
-      await c.fresh();
-      await importLocal(c);
-      await c.page.locator(DIALOG).last().getByText("From the bars", { exact: false }).first().click();
-      await c.sleep(400);
-      await c.page.getByText("Custom", { exact: true }).last().click();
-      await c.sleep(400);
-      const times = c.page.locator(DIALOG).last().locator("input[type=time]");
-      if ((await times.count()) >= 2) {
-        await times.nth(0).fill("09:15");
-        await times.nth(1).fill("15:30");
-      }
-      await park(c.page);
-      await c.sleep(800);
-      const d = await c.box(c.page.locator(DIALOG).last());
-      const m = c.page.locator(MENU);
-      return (await m.count()) ? c.union(d, await menus(c, 0)) : d;
-    },
-  },
-  {
     file: "trading-ticket",
     async run(c) {
       await replayTrade(c);
@@ -648,18 +629,7 @@ export const RECIPES = [
     },
   },
   {
-    // the browser version has no Scalping Desk: a layout of RELIANCE on 1 and 5 minutes with the watchlist stands in
-    file: "desk-overview",
-    async run(c) {
-      await c.fresh({ "ot:tabs:main": layoutTab(c, "2h", [["NSE:RELIANCE", "1"], ["NSE:RELIANCE", "5"]]) });
-      await c.sleep(2500);
-      await park(c.page);
-      return "window";
-    },
-  },
-  {
-    // the Themes screen reads US listings from the OpenTrader gateway, which this browser version has no token for: the
-    // tab bar's + menu with Themes stands in
+    // the Themes screen opens from the tab bar's + menu
     file: "themes-overview",
     async run(c) {
       await c.fresh();
@@ -670,16 +640,19 @@ export const RECIPES = [
     },
   },
   {
-    // as above: the Themes tab as this browser version shows it without the gateway's US listings
+    // a theme's heatmap: its subthemes' companies (US listings, which need the server's OpenTrader gateway token)
     file: "themes-heatmap",
     async run(c) {
       await c.fresh();
       await c.btn("New tab").click();
       await c.sleep(400);
       await c.page.getByText("Themes", { exact: true }).click();
+      await c.page.getByText("Electronic and semic", { exact: false }).first().click({ timeout: 30000 });
+      await c.sleep(1500);
+      await c.page.getByText("Heatmap", { exact: true }).first().click();
       await park(c.page);
       await c.sleep(4000);
-      return { x: 128, y: 70, width: 1200, height: 760 };
+      return { x: 0, y: 0, width: 1420, height: 900 };
     },
   },
   // ── settings ──
@@ -699,18 +672,6 @@ export const RECIPES = [
       await c.page.getByText("Language", { exact: true }).hover();
       await c.sleep(600);
       return menus(c);
-    },
-  },
-  {
-    // the browser version has no Market data hub tab (its server holds the hub address and token): its Sync tab shows
-    // the hub account instead
-    file: "settings-hub",
-    async run(c) {
-      await c.fresh();
-      await appSettings(c);
-      await c.page.locator(DIALOG).getByText("Sync", { exact: true }).click();
-      await c.sleep(1200);
-      return c.box(DIALOG);
     },
   },
   {

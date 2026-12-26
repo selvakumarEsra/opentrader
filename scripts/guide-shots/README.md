@@ -23,7 +23,7 @@ What it does:
    server's own hub token, the web server binary, and a local TLS front (`proxy.mjs`) for its public origin
    `https://app.e2e.test` (the origin the stack registers for the fork's web server). The user signs in through the
    hub's OAuth exactly as `scripts/e2e-hub/web.mjs` does; the session cookie goes to the browser;
-5. `shots.mjs` + `recipes.mjs`: Chrome (Playwright, `GUIDE_CHROME_CHANNEL`, default `chrome`) at 1456 x 900 CSS pixels
+5. `shots.mjs` + `recipes.mjs` (the browser version's screenshots): Chrome (Playwright, `GUIDE_CHROME_CHANNEL`, default `chrome`) at 1456 x 900 CSS pixels
    and scale 2 drives each screen from a known saved state (`state.mjs`: NSE watchlists, RELIANCE on the chart) and
    keeps the window or the part the guide shows. The journal and CSV-import screens read files made from the seeded
    bars (`files.mjs`);
@@ -34,14 +34,15 @@ Settings are listed at the top of `run.sh` (`MDH_HUB_DIR`, `GUIDE_DEST`, `GUIDE_
 Needs Node, Rust, Go (the hub's binaries), `/Library/PostgreSQL/18/bin` (or `PG_BIN`), `clickhouse`, `nats-server`,
 `cwebp` and Google Chrome.
 
-## What the browser version cannot show
+## The desktop app's screenshots and the gateway
 
-This run has no OpenTrader gateway token (`OPENTRADER_GATEWAY_TOKEN`), and the browser version has no desktop-only
-screens, so some pictures are the closest the browser version gets. `screenshots.json` in the hub notes each one:
+Three screenshots are the desktop app's, taken by `scripts/desktop-e2e/guide-shots.mjs` in the app run by
+`scripts/desktop-e2e/run.sh` (its test driver): `desk-overview` (the Scalping Desk), `settings-hub` (Settings > Market
+data hub, signed in) and `your-data-hours` (the Import CSV dialog's trading hours). The others are the browser
+version's.
 
-- watchlist and symbol-search rows of Indian listings have no last price (the web server's quote poll and symbol search
-  ask the OpenTrader gateway); the details panel, the charts and the order ticket read the hub;
-- the Stock Screener and Themes need the gateway (India's screener market needs the Zerodha plugin there);
-- there is no Scalping Desk and no Market data hub settings tab in the browser version.
+The Stock Screener's US market, the Themes screen and the Scalping Desk's quotes are US listings from the OpenTrader
+gateway: run with `GUIDE_GATEWAY_TOKEN` (given to the web server only, never written) and `OT_GATEWAY_TOKEN` for the
+desktop app. Without them those screens stay empty.
 
 Adding a screenshot: add its entry to the hub's `screenshots.json` and the guide page, then a recipe here.

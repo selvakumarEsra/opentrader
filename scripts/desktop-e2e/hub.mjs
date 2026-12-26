@@ -62,12 +62,13 @@ export async function admin() {
   return a;
 }
 
-/** A new user of the hub with these app scopes; signed in to the portal. */
-export async function newUser(a, name, scopes) {
+/** A new user of the hub with these app scopes; signed in to the portal. `as` names it (`{name, email}`). */
+export async function newUser(a, name, scopes, as = {}) {
   const run = crypto.randomBytes(3).toString("hex");
-  const email = `${name}-${run}@e2e.test`;
+  const email = as.email ?? `${name}-${run}@e2e.test`;
+  const shown = as.name ?? `${name}${run}`;
   const password = `${name}-password-${run}`;
-  const c = await a.req("POST", "/api/admin/users", { email, name: `${name}${run}`, role: "user", password, must_change: false });
+  const c = await a.req("POST", "/api/admin/users", { email, name: shown, role: "user", password, must_change: false });
   const list = await a.req("GET", `/api/admin/users?q=${encodeURIComponent(email)}`);
   const rows = list.data?.users ?? list.data?.items ?? (Array.isArray(list.data) ? list.data : []);
   const id = c.data?.id ?? c.data?.user?.id ?? rows.find((u) => u.email === email)?.id;
@@ -76,7 +77,7 @@ export async function newUser(a, name, scopes) {
   if (g.status !== 200) throw new Error(`app scopes of ${email}: ${g.status} ${g.text}`);
   const p = new Portal();
   if ((await p.login(email, password)) !== 200) throw new Error(`login of ${email}`);
-  return { email, name: `${name}${run}`, id, portal: p };
+  return { email, name: shown, id, portal: p };
 }
 
 /** Goes through `authorizeUrl` (the app's) as the signed-in user: consent with India, then the loopback redirect. */
