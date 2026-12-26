@@ -4,8 +4,9 @@
  * after the data plugins and before the app's gateway, so US listings never reach the hub.
  *
  * The address is the Settings > Market data hub one, passed in by the page (`hub_use_market`); the token is the
- * keychain's (`hub::token`), read once and again when it is saved or forgotten. It is sent only as the Bearer header
- * of a hub request: never logged, never in an error.
+ * hub session's while the app is signed in (hub_session.rs, specs/hub-sign-in.md REQ-HSI-008), else the pasted one of
+ * the keychain (`hub::token`), read once and again when it is saved or forgotten. It is sent only as the Bearer
+ * header of a hub request: never logged, never in an error.
  */
 use crate::data::calendar::SessionCalendar;
 use crate::data::interval::{BarUnit, Interval};
@@ -39,6 +40,8 @@ static CONFIG: Mutex<Config> = Mutex::new(Config { address: None, token: None })
 #[derive(Clone, Debug, PartialEq)]
 pub struct HubRoute {
     pub address: String,
+    /// The pasted token; empty while the app is signed in without one. The session's token replaces it at the
+    /// request (`hub_session::send`).
     pub token: String,
     pub symbol: String,
 }
@@ -53,7 +56,10 @@ impl HubRoute {
 #[tauri::command]
 #[specta::specta]
 pub fn hub_use_market(address: String) {
-    CONFIG.locked().address = crate::hub::checked_address(&address);
+    let checked = crate::hub::checked_address(&address);
+    CONFIG.locked().address = checked.clone();
+    // A session of another hub ends before anything goes to this one (specs/hub-sign-in.md REQ-HSI-001.A4).
+    crate::hub_session::address_changed(checked);
 }
 
 /// The token was saved or forgotten: read it again at the next route.
@@ -68,10 +74,15 @@ pub fn route(app: &AppHandle, symbol: &str) -> Option<HubRoute> {
         return None;
     }
     let (address, token) = configured(app)?;
+    if token.is_empty() {
+        // Signed in without a pasted token: the route carries none.
+        return route_for(Some(&address), Some("session"), symbol).map(|r| HubRoute { token: String::new(), ..r });
+    }
     route_for(Some(&address), Some(&token), symbol)
 }
 
-/// The address and token, when both are set (the keychain is read only after a change).
+/// The address and the pasted token, when the hub can be asked: signed in to it (the token then empty when none is
+/// pasted), or a token pasted. The keychain is read only after a change.
 fn configured(app: &AppHandle) -> Option<(String, String)> {
     let address = CONFIG.locked().address.clone()?;
     let cached = CONFIG.locked().token.clone();
@@ -83,7 +94,11 @@ fn configured(app: &AppHandle) -> Option<(String, String)> {
             t
         }
     };
-    Some((address, token?))
+    match token {
+        Some(t) => Some((address, t)),
+        None if crate::hub_session::signed_in_to(&address) => Some((address, String::new())),
+        None => None,
+    }
 }
 
 fn is_indian(symbol: &str) -> bool {
@@ -111,14 +126,14 @@ struct WireError {
 
 /// `GET <address>/market/v1/<path>?<query>` with the token; `what` names the request in errors (REQ-INHUB-006).
 async fn get<T: DeserializeOwned>(r: &HubRoute, what: &str, path: &str, query: &[(&str, String)]) -> Result<T, String> {
-    let resp = CLIENT
-        .get()
-        .get(format!("{}/market/v1/{path}", r.address))
-        .query(query)
-        .bearer_auth(&r.token)
-        .send()
+    let url = format!("{}/market/v1/{path}", r.address);
+    let resp = crate::hub_session::send(&r.address, Some(&r.token), |t| CLIENT.get().get(&url).query(query).bearer_auth(t))
         .await
-        .map_err(|_| format!("{what}: hub not reachable"))?;
+        .map_err(|e| match e {
+            crate::hub_session::SendError::NotConfigured => format!("{what}: hub not configured"),
+            crate::hub_session::SendError::Ended => format!("{what}: hub session ended"),
+            crate::hub_session::SendError::Unreachable => format!("{what}: hub not reachable"),
+        })?;
     let status = resp.status();
     let body = resp.bytes().await.map_err(|_| format!("{what}: hub not reachable"))?;
     if !status.is_success() {

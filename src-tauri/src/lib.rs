@@ -11,6 +11,7 @@ mod deep_link;
 mod host;
 mod hub;
 mod hub_market;
+mod hub_session;
 mod network;
 mod plugins;
 mod short_data;
@@ -189,6 +190,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hub::hub_company_fundamentals,
             hub::hub_fundamentals_companies,
             hub_market::hub_use_market,
+            hub_session::hub_session_get,
+            hub_session::hub_sign_in,
+            hub_session::hub_sign_in_cancel,
+            hub_session::hub_sign_out,
+            hub_session::hub_auth_header,
+            hub_session::hub_auth_retry,
             plugins::fields::plugin_symbol_fields,
             plugins::broker::broker_set_symbol_map,
             plugins::broker::broker_refresh_state,
@@ -207,6 +214,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             app_update::AppUpdateStatus,
             app_update::BeforeExit,
             app_menu::AppZoomChanged,
+            hub_session::HubSessionChanged,
             agent::AgentRequest,
             plugins::PluginsChanged,
             plugins::screener::PluginScreenerUpdate,
@@ -323,6 +331,8 @@ pub fn run() {
             window_session::init(app.handle());
             // `opentrader://` links: the ones the app started with wait for main's page.
             deep_link::init(app.handle());
+            // The hub session saved by the last run (specs/hub-sign-in.md).
+            hub_session::init(app.handle());
             alerts::init(app.handle());
             // The data side, started as in the web server (`opentrader_core::start`):
             // this install's own gateway token, the live-data task, the

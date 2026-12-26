@@ -11,6 +11,7 @@ pub mod data;
 pub mod error;
 pub mod files;
 pub mod history;
+pub mod hub_oauth;
 pub mod host;
 pub mod images;
 pub mod local_series;
