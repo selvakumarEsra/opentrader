@@ -206,6 +206,22 @@ other server's reading is used, then a plugin's `data.serverTime`, then the comp
 fork's own reads of the current time that upstream has not seen (Blbr, the hub's Indian symbols' sessions, the Stock
 panel) read the server clock of their symbol instead of the computer's clock.
 
+implementations:
+  - src-tauri/crates/core/src/clock.rs:Clock
+  - src-tauri/crates/core/src/clock.rs:Market
+  - src-tauri/crates/core/src/clock.rs:now_ms_for
+  - src-tauri/crates/core/src/data/calendar.rs:SessionCalendar
+  - src-tauri/src/hub_market.rs:observe_time
+  - src/data/server-clock.ts:serverNow
+  - src/data/market-session.ts:marketSession
+
+verifies:
+  - src-tauri/crates/core/src/clock.rs:the_hubs_time_sets_the_clock
+  - src-tauri/crates/core/src/clock.rs:no_server_time_is_the_computers_clock
+  - src-tauri/crates/core/src/clock.rs:each_market_reads_its_own_server
+  - src-tauri/crates/core/src/data/calendar.rs:an_indian_session_reads_the_indian_clock
+  - src/data/__tests__/server-clock-markets.test.ts:reads the hub's time for an Indian symbol and the gateway's for the others
+
 **Acceptance**
 <!-- id: REQ-UPS-006.A1 -->
 - With no gateway token set and the hub set, a hub answer stamped 3 000 ms ahead of the computer's clock moves the app's clock 3 000 ms ahead, and the Diagnostics Clock line says so.
@@ -412,7 +428,20 @@ today; a broker capability added to them, or a shared helper in `plugins/kit`, f
 Upstream's metric columns (5901f3ad) and the existing Rel Vol column read the screener's US market table by bare
 ticker, so NSE:INFY would show US INFY's values. In the fork a metric value belongs to the full symbol: a US gateway
 symbol reads the US table, a symbol of a plugin's screener market reads that market's table, and any other symbol
-(a hub symbol with no such table, a formula, a local series) shows a dash.
+(a hub symbol with no such table, a formula, a local series) shows a dash. Since REQ-INHUB-014 the hub's India screener state is such a
+table: while the hub serves India (`hub:IN`, or a plugin's India market joined with it), an NSE or BSE symbol reads it
+by its full EXCHANGE:SYMBOL; A3 holds while no India state is held.
+
+implementations:
+  - src/data/watchlist-metrics.ts:metricRoute
+  - src/data/watchlist-metrics.ts:readMarkets
+  - src/data/watchlist-metrics.ts:takeRows
+
+verifies:
+  - src/data/__tests__/watchlist-metrics.test.ts:REQ-UPS-014.A1 NSE:INFY never reads the US row of INFY
+  - src/data/__tests__/watchlist-metrics-hub.test.ts:reads NSE:RELIANCE from the plugin's India table
+  - src/data/__tests__/watchlist-metrics.test.ts:REQ-UPS-014.A3 a symbol no screener market serves, a formula or a future has no table
+  - src/data/__tests__/watchlist-metrics.test.ts:REQ-UPS-014.A4 a US listing reads the US table by its ticker
 
 **Acceptance**
 <!-- id: REQ-UPS-014.A1 -->
@@ -514,6 +543,7 @@ implementations:
   - src/window/chart/indicators/indicator-layer.ts:noScaleMargins
   - src/window/chart/indicators/study-scales.ts
   - src/window/oakscript/oakscript-worker.ts
+  - src/window/chart/indicators/script-chart.ts:scriptSymbolFields
 
 verifies:
   - src/window/chart/indicators/__tests__/script-dividends-india.test.ts:charts each dividend of the chart's events once, on the same session as a US stock's of the same ex-date
@@ -525,6 +555,7 @@ verifies:
   - src/window/chart/indicators/__tests__/script-scale-pane.test.ts:declared margins apply over the series only, a side left out keeps the pane's
   - src/window/chart/indicators/__tests__/script-scale-pane.test.ts:a yloc.pane label reaches the drawings at its pane position (a percent of the pane's height)
   - src/window/chart/indicators/__tests__/study-scales.test.ts:a script's declared scale: no scale over the series, the left scale; a pin wins
+  - src/window/chart/indicators/__tests__/script-symbol-fields.test.ts:a plugin symbol's ISIN and sector; an index has none
 
 **Acceptance**
 <!-- id: REQ-UPS-017.A1 -->
