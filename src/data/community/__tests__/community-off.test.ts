@@ -343,6 +343,23 @@ describe("live rooms (REQ-COMC-007)", () => {
     expect(await liveRoom("abc")).toEqual({ url: "wss://app.example/api/community/posts/abc/live", token: null });
   });
 
+  // The server passes the hub's 4401 on: the browser version's room has no token, so the thread treats a 4401 close
+  // as the end of the session (post-thread.test.ts); here, that end signs the member out so the sign-in prompt shows.
+  it("the browser version's room refused with 4401 signs the member out", async () => {
+    vi.stubEnv("MODE", "web");
+    vi.stubEnv("VITE_COMMUNITY_ENABLED", "1");
+    vi.stubGlobal("location", { protocol: "https:", host: "app.example", origin: "https://app.example" });
+    vi.stubGlobal("fetch", async () => json({ user: { name: "Asha" }, moderates: [], follows: [] }));
+    const session = await import("../session");
+    const { liveRoom, roomSignedOut, ROOM_SIGNED_OUT } = await import("../api");
+    await session.initSession();
+    expect(session.me()?.user.name).toBe("Asha");
+    expect((await liveRoom("abc"))?.token).toBeNull();
+    expect(ROOM_SIGNED_OUT).toBe(4401);
+    roomSignedOut();
+    expect(session.me()).toBeNull();
+  });
+
   // REQ-COMC-002.A5 in the page: no Authorization header, same-origin call
   it("the browser version's page sends its calls to /api/community with no token", async () => {
     vi.stubEnv("MODE", "web");

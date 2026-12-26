@@ -45,7 +45,8 @@ community in `pgtest`: sign in, post, reply live, thumbs, bell, removal (evidenc
   sign-in (and password change) and then loads the path in full; signed in, it goes straight there. A refused request
   or a room closed with 4401 shows the site's sign-in prompt, whose button takes that door.
 - The website's live rooms are the hub's, opened on its own origin and signed in at the handshake by the portal's
-  cookie: the page sends nothing. The app and the browser version's server send the token message.
+  cookie: the page sends nothing. The app and the browser version's server send the token message; the server passes
+  the hub's close code and reason on to the page, so a 4401 shows the sign-in prompt there too, without reconnecting.
 - With the Community off, the desktop keeps its right-rail tab, named "Private ideas", for REQ-COMC-006.A5. The
   browser version shows no tab, as REQ-HSI-010.A1 says.
 - `.github/workflows/web-image.yml` (WEBB-DOC) still runs `wrangler` for the web build. No workflow deploys a community
@@ -288,6 +289,8 @@ verifies:
   - src/data/community/__tests__/community-off.test.ts:the desktop's room is the hub's, signed in with the session's token
   - src/data/community/__tests__/community-off.test.ts:the browser version's room is on its own server, which signs in
   - src-tauri/crates/server/src/community.rs:the_live_room_is_signed_in_by_the_server
+  - src-tauri/crates/server/src/community.rs:the_hubs_close_code_reaches_the_page
+  - src/data/community/__tests__/community-off.test.ts:the browser version's room refused with 4401 signs the member out
   - src/community-shared/__tests__/replies.test.ts:counts once when the live update comes before the answer, and keeps the answer's copy
 
 **Acceptance**

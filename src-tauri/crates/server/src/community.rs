@@ -9,7 +9,7 @@
  */
 use crate::hub_auth::{HubAuth, SendError};
 use axum::body::{Body, Bytes};
-use axum::extract::ws::{Message as PageMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message as PageMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -97,6 +97,8 @@ async fn relay(page: WebSocket, url: String, token: String) {
         return;
     }
     let (mut to_page, mut from_page) = page.split();
+    // The hub's close, passed on: its application codes (4401: session ended or no community:rw) and reason.
+    let mut close: Option<CloseFrame> = None;
     loop {
         tokio::select! {
             m = from_hub.next() => match m {
@@ -105,7 +107,11 @@ async fn relay(page: WebSocket, url: String, token: String) {
                         break;
                     }
                 }
-                Some(Ok(HubMessage::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(HubMessage::Close(frame))) => {
+                    close = frame.map(|f| CloseFrame { code: u16::from(f.code), reason: f.reason.into_owned().into() });
+                    break;
+                }
+                Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
             // The page sends nothing (the auth is sent from here); its close ends the room.
@@ -116,7 +122,7 @@ async fn relay(page: WebSocket, url: String, token: String) {
         }
     }
     let _ = to_hub.send(HubMessage::Close(None)).await;
-    let _ = to_page.send(PageMessage::Close(None)).await;
+    let _ = to_page.send(PageMessage::Close(close)).await;
 }
 
 #[cfg(test)]
@@ -135,6 +141,7 @@ mod tests {
         addr: Mutex<String>,
         feed_auth: Mutex<Vec<String>>,
         room_auth: Mutex<Vec<String>>,
+        refuse: Mutex<bool>,
     }
 
     async fn stub_hub() -> (String, Arc<Stub>) {
@@ -169,6 +176,11 @@ mod tests {
                     ws.on_upgrade(move |mut sock| async move {
                         if let Some(Ok(PageMessage::Text(t))) = sock.recv().await {
                             s.room_auth.locked().push(t.to_string());
+                        }
+                        if *s.refuse.locked() {
+                            let frame = CloseFrame { code: 4401, reason: "session ended".into() };
+                            let _ = sock.send(PageMessage::Close(Some(frame))).await;
+                            return;
                         }
                         let reply = serde_json::json!({"type": "comment", "comment": {"id": "c1", "body": "hi"}}).to_string();
                         let _ = sock.send(PageMessage::Text(reply.into())).await;
@@ -234,5 +246,21 @@ mod tests {
         assert_eq!(auth.len(), 1);
         let v: serde_json::Value = serde_json::from_str(&auth[0]).unwrap();
         assert_eq!(v, serde_json::json!({"type": "auth", "token": "mdh_live_user"}));
+    }
+
+    // The hub's 4401 (session ended, no community:rw) reaches the page with its code and reason
+    #[tokio::test]
+    async fn the_hubs_close_code_reaches_the_page() {
+        let (hub, stub) = stub_hub().await;
+        *stub.refuse.locked() = true;
+        let (origin, cookie, _b) = web(&hub).await;
+        let ws_url = format!("{}/api/community/posts/abc123/live", origin.replacen("http", "ws", 1));
+        let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(ws_url.as_str()).unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        let (mut page, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let m = tokio::time::timeout(Duration::from_secs(5), page.next()).await.unwrap().unwrap().unwrap();
+        let HubMessage::Close(Some(f)) = m else { panic!("{m:?}") };
+        assert_eq!(u16::from(f.code), 4401);
+        assert_eq!(f.reason, "session ended");
     }
 }
