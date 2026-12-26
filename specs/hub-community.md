@@ -41,11 +41,11 @@ forwarding. One end-to-end run against a hub
 community in `pgtest`: sign in, post, reply live, thumbs, bell, removal (evidence: unit, e2e).
 
 **Notes from the implementation (26/12/2026).** Where this document and the hub's behaviour differ, the client follows the hub:
-- The hub's live rooms accept only the token message, not the portal cookie. The website therefore opens no live
-  room and shows new replies on reload; the app and the browser version (through their server) join rooms as
-  REQ-COMC-007 says.
-- The portal's sign-in page reads `next` inside its own single-page app, so a `next` under `/community` needs the
-  portal to do a full-page move there. Until it does, the site's sign-in comes back to the portal's home.
+- The website signs in through the hub's `/login?next=<path under /community>` door: signed out, it goes to the portal's
+  sign-in (and password change) and then loads the path in full; signed in, it goes straight there. A refused request
+  or a room closed with 4401 shows the site's sign-in prompt, whose button takes that door.
+- The website's live rooms are the hub's, opened on its own origin and signed in at the handshake by the portal's
+  cookie: the page sends nothing. The app and the browser version's server send the token message.
 - With the Community off, the desktop keeps its right-rail tab, named "Private ideas", for REQ-COMC-006.A5. The
   browser version shows no tab, as REQ-HSI-010.A1 says.
 - `.github/workflows/web-image.yml` (WEBB-DOC) still runs `wrangler` for the web build. No workflow deploys a community
@@ -182,6 +182,8 @@ verifies:
   - src/community-site/__tests__/site.test.ts:goes to the portal's sign-in page, coming back to the page it was on
   - src/community-site/__tests__/site.test.ts:sends its calls with the cookie, and no Authorization header
   - src/community-site/__tests__/site.test.ts:a 403 answer means the account has no Community
+  - src/community-site/__tests__/site.test.ts:the sign-in button sends the browser to the hub's /login with the page it was on
+  - src/community-site/__tests__/site.test.ts:a 401 answer shows the sign-in prompt
 
 **Acceptance**
 <!-- id: REQ-COMC-004.A1 -->
@@ -275,10 +277,13 @@ implementations:
   - src/data/community/api.ts:liveRoom
   - src-tauri/crates/server/src/community.rs:live
   - src-tauri/crates/server/src/community.rs:relay
+  - src/data/community/api.ts:roomSignedOut
 
 verifies:
   - src/community-shared/__tests__/post-thread.test.ts:the room's first message is the auth message with the access token
   - src/community-shared/__tests__/post-thread.test.ts:going from A to B closes A's room
+  - src/community-shared/__tests__/post-thread.test.ts:the website's room sends nothing, and a 4401 close signs the reader out without coming back
+  - src/community-site/__tests__/site.test.ts:opens the hub's room on its own origin and sends no token
   - src/community-shared/__tests__/post-thread.test.ts:a lost connection comes back to the post shown
   - src/data/community/__tests__/community-off.test.ts:the desktop's room is the hub's, signed in with the session's token
   - src/data/community/__tests__/community-off.test.ts:the browser version's room is on its own server, which signs in

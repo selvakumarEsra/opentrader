@@ -206,16 +206,27 @@ export async function fetchImage(path: string): Promise<{ src: string; revoke: (
 
 /**
  * A post's live room (REQ-COMC-007): its WebSocket address and the token of the first message, `{"type":"auth",…}`.
- * The browser version opens it on its own server, which signs in for the page (no token here). Null when no room is
- * opened: community off, no session, or the website (the hub's rooms take a token only, not the portal's cookie).
+ * The browser version opens it on its own server, which signs in for the page; the website opens the hub's room on
+ * its own origin, signed in at the handshake by the portal's cookie (no token, nothing sent). Null when no room is
+ * opened: community off, or no session in the app.
  */
 export async function liveRoom(postId: string): Promise<{ url: string; token: string | null } | null> {
-  if (!COMMUNITY_ENABLED || SITE) return null;
+  if (!COMMUNITY_ENABLED) return null;
   const path = `/posts/${enc(postId)}/live`;
-  if (WEB_APP) return { url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${API_BASE}${path}`, token: null };
+  const ws = () => (location.protocol === "https:" ? "wss" : "ws");
+  if (SITE) return { url: `${ws()}://${location.host}${SITE_BASE}${path}`, token: null };
+  if (WEB_APP) return { url: `${ws()}://${location.host}${API_BASE}${path}`, token: null };
   const auth = await authHeader();
   if (!auth) return null;
   return { url: COMMUNITY_URL.replace(/^http/, "ws") + path, token: auth.replace(/^Bearer /, "") };
+}
+
+/** The hub closes a room with 4401 when its session ended or lacks `community:rw`. */
+export const ROOM_SIGNED_OUT = 4401;
+
+/** A room signed in by the cookie was refused (4401): the session is over, as after a 401 answer. */
+export function roomSignedOut(): void {
+  onUnauthorized();
 }
 
 /**

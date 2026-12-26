@@ -67,10 +67,12 @@ export async function initSession(): Promise<void> {
   setReady(true);
 }
 
-/** The portal's sign-in page, coming back to `back` (a path under the website's base). */
+/** The hub's sign-in door, coming back to `back` (a path under the website's base, REQ-COMC-004.A2): `/login?next=`
+ *  sends a signed-out visitor to the portal's sign-in (and password change), then loads `next` in full; a signed-in
+ *  one goes straight there. Another path comes back to the site's home. */
 export function portalSignInUrl(back: string = location.pathname + location.search + location.hash): string {
   const next = back.startsWith(SITE_BASE + "/") || back === SITE_BASE ? back : `${SITE_BASE}/`;
-  return `${location.origin}/sign-in?${new URLSearchParams({ next }).toString()}`;
+  return `${location.origin}/login?${new URLSearchParams({ next }).toString()}`;
 }
 
 /** Signs in: through the hub session in the app (the same sign-in as Settings), on the portal's page on the website.

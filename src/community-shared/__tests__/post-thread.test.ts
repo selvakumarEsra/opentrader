@@ -6,11 +6,16 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The website's room is signed in by its cookie (no token); a refusal (4401) is counted. */
+const room = vi.hoisted(() => ({ cookie: false, signedOut: 0 }));
+
 // @ts-expect-error The browser build has no types of its own.
 vi.mock("solid-js", async () => await import("../../../node_modules/solid-js/dist/solid.js"));
 vi.mock("../../data/community/api", () => ({
   // The desktop's room (REQ-COMC-007): the hub's address and the session's token for the first message.
-  liveRoom: async (id: string) => ({ url: `wss://hub.example/community/posts/${id}/live`, token: "mdh_live_token" }),
+  liveRoom: async (id: string) => ({ url: `wss://hub.example/community/posts/${id}/live`, token: room.cookie ? null : "mdh_live_token" }),
+  ROOM_SIGNED_OUT: 4401,
+  roomSignedOut: () => void room.signedOut++,
   api: {
     // REQ-COMC-009.A1: the server's counts after a thumb down on a reply the reader had thumbed up
     useful: async (_id: string, on: boolean, reason: string) => ({ useful_count: 4, flag_count: 2, my_useful: false, my_down: on && reason === "down" }),
@@ -32,7 +37,7 @@ class FakeSocket {
   static all: FakeSocket[] = [];
   open = true;
   onmessage: ((e: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((e?: { code?: number }) => void) | null = null;
   onopen: (() => void) | null = null;
   sent: string[] = [];
   constructor(public url: string) {
@@ -56,6 +61,8 @@ class FakeSocket {
 const openPosts = () => FakeSocket.all.filter((s) => s.open).map((s) => s.post);
 
 beforeEach(() => {
+  room.cookie = false;
+  room.signedOut = 0;
   FakeSocket.all = [];
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeSocket);
@@ -178,6 +185,22 @@ describe("live replies after going to another post", () => {
     const c = t.comments.list.find((x) => x.id === "c1")!;
     await t.useful(c, "down");
     expect(t.comments.list.find((x) => x.id === "c1")).toMatchObject({ useful_count: 4, flag_count: 2, my_useful: false, my_down: true });
+    dispose();
+  });
+
+  // REQ-COMC-007 on the website: signed in at the handshake, nothing sent; 4401 at once shows the sign-in prompt
+  it("the website's room sends nothing, and a 4401 close signs the reader out without coming back", async () => {
+    room.cookie = true;
+    const { dispose } = thread("aaa");
+    await vi.advanceTimersByTimeAsync(10);
+    const s = FakeSocket.all[0];
+    expect(s.sent).toEqual([]);
+    s.onmessage?.({ data: JSON.stringify({ type: "comment", comment: { id: "c-live", body: "hi" } }) });
+    s.open = false;
+    s.onclose?.({ code: 4401 });
+    expect(room.signedOut).toBe(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(FakeSocket.all.length).toBe(1);
     dispose();
   });
 });

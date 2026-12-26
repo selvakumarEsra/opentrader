@@ -52,11 +52,28 @@ describe("the site's addresses under the hub's community base (REQ-COMC-004.A1, 
 
 describe("signing in on the website with the portal's cookie (REQ-COMC-004.A2)", () => {
   it("goes to the portal's sign-in page, coming back to the page it was on", async () => {
-    vi.stubGlobal("location", { origin: "https://hub.example", pathname: "/community/t/NSE:TCS", search: "?sort=new", hash: "" });
+    vi.stubGlobal("location", { origin: "https://hub.example", pathname: "/community/t/NSE:RELIANCE", search: "", hash: "" });
     const { portalSignInUrl } = await import("../../data/community/session");
-    expect(portalSignInUrl()).toBe("https://hub.example/sign-in?next=%2Fcommunity%2Ft%2FNSE%3ATCS%3Fsort%3Dnew");
+    // the hub's /login door: signed out → /sign-in?next=…, then a full load of the path
+    expect(portalSignInUrl()).toBe("https://hub.example/login?next=%2Fcommunity%2Ft%2FNSE%3ARELIANCE");
+    expect(portalSignInUrl("/community/t/NSE:TCS?sort=new")).toBe("https://hub.example/login?next=%2Fcommunity%2Ft%2FNSE%3ATCS%3Fsort%3Dnew");
     // a page outside the site goes back to its home
-    expect(portalSignInUrl("/dashboard")).toBe("https://hub.example/sign-in?next=%2Fcommunity%2F");
+    expect(portalSignInUrl("/dashboard")).toBe("https://hub.example/login?next=%2Fcommunity%2F");
+  });
+
+  it("the sign-in button sends the browser to the hub's /login with the page it was on", async () => {
+    const assigned: string[] = [];
+    vi.stubGlobal("location", { origin: "https://hub.example", pathname: "/community/t/NSE:RELIANCE", search: "", hash: "", assign: (u: string) => assigned.push(u) });
+    const { signIn } = await import("../../data/community/session");
+    await signIn();
+    expect(assigned).toEqual(["https://hub.example/login?next=%2Fcommunity%2Ft%2FNSE%3ARELIANCE"]);
+  });
+
+  it("a 401 answer shows the sign-in prompt", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: "Sign in.", code: "missing_token" }), { status: 401 }));
+    const session = await import("../../data/community/session");
+    await session.refreshMe();
+    expect(session.access()).toBe("signed-out");
   });
 
   it("sends its calls with the cookie, and no Authorization header", async () => {
@@ -81,6 +98,14 @@ describe("signing in on the website with the portal's cookie (REQ-COMC-004.A2)",
     const session = await import("../../data/community/session");
     await session.refreshMe();
     expect(session.access()).toBe("no-community");
+  });
+});
+
+describe("live replies on the website (REQ-COMC-007)", () => {
+  it("opens the hub's room on its own origin and sends no token", async () => {
+    vi.stubGlobal("location", { origin: "https://hub.example", protocol: "https:", host: "hub.example", pathname: "/community/", search: "", hash: "" });
+    const { liveRoom } = await import("../../data/community/api");
+    expect(await liveRoom("abc123")).toEqual({ url: "wss://hub.example/community/posts/abc123/live", token: null });
   });
 });
 

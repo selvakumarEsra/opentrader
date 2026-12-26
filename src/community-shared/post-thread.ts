@@ -7,7 +7,7 @@
  */
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { api, liveRoom, type ChartAttachment, type Comment, type Post, type Ratings, type Reason, type ReplyKind } from "../data/community/api";
+import { ROOM_SIGNED_OUT, api, liveRoom, roomSignedOut, type ChartAttachment, type Comment, type Post, type Ratings, type Reason, type ReplyKind } from "../data/community/api";
 import { me } from "../data/community/session";
 import { errorText } from "./parts";
 import { withReply, type ReplySource } from "./replies";
@@ -105,8 +105,14 @@ export function createPostThread(opts: {
       }
       if (m.type === "comment" && m.comment) addReply(m.comment, "live");
     };
-    s.onclose = () => {
+    s.onclose = (e?: { code?: number }) => {
       if (mine !== gen) return;
+      // Refused at once by a cookie-signed room (the website): the session ended; its sign-in prompt shows instead.
+      if (!room.token && e?.code === ROOM_SIGNED_OUT) {
+        socket = null;
+        roomSignedOut();
+        return;
+      }
       retry = setTimeout(() => void connect(postId, Math.min(delay * 2, 60_000)), delay);
     };
   };
