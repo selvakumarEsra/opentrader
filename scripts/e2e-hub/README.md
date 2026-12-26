@@ -12,12 +12,15 @@
    redirects followed) maps it to the server's local address, as the hub's tunnel maps `app.<hub host>`. It checks:
    sign-in through the portal's OAuth and consent (and a user without `web` refused); `/hub/market/v1/…` for
    `NSE:RELIANCE` (details, snapshot with quote, quote, bars, splits `corrected`, `X-Server-Time`); the India
-   screener state with ETag and 304; `/hub-stream/rt` receiving a trade, bar and quote published to NATS on
+   screener state with ETag and 304, and the Stock Screener's India market `hub:IN` (listed, scanned, its shown rows
+   live, REQ-WEBB-023); `/hub-stream/rt` receiving a trade, bar and quote published to NATS on
    `mdh.rt.dhan.2885.<kind>` (and 403 without `stream:rt`); account sync between two sessions of one user and the
    account's copy deleted; the Community through `/api/community` (post, reply, the live room, the hub's 4401); usage
    events landing in ClickHouse `app_events.events`; an admin deleting a user (their web session ends, their post
    shows "deleted user"); sign-out.
-3. `src-tauri/src/hub_e2e.rs` (an ignored test run with `--ignored`): the desktop app's hub client — loopback sign-in
+3. `src-tauri/crates/server/src/india_e2e.rs` (ignored, run with `--ignored` and the server's hub token web.mjs made):
+   the hub's search rows, a closed listing's daily bars and the bulk snapshot as the browser version reads them.
+4. `src-tauri/src/hub_e2e.rs` (an ignored test run with `--ignored`): the desktop app's hub client — loopback sign-in
    with the portal's login and consent scripted, the Market API client, account sync's calls and the live task on
    the hub's real-time stream fed through NATS.
 

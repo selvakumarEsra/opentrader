@@ -61,6 +61,11 @@ if [[ -f $WORK/desktop-user.json ]]; then
 else
   log "desktop: skipped (the web run made no user)"; status=1
 fi
+if [[ -f $WORK/market-token ]]; then
+  log "web server crate: the hub's Market API as the browser version reads it (india_e2e.rs)"
+  (cd "$FORK/src-tauri" && OPENTRADER_E2E_MARKET=http://127.0.0.1:25089 OPENTRADER_E2E_MARKET_TOKEN=$(cat "$WORK/market-token") \
+    env -u OPENTRADER_GATEWAY_TOKEN cargo test -p opentrader-server india_e2e -- --ignored --nocapture) || status=1
+fi
 if [[ -n ${OT_GATEWAY_TOKEN:-} ]]; then
   log "desktop: US listings through the real gateway"
   (cd "$FORK/src-tauri" && env -u OPENTRADER_GATEWAY_TOKEN cargo test -p opentrader-core --lib gateway_us_e2e -- --ignored --nocapture) || status=1

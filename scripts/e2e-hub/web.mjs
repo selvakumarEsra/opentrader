@@ -441,6 +441,8 @@ async function main() {
   // the server's own hub token for Indian listings (rest:read, IN), as the operator makes it (REQ-WEB-005)
   const t = await admin.req("POST", `${PORTAL}/api/tokens`, { json: { name: `opentrader-web-${RUN}`, scopes: ["rest:read"], markets: ["IN"], expires_days: 30 } });
   if (!t.data?.secret) throw new Error(`server token: ${t.status} ${t.text}`);
+  // the server crate's gated test of the hub's Market API (src-tauri/crates/server/src/india_e2e.rs, run by run.sh)
+  fs.writeFileSync(path.join(WORK, "market-token"), t.data.secret, { mode: 0o600 });
   await startServer(t.data.secret);
 
   area = "health";
