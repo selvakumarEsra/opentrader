@@ -37,7 +37,8 @@ Contract: [`specs/moomoo-plugin.md`](../../specs/moomoo-plugin.md).
   stop-limit orders (DAY, or GTC when asked), no take profit / stop loss brackets. Orders go through Trd_PlaceOrder
   and Trd_ModifyOrder; a position closes with a market order the other way. `broker.state` is sent after each order
   or fill push and checked every 5 s. A live account trades only once the user has unlocked trading in OpenD; the
-  plugin keeps no trade password. `broker.quote` carries the last price only (Basic quotes have no bid and ask).
+  plugin keeps no trade password. `broker.quote` and `data.quote` carry the order book's best bid and ask once OpenD pushes it (a separate order
+  book subscription, one more quota unit per symbol; without order book rights, the last price only).
 - **Search** (`src/search.rs`): each market's stocks, funds and indexes, loaded once per session. The whole US
   list (about 20,000 names and types; no bars, so no history quota) is loaded on the plugin's first connection to
   OpenD and kept next to the bar store (`symbols-US.json`): later runs search it at once, even with OpenD down,
