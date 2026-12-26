@@ -46,6 +46,21 @@ The hub origin is the address of Settings > Market data hub (`settings.hubAddres
 address there is no Sign in button, only the message to set the address first. Changing the address signs the app
 out of the previous hub (REQ-HSI-007) before anything is sent to the new one.
 
+implementations:
+  - src-tauri/crates/core/src/hub_oauth.rs:metadata
+  - src-tauri/crates/core/src/hub_oauth.rs:authorize_url
+  - src-tauri/src/hub_session.rs:Hub.sign_in
+  - src-tauri/src/hub_session.rs:Hub.address_changed
+  - src-tauri/src/hub_market.rs:hub_use_market
+  - src/data/hub/session.ts:hubAccountView
+
+verifies:
+  - src-tauri/crates/core/src/hub_oauth.rs:the_authorize_url_carries_the_pkce_values_and_scopes
+  - src-tauri/src/hub_session.rs:signs_in_through_the_loopback_address
+  - src-tauri/src/hub_session.rs:an_address_that_is_not_a_hub_opens_no_browser
+  - src-tauri/src/hub_session.rs:sign_out_revokes_and_forgets
+  - src/data/hub/__tests__/session.test.ts:asks for the address first
+
 **Acceptance**
 <!-- id: REQ-HSI-001.A1 -->
 - With the address `https://hub.example`, Sign in opens a browser URL under `https://hub.example/oauth/authorize` with `client_id=opentrader-desktop`, `response_type=code`, `code_challenge_method=S256`, a `code_challenge`, a `state` and a loopback `redirect_uri`.
@@ -66,6 +81,17 @@ and that the tab can be closed. Other requests (the tab icon) get `404` and the 
 unanswered ends after 10 minutes. The app then checks `state`, and redeems the `code` with the PKCE verifier and the
 same `redirect_uri` (REQ-MOA-006).
 
+implementations:
+  - src-tauri/src/hub_session.rs:wait
+  - src-tauri/src/hub_session.rs:page
+  - src-tauri/crates/core/src/hub_oauth.rs:code_of
+  - src-tauri/crates/core/src/hub_oauth.rs:redeem
+
+verifies:
+  - src-tauri/src/hub_session.rs:signs_in_through_the_loopback_address
+  - src-tauri/src/hub_session.rs:a_wrong_or_refused_answer_redeems_nothing
+  - src-tauri/crates/core/src/hub_oauth.rs:the_answer_is_checked_against_the_state
+
 **Acceptance**
 <!-- id: REQ-HSI-002.A1 -->
 - A browser request to `http://127.0.0.1:<port>/hub-auth?code=c&state=<same>` makes the app call the token endpoint with `code=c`, the verifier, `client_id=opentrader-desktop` and the same `redirect_uri`; the browser page contains neither the code nor any token.
@@ -82,6 +108,18 @@ same `redirect_uri` (REQ-MOA-006).
 As upstream #174: when the browser tab was closed or lost, a new click on Sign in ends the waiting sign-in and starts
 a fresh one, with a new port, `state` and verifier, and opens the browser again. Cancel ends a waiting sign-in at
 once. An answer that arrives for an ended sign-in is never redeemed.
+
+implementations:
+  - src-tauri/src/hub_session.rs:Hub.begin
+  - src-tauri/src/hub_session.rs:Hub.cancel
+  - src-tauri/src/hub_session.rs:hub_sign_in_cancel
+  - src/data/hub/session.ts:hubSignIn
+  - src/data/hub/session.ts:cancelHubSignIn
+
+verifies:
+  - src-tauri/src/hub_session.rs:a_second_click_starts_over_and_cancel_ends_at_once
+  - src/data/hub/__tests__/session.test.ts:a second click starts the sign-in over and keeps the button busy until it ends
+  - src/data/hub/__tests__/session.test.ts:cancel frees the button at once
 
 **Acceptance**
 <!-- id: REQ-HSI-003.A1 -->
@@ -100,6 +138,24 @@ settings file, `kv`, the app log, error messages or the browser's address bar. W
 available the session lasts until the app closes, and Settings says so. In the browser version the page holds no hub
 token at all, in memory or in storage: the fork's web server keeps the tokens on the server, tied to the browser by
 an opaque session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`) that is not a hub token (REQ-HSI-009).
+
+implementations:
+  - src-tauri/src/hub_session.rs:Keychain
+  - src-tauri/src/hub_session.rs:Hub.save
+  - src-tauri/src/hub_session.rs:Hub.restore
+  - src-tauri/crates/core/src/hub_oauth.rs:Tokens
+  - src-tauri/crates/server/src/hub_auth.rs:callback
+  - src-tauri/crates/server/src/hub_auth.rs:session_cookie
+  - src/data/hub/session.ts:hubAuthHeader
+
+verifies:
+  - src-tauri/src/hub_session.rs:signs_in_through_the_loopback_address
+  - src-tauri/src/hub_session.rs:without_a_credential_store_the_session_lasts_until_the_app_closes
+  - src-tauri/src/hub_session.rs:the_view_and_events_hold_no_token
+  - src-tauri/crates/core/src/hub_oauth.rs:debug_texts_hold_no_secret
+  - src-tauri/crates/server/src/hub_auth.rs:signs_in_through_the_web_server
+  - src/data/hub/__tests__/session.test.ts:has no header and calls /hub on its own origin
+  - src/data/hub/__tests__/session.test.ts:says when the session lasts only until the app closes, and why it ended
 
 **Acceptance**
 <!-- id: REQ-HSI-004.A1 -->
@@ -120,6 +176,22 @@ at a time for the whole app, across all its windows, because the hub revokes the
 is presented again (REQ-MOA-006.A5). A refresh answered `invalid_grant` signs the app out locally (REQ-HSI-007) and
 shows "Your hub session ended. Sign in again."; a refresh that fails for the network keeps the session and retries on
 the next call.
+
+implementations:
+  - src-tauri/crates/core/src/hub_oauth.rs:Grant.access
+  - src-tauri/crates/core/src/hub_oauth.rs:Grant.refreshed_after
+  - src-tauri/crates/core/src/hub_oauth.rs:Grant.send
+  - src-tauri/src/hub_session.rs:Hub.send
+  - src-tauri/src/hub_session.rs:Hub.ended
+  - src/data/hub/session.ts:hubFetch
+
+verifies:
+  - src-tauri/src/hub_session.rs:a_token_near_its_expiry_is_refreshed_before_the_call
+  - src-tauri/src/hub_session.rs:one_refresh_for_many_calls
+  - src-tauri/src/hub_session.rs:a_401_is_retried_once_after_a_refresh
+  - src-tauri/src/hub_session.rs:an_ended_grant_signs_out_and_a_timeout_keeps_the_session
+  - src-tauri/crates/server/src/hub_auth.rs:other_routes_attach_the_visitors_token
+  - src/data/hub/__tests__/session.test.ts:retries a 401 once with the refreshed header, and never with another token
 
 **Acceptance**
 <!-- id: REQ-HSI-005.A1 -->
@@ -142,6 +214,20 @@ the signed-in e-mail and name and which of market data, sync, community and real
 scope is missing says to ask the hub admin and makes no call that needs it. Without `stream:rt` the app opens no
 stream and polls the hub's snapshots (INHUB-DOC).
 
+implementations:
+  - src-tauri/crates/core/src/hub_oauth.rs:DESKTOP_SCOPES
+  - src-tauri/crates/core/src/hub_oauth.rs:userinfo
+  - src-tauri/src/hub_session.rs:Hub.view
+  - src-tauri/src/hub_session.rs:has_scope
+  - src/data/hub/session.ts:hasScope
+  - src/window/header/app-settings/HubTab.tsx:HubAccount
+
+verifies:
+  - src-tauri/crates/core/src/hub_oauth.rs:the_authorize_url_carries_the_pkce_values_and_scopes
+  - src-tauri/src/hub_session.rs:signs_in_through_the_loopback_address
+  - src/data/hub/__tests__/session.test.ts:shows the account and which features were granted
+  - src/data/hub/__tests__/session.test.ts:follows the session across windows and tells what changed
+
 **Acceptance**
 <!-- id: REQ-HSI-006.A1 -->
 - The desktop authorize URL's `scope` is exactly `rest:read sync:rw community:rw stream:rt`.
@@ -157,6 +243,18 @@ Sign out sends the refresh token to the hub's revocation endpoint (REQ-ASI-010),
 credential store and tells the app's other windows, which show signed out too. The local sign-out happens even when
 the hub cannot be reached. A hub answer `401` `token_revoked` or `user_disabled` that a refresh cannot repair also
 signs out locally.
+
+implementations:
+  - src-tauri/src/hub_session.rs:Hub.sign_out
+  - src-tauri/src/hub_session.rs:Hub.forget
+  - src-tauri/crates/core/src/hub_oauth.rs:revoke
+  - src-tauri/src/hub_session.rs:HubSessionChanged
+  - src/data/hub/session.ts:hubSignOut
+
+verifies:
+  - src-tauri/src/hub_session.rs:sign_out_revokes_and_forgets
+  - src-tauri/src/hub_session.rs:an_ended_grant_signs_out_and_a_timeout_keeps_the_session
+  - src/data/hub/__tests__/session.test.ts:follows the session across windows and tells what changed
 
 **Acceptance**
 <!-- id: REQ-HSI-007.A1 -->
@@ -176,6 +274,21 @@ takes effect for the next call without a restart, as saving a token does (REQ-IN
 pasted token: its page holds no hub token (REQ-HSI-004), so its hub calls work only through the web server's
 session.
 
+implementations:
+  - src-tauri/src/hub_session.rs:Hub.bearer
+  - src-tauri/src/hub_session.rs:send
+  - src-tauri/src/hub_session.rs:hub_auth_header
+  - src-tauri/src/hub.rs:hub_test
+  - src-tauri/src/hub.rs:get_text
+  - src-tauri/src/hub_market.rs:route
+  - src/data/hub/session.ts:hubAuthHeader
+
+verifies:
+  - src-tauri/src/hub_session.rs:the_session_comes_before_the_pasted_token
+  - src-tauri/src/hub_session.rs:a_401_is_retried_once_after_a_refresh
+  - src-tauri/src/hub_session.rs:an_ended_grant_signs_out_and_a_timeout_keeps_the_session
+  - src/data/hub/__tests__/session.test.ts:asks Rust for the header of the hub address
+
 **Acceptance**
 <!-- id: REQ-HSI-008.A1 -->
 - Signed in with a pasted token also saved, a request for `NSE:RELIANCE` bars carries the session's access token, not the pasted one.
@@ -193,7 +306,8 @@ The browser version (`--mode web`) is served by the fork's web server on a subdo
 `app.<hub host>`). Its server session is the only sign-in (owner decision, 26/12/2026). Sign in navigates the page to
 the web server's `/hub-auth/start`. The web server makes the `state` and PKCE verifier, and redirects the browser to
 the hub's authorize URL with `client_id=opentrader-web`, the scopes of REQ-HSI-006 plus `web`, and the
-`redirect_uri` `<its origin>/hub-auth/callback` that the hub operator registered (REQ-ASI-003). On the callback the
+`redirect_uri` `<its origin>/auth/callback` that the hub operator registered (REQ-ASI-003; the hub's deploy
+registers `/auth/callback`, so the web server answers there, and at `/hub-auth/callback` too). On the callback the
 web server checks `state`, redeems the code, and keeps the tokens on the server under a new session. It then sets
 the session cookie (REQ-HSI-004) and redirects to the app. A grant without the admin-granted `web` scope is revoked
 at once and the page shows "This account may not use the browser version. Ask your hub admin."
@@ -205,9 +319,24 @@ in REQ-HSI-003. Sign out asks the web server to revoke the refresh token at the 
 server session, and the cookie is cleared. Synced data stored in the browser is removed after the user confirms
 (REQ-ASYNC-011).
 
+implementations:
+  - src-tauri/crates/server/src/hub_auth.rs:start
+  - src-tauri/crates/server/src/hub_auth.rs:callback
+  - src-tauri/crates/server/src/hub_auth.rs:sign_out
+  - src-tauri/crates/server/src/hub_auth.rs:proxy
+  - src-tauri/crates/server/src/hub_auth.rs:HubAuth.send
+  - src-tauri/crates/server/src/main.rs:main
+
+verifies:
+  - src-tauri/crates/server/src/hub_auth.rs:signs_in_through_the_web_server
+  - src-tauri/crates/server/src/hub_auth.rs:the_page_reaches_the_hub_through_the_server
+  - src-tauri/crates/server/src/hub_auth.rs:a_state_not_issued_or_used_is_refused
+  - src-tauri/crates/server/src/hub_auth.rs:a_grant_without_web_is_revoked
+  - src-tauri/crates/server/src/hub_auth.rs:sign_out_revokes_and_the_cookie_no_longer_works
+
 **Acceptance**
 <!-- id: REQ-HSI-009.A1 -->
-- In the browser version, Sign in leads the browser to the hub's authorize URL with `client_id=opentrader-web`, a `scope` holding `web`, and `redirect_uri` `<origin>/hub-auth/callback`; no pop-up window is opened.
+- In the browser version, Sign in leads the browser to the hub's authorize URL with `client_id=opentrader-web`, a `scope` holding `web`, and `redirect_uri` `<origin>/auth/callback`; no pop-up window is opened.
 <!-- id: REQ-HSI-009.A2 -->
 - After sign-in, a page request for `NSE:RELIANCE` bars goes to the web server's origin with no `Authorization` header, and the web server's request to the hub carries the session's access token.
 <!-- id: REQ-HSI-009.A3 -->
@@ -228,6 +357,19 @@ built with `VITE_COMMUNITY_ENABLED=0`, which hides the Community tab, its menus 
 button. A release build that has the community enabled must have `VITE_COMMUNITY_URL` set; the default
 `https://community.opentrader.markets` is never used by a release, nor is any other upstream server (REQ-UPS-015).
 Hub sign-in (Settings > Market data hub) does not depend on `VITE_COMMUNITY_ENABLED`.
+
+implementations:
+  - scripts/check-community-env.mjs:communityEnvProblem
+  - .github/workflows/release.yml
+  - .github/workflows/web-image.yml
+  - src/window/header/app-settings/HubTab.tsx:HubAccount
+
+verifies:
+  - src/data/hub/__tests__/community-release-env.test.ts:passes with community off
+  - src/data/hub/__tests__/community-release-env.test.ts:fails with community on and the address unset, upstream's, or not <hub>/community
+  - src/data/hub/__tests__/community-release-env.test.ts:is run by the desktop and the web release workflows before the frontend is built
+  - src/data/hub/__tests__/community-release-env.test.ts:hides the Community tab and sends no community request
+  - src/data/hub/__tests__/session.test.ts:offers Sign in whatever VITE_COMMUNITY_ENABLED is
 
 **Acceptance**
 <!-- id: REQ-HSI-010.A1 -->
