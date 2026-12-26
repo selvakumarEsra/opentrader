@@ -32,6 +32,22 @@ The fork keeps its quote batch (`src-tauri/src/plugins/quote_batch.rs`, REQ-PERF
 makes for the windows (bar, trade of a seconds chart, bid/ask, last price) goes out through the batch, and the batch
 keeps REQ-PERF-003's rules: the newest bar per symbol about once a display frame, a bar whose time is over sent at
 once with its last values, last prices every 100 ms. The host's alert engine still gets every quote as it comes.
+Only a charted symbol's quote queues a bar; any quote's last price goes to the watchlists.
+
+implementations:
+  - src-tauri/src/plugins/quote_batch.rs:QuoteBatch
+  - src-tauri/src/plugins/quote_batch.rs:flush
+  - src-tauri/src/plugins/data.rs:quote_events
+  - src-tauri/src/plugins/data.rs:queue_quote
+  - src-tauri/src/plugins/data.rs:on_quote
+
+verifies:
+  - src-tauri/src/plugins/data.rs:a_hundred_quotes_of_one_minute_send_one_bar_one_trade_and_one_bid_ask
+  - src-tauri/src/plugins/data.rs:a_quote_of_a_new_minute_sends_the_minute_before_at_once_with_its_last_close
+  - src-tauri/src/plugins/data.rs:the_quote_batch_is_the_only_plugin_quote_batcher
+  - src-tauri/src/plugins/quote_batch.rs:quotes_are_sent_newest_per_symbol_per_flush_closed_bars_at_once
+  - src-tauri/src/plugins/quote_batch.rs:a_bar_goes_to_the_windows_that_chart_its_symbol
+  - src-tauri/src/plugins/data.rs:a_quote_of_a_symbol_no_window_charts_sends_its_last_price_only
 
 **Acceptance**
 <!-- id: REQ-UPS-001.A1 -->
@@ -52,6 +68,19 @@ minute bar (else its day bar) gained since the quote before. Within one flush, t
 second join into one: the first price is its open, the highest its high, the lowest its low, the last its price and
 time, the volumes summed. Seconds charts, compared symbols and scripts' lower-timeframe bars take these trades in.
 
+implementations:
+  - src-tauri/src/plugins/quote_batch.rs:QuoteBatch::second_trade
+  - src-tauri/src/plugins/data.rs:traded_since
+  - src-tauri/src/plugins/data.rs:quote_events
+  - src/data/datafeed-live.ts
+
+verifies:
+  - src-tauri/src/plugins/quote_batch.rs:the_quotes_of_one_second_join_into_one_trade_that_keeps_their_range
+  - src-tauri/src/plugins/quote_batch.rs:two_seconds_or_two_symbols_send_two_trades_in_time_order
+  - src-tauri/src/plugins/data.rs:a_minute_bar_with_less_volume_than_the_quote_before_adds_no_negative_volume
+  - src-tauri/src/plugins/data.rs:a_quote_trades_the_volume_its_bar_gained_since_the_one_before
+  - src/data/__tests__/plugin-trades.test.ts:takes the range of one second's quotes sent together (REQ-UPS-002)
+
 **Acceptance**
 <!-- id: REQ-UPS-002.A1 -->
 - Quotes at 10.0, 10.3, 9.8 and 10.1 within one second, with volume gains 5, 2, 0 and 3, send one trade: open 10.0, high 10.3, low 9.8, price 10.1, volume 10.
@@ -70,7 +99,32 @@ Upstream's bid and ask of plugin quotes (328fc9e2, Plugin API 11: `bid`, `ask`, 
 a chart shows (or a level 1 view, REQ-UPS-004), replaces that symbol's waiting bid/ask; each flush sends what is
 waiting. The fork's data plugins (Zerodha, Dhan, moomoo) send the bid and ask their broker's stream gives. The fork's
 own Plugin API additions are renumbered so the app's API version and `plugins/PROTOCOL.md` name one consistent number
-for each addition.
+for each addition (API 12, both). Zerodha takes the best level of a full packet's depth, Dhan streams full packets
+for theirs, and moomoo subscribes OpenD's order book in a request of its own (refused, prices still stream). The
+plugins' manifests keep their `api`: the app reads `bid` and `ask` of any plugin.
+
+implementations:
+  - src-tauri/src/plugins/data.rs:quote_events
+  - src-tauri/src/plugins/quote_batch.rs:QuoteBatch::chart_quote
+  - plugins/kit/src/live.rs:Minutes::tick
+  - plugins/zerodha/src/ticker.rs:parse
+  - plugins/zerodha/src/ticker.rs:tick_of
+  - plugins/dhan/src/feed.rs:parse
+  - plugins/moomoo/src/stream.rs:Quotes::book_push
+  - plugins/moomoo/src/stream.rs:quote_of
+  - plugins/PROTOCOL.md
+
+verifies:
+  - src-tauri/src/plugins/quote_batch.rs:the_bids_and_asks_of_a_flush_send_the_newest_per_symbol
+  - src-tauri/src/plugins/data.rs:a_quote_without_bid_and_ask_makes_no_bid_ask_event
+  - plugins/kit/src/live.rs:a_quote_carries_the_bid_and_ask_only_when_the_tick_has_them
+  - plugins/zerodha/src/ticker.rs:a_full_packets_depth_gives_the_best_bid_and_ask
+  - plugins/zerodha/tests/app_protocol.rs:logs_in_lists_fetches_history_and_streams
+  - plugins/dhan/src/feed.rs:a_full_packets_depth_gives_the_best_bid_and_ask
+  - plugins/dhan/tests/app_protocol.rs:makes_a_token_lists_fetches_history_and_streams
+  - plugins/moomoo/src/stream.rs:order_book_pushes_give_the_quotes_their_bid_and_ask
+  - plugins/moomoo/tests/app_protocol.rs:the_order_book_gives_the_quotes_their_bid_and_ask
+  - src/data/__tests__/bid-ask.test.ts:keeps the newest quote; an older one (a snapshot behind the stream) does not replace it
 
 **Acceptance**
 <!-- id: REQ-UPS-003.A1 -->
@@ -88,7 +142,19 @@ for each addition.
 Upstream's Desk (643e6e87) adds level 1 subscriptions: the symbols a desk window shows. In the fork these symbols are
 subscribed to the serving plugin like a chart's, and their bid/ask and trades are sent through the quote batch to the
 windows that show them, so Zerodha, Dhan and moomoo bid and ask reach the desk windows. A closed window drops its
-level 1 symbols. If the Desk group is not taken, this requirement does not apply.
+level 1 symbols. If the Desk group is not taken, this requirement does not apply. (It is taken.)
+
+implementations:
+  - src-tauri/src/plugins/data.rs:set_level1
+  - src-tauri/src/plugins/data.rs:drop_owner
+  - src-tauri/src/plugins/data.rs:stream_sets
+  - src-tauri/src/plugins/data.rs:quote_events
+  - src-tauri/src/plugins/quote_batch.rs:level1_windows
+
+verifies:
+  - src-tauri/src/plugins/data.rs:a_level_1_symbol_no_chart_shows_gets_its_bid_and_ask_only
+  - src-tauri/src/plugins/data.rs:a_closed_desk_window_drops_its_level_1_symbols_from_the_stream
+  - src-tauri/src/plugins/quote_batch.rs:a_bid_and_ask_also_go_to_the_windows_that_show_level_1_of_its_symbol
 
 **Acceptance**
 <!-- id: REQ-UPS-004.A1 -->
@@ -105,7 +171,19 @@ The server clock (7333ed79) puts the current time (`now`) in the chart context o
 only together with b68baad2, f293cb50 and 91c23d45: the job key of a built-in study, and the run key shared by user
 scripts and strategies, leave the clock out, while the job still carries it. A study runs again on new bars, new
 inputs or a new chart context other than the clock. Until the server clock is in, later picks that read
-`crate::clock` read the computer's clock instead.
+`crate::clock` read the computer's clock instead. The four commits are on the branch, all of wave 2. A3 is measured
+by hand on a release build (Activity Monitor or Task Manager over a minute of idle); no automated check.
+
+implementations:
+  - src/window/chart/indicators/symbol-requests.ts:chartContextKey
+  - src/window/chart/indicators/indicator-layer.ts:studyJobKey
+
+verifies:
+  - src/window/chart/indicators/__tests__/clock-run-keys.test.ts:REQ-UPS-005.A1 contexts that differ only in now give the same study job key and script run key
+  - src/window/chart/indicators/__tests__/clock-run-keys.test.ts:REQ-UPS-005.A1 a context of another symbol, interval or session gives another key
+  - src/window/chart/indicators/__tests__/strategy-run-key.test.ts:does not run the backtest again when only the clock moved: a report drawn asks for no other run (#249)
+  - src/__tests__/upstream-merge.test.ts:REQ-UPS-005.A4 the four commits are of one wave
+  - src/__tests__/upstream-merge.test.ts:REQ-UPS-005.A4 the branch that takes the clock takes the three key commits
 
 **Acceptance**
 <!-- id: REQ-UPS-005.A1 -->
@@ -144,6 +222,20 @@ panel) read the server clock of their symbol instead of the computer's clock.
 Upstream's daily bars packed in one file per symbol (6374a587) are not taken: the fork's daily series
 (REQ-DSER-001, REQ-DSER-002) already keeps a stock's closed daily bars in one file, and a second daily cache would
 let two copies disagree. Later upstream picks that touch the daily cache path are re-expressed on the series.
+A daily download writes the series file only, never files per session, even when nothing closed is left.
+
+implementations:
+  - src-tauri/crates/core/src/data/market_rest/aggs.rs:fetch_aggs_cached
+  - src-tauri/crates/core/src/data/market_rest/aggs.rs:downloaded_series
+  - src-tauri/crates/core/src/data/market_rest/cache.rs:clear_market_data_cache
+  - src-tauri/crates/core/src/data/market_rest/cache.rs:remove_clearable
+
+verifies:
+  - src-tauri/crates/core/src/data/market_rest/aggs.rs:a_daily_download_makes_the_series_of_its_closed_sessions
+  - src-tauri/crates/core/src/data/market_rest/aggs.rs:the_daily_path_writes_its_series_only
+  - src-tauri/crates/core/src/data/market_rest/cache.rs:clear_cache_leaves_no_daily_bar_file
+  - src-tauri/crates/core/src/data/market_rest/series.rs:a_series_reads_back_exactly
+  - src-tauri/crates/core/src/data/market_rest/series.rs:the_next_session_is_appended
 
 **Acceptance**
 <!-- id: REQ-UPS-007.A1 -->
@@ -161,6 +253,16 @@ per-session path and the daily series' served path. A window `[from, to]` with `
 part from the later of `from` and today, to `to`; a window that ends before today asks none. Chunk pages are joined
 in time order, one bar per time.
 
+implementations:
+  - src-tauri/crates/core/src/data/market_rest/aggs.rs:live_tail_window
+  - src-tauri/crates/core/src/data/market_rest/aggs.rs:fetch_aggs_cached
+  - src-tauri/crates/core/src/history/span.rs:join_pages
+
+verifies:
+  - src-tauri/crates/core/src/data/market_rest/aggs.rs:a_chunk_after_today_does_not_ask_today_again
+  - src-tauri/crates/core/src/data/market_rest/aggs.rs:chunks_of_a_series_served_load_ask_today_once
+  - src-tauri/crates/core/src/history/tests.rs:overlapping_chunks_join_once
+
 **Acceptance**
 <!-- id: REQ-UPS-008.A1 -->
 - With today Monday 14/12/2026: window 12–14/12 asks 14–14/12; window 15–15/12 asks 15–15/12; window 08–11/12 asks none; window 08–15/12 asks 14–15/12.
@@ -177,6 +279,16 @@ Upstream's cache key fix (84b42729) names a ticker's per-session cache folder so
 and the corporate-action prune use that name. Because the fork built daily series files from per-session folders, the
 series of the companies that shared a folder (BCPC, INNPF, TPC) and of the preferred shares that shared it with them
 are not served again: they are loaded again once. Every other stock keeps its stored bars and series.
+
+implementations:
+  - src-tauri/crates/core/src/data/market_rest/cache.rs:ticker_folder
+  - src-tauri/crates/core/src/data/market_rest/cache.rs:ONCE_SHARED
+  - src-tauri/crates/core/src/data/market_rest/series.rs:file_name
+
+verifies:
+  - src-tauri/crates/core/src/data/market_rest/tests.rs:each_ticker_has_its_own_cache_folder
+  - src-tauri/crates/core/src/data/market_rest/series.rs:a_series_seeded_from_a_shared_folder_is_loaded_again_once
+  - src-tauri/crates/core/src/data/market_rest/series.rs:file_names_keep_case_apart
 
 **Acceptance**
 <!-- id: REQ-UPS-009.A1 -->
@@ -363,7 +475,18 @@ verifies:
 
 The fork is on oakscriptjs 0.29 or later, lightweight-charts-indicators 0.30 or later and the drawing core v0.12.2.
 Upstream's version-bump commits and the package hunks of feature commits are not taken; no merge step lowers a
-version.
+version. `npm test` is the wave checkpoint's gate: it fails on a `package.json` or lock file below these versions, and
+(in a whole checkout) on any step since the sync point that lowered one.
+
+implementations:
+  - package.json
+  - package-lock.json
+
+verifies:
+  - src/__tests__/upstream-merge.test.ts:REQ-UPS-016.A1 package.json asks the floors or later and the lock file resolves to them
+  - src/__tests__/upstream-merge.test.ts:REQ-UPS-016.A3 a package.json that lowers a version is refused
+  - src/__tests__/upstream-merge.test.ts:REQ-UPS-016.A3 a step that lowers a version from the one before it is refused
+  - src/__tests__/upstream-merge.test.ts:REQ-UPS-016.A3 no step since the sync with upstream lowered a version in package.json
 
 **Acceptance**
 <!-- id: REQ-UPS-016.A1 -->
@@ -380,7 +503,28 @@ Upstream's app-side code for the library features (51e65e93, d2559edb, 88bd1209,
 ad75143e, 5af5b62b) is taken without their package bumps: scripts read every `syminfo` field the symbol has
 (including from the fork's plugins and the hub), the bars in view and the chart type, dividends, splits and
 earnings; script settings get the new input kinds and confirm inputs; the editor shows the API help; a declared
-scale and `yloc.pane` drawings are honoured.
+scale and `yloc.pane` drawings are honoured. A dividend reads on the same session for an Indian stock as for a US one
+(the script library's `lookahead_off` placement, upstream's).
+
+implementations:
+  - src/window/chart/indicators/script-events.ts:scriptEvents
+  - src/window/chart/indicators/other-symbols.ts
+  - src/window/chart/confirm-inputs.ts:confirmStudyInputs
+  - src/window/chart/point-request.ts:askPoints
+  - src/window/chart/indicators/indicator-layer.ts:noScaleMargins
+  - src/window/chart/indicators/study-scales.ts
+  - src/window/oakscript/oakscript-worker.ts
+
+verifies:
+  - src/window/chart/indicators/__tests__/script-dividends-india.test.ts:charts each dividend of the chart's events once, on the same session as a US stock's of the same ex-date
+  - src/window/chart/indicators/__tests__/script-events.test.ts:an exchange east of UTC: local midnight the evening before is the same calendar day
+  - src/window/chart/__tests__/confirm-inputs.test.ts:a script without confirm inputs is added with its values, nothing asked
+  - src/window/chart/__tests__/confirm-inputs.test.ts:other confirm inputs are asked in the Confirm Inputs dialog; Apply gives its values, cancel adds nothing
+  - src/window/chart/__tests__/confirm-inputs.test.ts:confirm time and price inputs are clicked on a chart that takes points, then the dialog asks the rest
+  - src/window/chart/indicators/__tests__/script-scale-pane.test.ts:a script declaring no margins keeps the pane's, over the series or in a pane
+  - src/window/chart/indicators/__tests__/script-scale-pane.test.ts:declared margins apply over the series only, a side left out keeps the pane's
+  - src/window/chart/indicators/__tests__/script-scale-pane.test.ts:a yloc.pane label reaches the drawings at its pane position (a percent of the pane's height)
+  - src/window/chart/indicators/__tests__/study-scales.test.ts:a script's declared scale: no scale over the series, the left scale; a pin wins
 
 **Acceptance**
 <!-- id: REQ-UPS-017.A1 -->
@@ -399,7 +543,23 @@ Upstream's formula symbols (85ac319b) read a symbol with an operator as a formul
 `&` in names (NSE:BAJAJ-AUTO, NSE:M&M, NSE:MCDOWELL-N) and its closed listings carry a suffix: a stored full name of
 one listing of any exchange the fork serves stays one symbol everywhere (charts, watchlists, alerts, the Stock panel,
 the company page, Blbr, the India hub and the assistant's tools). Fork-only consumers of the chart symbol treat a
-formula as no single stock.
+formula as no single stock: the Stock panel, Blbr's records and its marks read it through `singleStock`; the company
+page opens only from a listing's row.
+
+implementations:
+  - src/data/spread-symbol.ts:isSpreadSymbol
+  - src/data/spread-symbol.ts:singleStock
+  - src/window/right-rail/stock/StockPanel.tsx:StockPanel
+  - src/window/blbr/BlbrRecordsPanel.tsx:BlbrRecordsPanel
+  - src/window/chart/ChartView.tsx
+
+verifies:
+  - src/data/__tests__/spread-symbol.test.ts:REQ-UPS-018.A1 reads Indian names with - and & as one listing, a formula of two as a formula
+  - src/data/__tests__/spread-symbol.test.ts:REQ-UPS-018.A2 keeps a dash followed by digits in a stored name
+  - src/data/__tests__/formula-single-stock.test.ts:the stock read of a formula is none; a listing's is itself
+  - src/data/__tests__/formula-single-stock.test.ts:the Stock panel reads the chart symbol as a single stock, and asks nothing without one
+  - src/data/__tests__/formula-single-stock.test.ts:Blbr's records and marks show nothing for a formula
+  - src/data/__tests__/formula-single-stock.test.ts:the company page opens from listing rows only
 
 **Acceptance**
 <!-- id: REQ-UPS-018.A1 -->
@@ -415,6 +575,19 @@ formula as no single stock.
 Upstream's screener field additions (2f5fca6d to 46ccda58, fde8b61e) are computed from the US market table. In the
 fork they are listed for the US market only; the India and plugin US markets keep the fields their tables have
 (SCREEN-MKT-DOC), with the fork's own fields kept beside upstream's.
+
+implementations:
+  - src/data/screener-catalog.ts:filterOffered
+  - src/data/screener-catalog.ts:isOffered
+  - src/data/screener-catalog.ts:marketFilters
+  - src/data/screener-catalog.ts:BLBR_COLUMNS
+
+verifies:
+  - src/data/__tests__/screener-upstream-fields.test.ts:REQ-UPS-019.A1 the India market lists none of them as a filter, nor as a column its table cannot fill
+  - src/data/__tests__/screener-market-filters.test.ts:REQ-UPS-019.A1 India and a plugin's USA do not offer them as filters
+  - src/data/__tests__/screener-upstream-fields.test.ts:REQ-UPS-019.A2 the US gateway market lists every one of them as a filter
+  - src/data/__tests__/screener-market-filters.test.ts:REQ-UPS-019.A2 the USA offers them, and adds none of them to a screen
+  - src/data/__tests__/screener-upstream-fields.test.ts:REQ-UPS-019.A3 the Blbr fields are still listed for every market, as before the merge (0.4.42)
 
 **Acceptance**
 <!-- id: REQ-UPS-019.A1 -->
