@@ -3,11 +3,12 @@
  * watchlist), the most discussed of the last month, and a box to go to any
  * US stock or ETF.
  */
+import { segment } from "../community-shared/post-path";
 import { For, Show, createResource, createSignal } from "solid-js";
 import { api, tickerCommunityId, type TickerRow } from "../data/community/api";
 import { me, refreshMe } from "../data/community/session";
 import { errorText } from "../community-shared/parts";
-import { go, navigate } from "./router";
+import { go, siteHref, navigate } from "./router";
 import { TickerTag } from "./ui";
 
 export function TickersPage() {
@@ -17,7 +18,7 @@ export function TickersPage() {
   const open = (e: Event) => {
     e.preventDefault();
     const id = tickerCommunityId(ticker().replace(/^\$/, ""));
-    if (id) navigate(`/t/${encodeURIComponent(id.slice(2))}`);
+    if (id) navigate(`/t/${segment(id.slice(2))}`);
   };
   const remove = async (id: string) => {
     try {
@@ -56,7 +57,7 @@ export function TickersPage() {
         <Show when={me()}>
           <div>
             <div class="cs-head is-strong is-sub"><h4>Your tickers</h4><span class="cs-fog cs-small">Synced from your OpenTrader watchlist, or added on a ticker's page</span></div>
-            <Show when={(data()?.mine ?? []).length} fallback={<p class="cs-note">None yet. Open a ticker and choose "Add to my tickers", or sync your watchlist from the app's Community panel.</p>}>
+            <Show when={(data()?.mine ?? []).length} fallback={<p class="cs-note">{data.loading ? "Loading…" : <>None yet. Open a ticker and choose "Add to my tickers", or sync your watchlist from the app's Community panel.</>}</p>}>
               <Table rows={data()!.mine} mine />
             </Show>
           </div>
@@ -70,7 +71,7 @@ export function TickersPage() {
       </main>
       <aside class="cs-right is-ticker">
         <section class="cs-quiet">
-          Every US stock and ETF has its page, with the open ideas on it and their levels. <a href="/c/general" onClick={go("/c/general")}>General</a> holds the posts about no one ticker.
+          Every US stock and ETF has its page, with the open ideas on it and their levels. <a href={siteHref("/c/general")} onClick={go("/c/general")}>General</a> holds the posts about no one ticker.
         </section>
       </aside>
     </div>

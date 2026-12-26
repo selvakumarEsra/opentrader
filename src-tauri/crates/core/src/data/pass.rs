@@ -2,7 +2,7 @@
  * pass — the subscribed account's pass (#252), what the gateway asks for
  * real-time data.
  *
- * The frontend gets it from the accounts server (deploy/community,
+ * The frontend gets it from the accounts server (upstream's, retired here,
  * `POST /auth/pass`, for a signed-in account on the paid plan), hands it here
  * and renews it before it expires (15 min). While there is one, market REST
  * calls send it as `X-OpenTrader-Pass` (bars and snapshots come real-time),

@@ -7,13 +7,13 @@
  * its status, its GitHub issue and the administrators' tools.
  */
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup } from "solid-js";
-import { api, type Post, type SuggestionFilter, type SuggestionsView } from "../data/community/api";
-import { withPostingCheck } from "../data/community/posting-check";
+import { SUGGESTIONS, api, type Post, type SuggestionFilter, type SuggestionsView } from "../data/community/api";
+import { BellButton } from "./Bell";
 import { me, ready } from "../data/community/session";
-import { ErrorBanner, PostingCheckPrompt, errorText } from "../community-shared/parts";
+import { ErrorBanner, errorText } from "../community-shared/parts";
 import { plain } from "./Home";
-import { go, navigate } from "./router";
-import { Pills, STATUS_LABEL, StatusTag, UserLink, age, signInPath } from "./ui";
+import { go, siteHref, navigate } from "./router";
+import { Pills, STATUS_LABEL, StatusTag, UserLink, age, postHref, signInPath } from "./ui";
 import { IconSvg } from "../components/Icon";
 
 const FILTERS: { id: SuggestionFilter; label: string }[] = [
@@ -70,10 +70,10 @@ function SuggestionItem(props: { post: Post; supported: boolean; onToggle: () =>
           <span>·</span>
           <span>{age(p().created_at)}</span>
         </div>
-        <h4 class="cs-item-title"><a href={`/p/${p().id}`} onClick={go(`/p/${p().id}`)}>{p().title}</a></h4>
+        <h4 class="cs-item-title"><a href={siteHref(postHref(p()))} onClick={go(postHref(p()))}>{p().title}</a></h4>
         <Show when={p().excerpt}><p class="cs-item-ex">{plain(p().excerpt)}</p></Show>
         <div class="cs-item-foot">
-          <a class="cs-replies" href={`/p/${p().id}`} onClick={go(`/p/${p().id}`)}>
+          <a class="cs-replies" href={siteHref(postHref(p()))} onClick={go(postHref(p()))}>
             {p().comment_count} {p().comment_count === 1 ? "reply" : "replies"}
           </a>
           <Show when={s().note}><span class="cs-fog">{s().note}</span></Show>
@@ -115,7 +115,7 @@ export function SuggestionsPage() {
     if (filter() !== "open") qs.set("status", filter());
     if (sort() !== "top") qs.set("sort", sort());
     if (query()) qs.set("q", query());
-    const path = `/suggestions${qs.toString() ? `?${qs}` : ""}`;
+    const path = siteHref(`/suggestions${qs.toString() ? `?${qs}` : ""}`);
     if (path !== location.pathname + location.search) history.replaceState(null, "", path);
   });
   let typing: ReturnType<typeof setTimeout> | undefined;
@@ -153,7 +153,7 @@ export function SuggestionsPage() {
     try {
       const { post } = await api.importIssue(n);
       setIssue("");
-      navigate(`/p/${post.id}`);
+      navigate(postHref(post));
     } catch (err) {
       setError(errorText(err));
     }
@@ -168,7 +168,7 @@ export function SuggestionsPage() {
             {(f) => (
               <button type="button" class={"cs-filter" + (filter() === f.id ? " is-on" : "")} aria-pressed={filter() === f.id} onClick={() => setFilter(f.id)}>
                 <span>{f.label}</span>
-                <span>{view()?.counts[f.id] ?? 0}</span>
+                <span>{view() ? (view()!.counts[f.id] ?? 0) : ""}</span>
               </button>
             )}
           </For>
@@ -197,7 +197,10 @@ export function SuggestionsPage() {
             <div class="cs-label">Make OpenTrader better</div>
             <h2>Suggestions</h2>
           </div>
-          <a class="cs-btn is-primary" href="/suggestions/new" onClick={go("/suggestions/new")}>Suggest a feature</a>
+          <div class="cs-row">
+            <BellButton community={SUGGESTIONS} onError={setError} />
+            <a class="cs-btn is-primary" href={siteHref("/suggestions/new")} onClick={go("/suggestions/new")}>Suggest a feature</a>
+          </div>
         </div>
         <div class="cs-sg-tools">
           <input class="cs-input" type="search" placeholder="Search suggestions" aria-label="Search suggestions" value={q()} onInput={(e) => onSearch(e.currentTarget.value)} />
@@ -256,8 +259,8 @@ export function SuggestCompose() {
     setBusy(true);
     setError(null);
     try {
-      const { post } = await withPostingCheck(() => api.suggest(title().trim(), body().trim()));
-      navigate(`/p/${post.id}`, { replace: true });
+      const { post } = await (api.suggest(title().trim(), body().trim()));
+      navigate(postHref(post), { replace: true });
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -268,7 +271,7 @@ export function SuggestCompose() {
   return (
     <div class="cs-grid is-compose">
       <main id="cs-main" class="cs-center is-compose">
-        <div class="cs-crumbs"><a href="/suggestions" onClick={go("/suggestions")}>Suggestions</a> / New</div>
+        <div class="cs-crumbs"><a href={siteHref("/suggestions")} onClick={go("/suggestions")}>Suggestions</a> / New</div>
         <h1 class="cs-post-title">Suggest a feature</h1>
         <div class="cs-field">
           <label for="sg-title">What would you like OpenTrader to do?</label>
@@ -281,7 +284,7 @@ export function SuggestCompose() {
               {(p) => (
                 <div class="cs-sg-similar-row">
                   <SupportButton count={p.useful_count} on={supported().includes(p.id)} disabled={p.suggestion?.status === "shipped"} onToggle={() => void toggle(p)} />
-                  <a href={`/p/${p.id}`} onClick={go(`/p/${p.id}`)}>{p.title}</a>
+                  <a href={siteHref(postHref(p))} onClick={go(postHref(p))}>{p.title}</a>
                   <Show when={p.suggestion}><StatusTag status={p.suggestion!.status} /></Show>
                 </div>
               )}
@@ -298,13 +301,12 @@ export function SuggestCompose() {
             onInput={(e) => setBody(e.currentTarget.value)}
           />
         </div>
-        <PostingCheckPrompt />
         <ErrorBanner text={error()} onClose={() => setError(null)} />
         <div class="cs-row">
-          <Show when={me()} fallback={<a class="cs-btn is-primary" href={signInPath()} onClick={go(signInPath())}>Sign in to suggest</a>}>
+          <Show when={me()} fallback={<a class="cs-btn is-primary" href={siteHref(signInPath())} onClick={go(signInPath())}>Sign in to suggest</a>}>
             <button type="button" class="cs-btn is-primary" disabled={busy() || title().trim().length < 3} onClick={() => void submit()}>Post suggestion</button>
           </Show>
-          <a class="cs-btn" href="/suggestions" onClick={go("/suggestions")}>Cancel</a>
+          <a class="cs-btn" href={siteHref("/suggestions")} onClick={go("/suggestions")}>Cancel</a>
         </div>
       </main>
       <aside class="cs-right is-compose">

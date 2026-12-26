@@ -52,6 +52,9 @@ body {
   font: 15px/1.55 var(--cs-font);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+  /* A website's text is selectable (the app's base styles turn selection off for its window). */
+  user-select: text;
+  -webkit-user-select: text;
 }
 h1, h2, h3, h4, h5 { margin: 0 0 8px; color: var(--ot-white); font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; }
 h1 { font-size: 30px; }
@@ -129,7 +132,7 @@ mark { background: rgba(41, 98, 255, 0.32); color: inherit; font-weight: 600; }
   height: 20px;
   margin: 0;
   padding-block: 0;
-  padding-inline: 12px 8px;
+  padding-inline: 8px 12px;
   background: var(--cs-signal);
   color: var(--ot-white);
   font-size: 12px;
@@ -137,11 +140,11 @@ mark { background: rgba(41, 98, 255, 0.32); color: inherit; font-weight: 600; }
   line-height: 1;
   letter-spacing: 0;
   white-space: nowrap;
-  clip-path: polygon(6px 0, 100% 0, 100% 100%, 6px 100%, 0 50%);
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 50%, calc(100% - 6px) 100%, 0 100%);
 }
 a.cs-tk:hover { background: var(--cs-signal-hover); color: var(--ot-white); }
 .cs-tk.is-mid { height: 22px; }
-.cs-tk.is-big { height: 56px; padding-block: 0; padding-inline: 30px 20px; font-size: 34px; letter-spacing: -0.01em; clip-path: polygon(16px 0, 100% 0, 100% 100%, 16px 100%, 0 50%); }
+.cs-tk.is-big { height: 56px; padding-block: 0; padding-inline: 20px 30px; font-size: 34px; letter-spacing: -0.01em; clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 50%, calc(100% - 16px) 100%, 0 100%); }
 
 .cs-av { display: inline-grid; place-items: center; flex-shrink: 0; border-radius: 50%; background: #2b3445; color: var(--ot-white); font-weight: 600; line-height: 1; }
 .cs-user { color: var(--cs-chalk); }
@@ -212,6 +215,16 @@ a.cs-tk:hover { background: var(--cs-signal-hover); color: var(--ot-white); }
 select.cs-input { padding-inline-end: 8px; }
 .cs-textarea { height: auto; min-height: 96px; padding: 9px 12px; line-height: 1.55; resize: vertical; }
 .cs-textarea.is-tall { min-height: 150px; line-height: 1.6; }
+/* The edit page's text box: as tall as the post (EditPost grows it), code in a fixed-width font. */
+.cs-textarea.is-editor { min-height: 55vh; padding: 14px 16px; font: 14px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 2; resize: none; overflow: hidden; }
+.cs-edit-preview { min-height: 55vh; padding: 14px 16px; border: 1px solid var(--cs-rule); border-radius: 6px; }
+.cs-edit-preview .cs-post-body { margin-top: 0; max-width: none; }
+.cs-post-title.is-edit { margin: 12px 0 6px; }
+.cs-center.is-edit .cs-crumbs { margin: 0; }
+.cs-right.is-edit { position: sticky; top: 56px; align-self: start; }
+.cs-inline-form .cs-textarea { max-height: 70vh; }
+a.cs-act { color: var(--cs-fog); }
+a.cs-act:hover { color: var(--cs-chalk); }
 .cs-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .cs-field label { color: var(--cs-fog); font-size: 13px; font-weight: 600; }
 .cs-box { display: inline-block; flex-shrink: 0; width: 16px; height: 16px; border: 1.5px solid var(--cs-rule); }
@@ -317,7 +330,7 @@ select.cs-input { padding-inline-end: 8px; }
 .cs-head.is-plain { border: 0; align-items: baseline; padding-bottom: 10px; }
 .cs-head h2 { margin: 6px 0 0; }
 .cs-head h3, .cs-head h4 { margin: 0; }
-.cs-head.is-replies { margin-top: 40px; padding-bottom: 12px; }
+.cs-replies-sort { display: flex; justify-content: flex-end; margin-top: 24px; padding-bottom: 8px; border-bottom: 1px solid var(--cs-chalk); }
 
 .cs-ruled-row { display: block; padding: 10px 0; border-top: 1px solid var(--cs-rule); font-size: 13px; color: var(--cs-chalk); }
 .cs-q:hover .cs-q-t { color: var(--cs-signal-text); }
@@ -342,8 +355,6 @@ select.cs-input { padding-inline-end: 8px; }
 .cs-item-title a:hover { color: var(--ot-white); text-decoration: underline; text-underline-offset: 3px; }
 .cs-item-ex { margin: 0; color: var(--cs-dim); font-size: 14px; text-wrap: pretty; }
 .cs-item-foot { display: flex; align-items: center; gap: 20px; margin-top: 4px; font-size: 13px; }
-.cs-useful { display: flex; align-items: center; gap: 6px; }
-.cs-useful strong { color: var(--ot-white); font-weight: 600; }
 .cs-replies { display: flex; align-items: center; gap: 6px; color: var(--cs-fog); }
 .cs-replies:hover { color: var(--cs-chalk); }
 .cs-state { font-weight: 600; }
@@ -527,10 +538,6 @@ select.cs-input { padding-inline-end: 8px; }
 .cs-outlegend { display: flex; gap: 20px; margin-top: 8px; color: var(--cs-fog); font-size: 13px; }
 .cs-outlegend strong { color: var(--ot-white); font-weight: 600; }
 .cs-tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--cs-rule); }
-.cs-reason { padding: 7px 0; }
-.cs-reason-top { display: flex; justify-content: space-between; margin-bottom: 5px; font-size: 13px; }
-.cs-reason-bar { height: 6px; border-radius: 3px; background: var(--cs-slate-hover); }
-.cs-reason-bar > div { height: 6px; border-radius: 3px; background: var(--cs-signal); }
 .cs-dir { display: grid; grid-template-columns: 1fr auto auto; gap: 16px; padding: 9px 0; border-top: 1px solid var(--cs-rule); font-size: 14px; }
 .cs-tkcloud { display: flex; flex-wrap: wrap; gap: 10px 12px; font-size: 13px; }
 .cs-tkcloud > span { display: inline-flex; align-items: center; gap: 6px; }
@@ -553,6 +560,11 @@ select.cs-input { padding-inline-end: 8px; }
 .cs-center .cm-form { margin: 8px 0; padding: 12px; border: 1px solid var(--cs-rule); border-radius: 8px; background: var(--cs-slate); font-size: 14px; }
 .cs-center .cm-input, .cs-center .cm-textarea { background: var(--cs-ink); }
 .cs-post-body.cm-markdown, .cs-reply-text.cm-markdown { color: var(--cs-chalk); }
+.cs-post-body .cm-codebox, .cs-reply-text .cm-codebox { border-color: var(--cs-rule); background: var(--cs-slate); }
+.cs-post-body .cm-codebox pre, .cs-reply-text .cm-codebox pre { padding: 10px 12px; background: none; }
+.cs-post-body .cm-code-head, .cs-reply-text .cm-code-head { padding-block: 6px; padding-inline: 12px 8px; border-color: var(--cs-rule); background: var(--cs-slate-hover); }
+.cs-post-body .cm-code-what, .cs-reply-text .cm-code-what { color: var(--cs-chalk); font-size: 13px; }
+.cs-post-body .cm-code-lines, .cs-reply-text .cm-code-lines { color: var(--cs-fog); }
 .cs-panel-page .cm-composer, .cs-panel-page .cm-about, .cs-panel-page .cs-contact { font-size: 14px; }
 
 /* ── Footer ──────────────────────────────────────────────────────────── */
@@ -664,3 +676,74 @@ select.cs-input { padding-inline-end: 8px; }
   .cs-sg-support .cs-textarea { width: 100%; }
 }
 .cs-sg-home { justify-content: space-between; margin-top: 12px; font-size: 13px; }
+
+/* The post's bar: thumbs around the score, the replies button, the actions. */
+.cs-postbar { margin-top: 20px; gap: 8px 14px; }
+.cs-vote, .cs-bar-btn { display: inline-flex; align-items: center; height: 32px; border-radius: 16px; background: var(--cs-slate); color: var(--cs-chalk); }
+.cs-vote-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 16px; background: none; color: inherit; cursor: pointer; }
+.cs-vote-btn:hover:not(:disabled) { background: var(--cs-slate-hover); }
+.cs-vote-btn:disabled { cursor: default; opacity: 0.6; }
+.cs-vote-n { min-width: 18px; font-size: 13px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.cs-vote.is-up { background: var(--cs-up); color: var(--ot-white); }
+.cs-vote.is-down { background: var(--cs-down); color: var(--ot-white); }
+.cs-vote.is-up .cs-vote-btn:hover, .cs-vote.is-down .cs-vote-btn:hover { background: rgba(255, 255, 255, 0.14); }
+/* A reply's thumbs: the post's, smaller. */
+.cs-vote.is-small { height: 26px; border-radius: 13px; }
+.cs-vote.is-small .cs-vote-btn { width: 26px; height: 26px; border-radius: 13px; }
+.cs-vote.is-small .cs-vote-btn svg { width: 14px; height: 14px; }
+.cs-vote.is-small .cs-vote-n { min-width: 14px; font-size: 12px; }
+/* The reply a link points to (#comment-<id>), marked a moment. */
+.cs-reply.is-linked, .cs-answer.is-linked { border-radius: 8px; box-shadow: 0 0 0 2px var(--cs-signal); transition: box-shadow 0.6s; }
+.cs-bar-btn { gap: 6px; padding: 0 14px; border: 0; font-size: 13px; font-weight: 600; cursor: pointer; }
+.cs-bar-btn:hover, .cs-bar-btn.is-on { background: var(--cs-slate-hover); }
+/* ── Backtests ───────────────────────────────────────────────────────── */
+.cs-thumbs-total { display: flex; gap: 20px; font-size: 15px; font-weight: 600; }
+.cs-thumbs-total span { display: inline-flex; align-items: center; gap: 6px; }
+.cs-bt section { margin-top: 28px; }
+.cs-bt-h3 { margin: 0 0 12px; font-size: 18px; color: var(--ot-white); }
+.cs-bt-h4 { margin: 24px 0 10px; font-size: 14px; color: var(--cs-chalk); }
+.cs-bt-rules { margin: 0; padding: 14px 16px; overflow-x: auto; border: 1px solid var(--cs-rule); border-radius: 6px; background: var(--cs-slate); color: var(--cs-chalk); font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.cs-bt-rules code { padding: 0; background: none; font-size: inherit; }
+/* The rules' colours: what a line does, joining words, functions, the rules' own names, numbers, operators. */
+.cs-bt-rules .is-action { color: #c792ea; font-weight: 700; }
+.cs-bt-rules .is-word { color: #89ddff; }
+.cs-bt-rules .is-fn { color: #82aaff; }
+.cs-bt-rules .is-var { color: #ffcb6b; }
+.cs-bt-rules .is-num { color: #f78c6c; }
+.cs-bt-rules .is-op { color: var(--cs-fog); }
+.cs-bt-rules .is-comment { color: #6b7080; font-style: italic; }
+.cs-bt-period { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; font-size: 13px; }
+.cs-bt-periods th.is-on, .cs-bt-periods td.is-on { background: var(--ot-tint-blue-16); }
+.cs-bt-periods td, .cs-bt-periods th { white-space: nowrap; }
+.cs-bt-facts { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 14px; }
+.cs-bt-facts dt { color: var(--cs-fog); }
+.cs-bt-facts dd { margin: 0; }
+.cs-num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cs-bt-summary { max-width: 640px; margin-bottom: 12px; }
+.cs-bt-summary td, .cs-bt-stocks td, .cs-bt-trades td, .cs-bt-inputs td { padding: 7px 8px; }
+.cs-bt-inputs { max-width: 640px; margin-bottom: 12px; }
+.cs-bt-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 8px; }
+.cs-bt-search { flex: 1 1 200px; max-width: 280px; }
+.cs-bt-scroll { overflow-x: auto; }
+.cs-bt-scroll.is-trades { max-height: 360px; overflow-y: auto; }
+.cs-bt-sort { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.cs-bt-stocks tr.is-open td, .cs-bt-trades tr.is-open td { background: var(--ot-tint-blue-16); }
+.cs-bt-name { font-size: 12px; }
+.cs-bt-detail { margin-top: 16px; padding: 16px; border: 1px solid var(--cs-rule); border-radius: 8px; scroll-margin-top: calc(var(--cs-top-h) + 12px); }
+.cs-bt-detail-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.cs-bt-sym { color: var(--ot-white); font-size: 18px; }
+.cs-bt-chart { height: 420px; margin-bottom: 6px; }
+.cs-bt-caveat { margin-top: 28px; }
+/* A backtest in a list: its tags, then its headline figures. */
+.cs-bt-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.cs-bt-tags .cs-type { gap: 5px; }
+.cs-bt-strip { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 28px; padding: 10px 0 2px; }
+.cs-bt-stat-v { color: var(--ot-white); font-size: 20px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.cs-bt-hint { border-bottom: 1px dotted var(--cs-fog); cursor: help; }
+.cs-center.cs-bt-list { border-inline-end: 0; }
+.cs-bt .cs-btn + .cs-note, .cs-bt .cs-table + .cs-btn { margin-top: 4px; }
+@media (max-width: 720px) {
+  .cs-bt-facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .cs-bt-facts dd { margin-bottom: 8px; }
+  .cs-bt-chart { height: 300px; }
+}

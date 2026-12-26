@@ -16,13 +16,16 @@ import { ChartContextMenu, type CtxNode } from "../chart/ChartContextMenu";
 import { Icon } from "../../components/Icon";
 import { Tooltip } from "../../components/Tooltip";
 import { TOP_TABS, type Tab } from "../../data/right-rail-tabs";
-import { COMMUNITY_ENABLED } from "../../data/community/api";
+import { COMMUNITY_ENABLED, COMMUNITY_TAB } from "../../data/community/api";
 import { isTauri } from "../shell/window-bridge";
 import { unread as communityUnread } from "../../data/community/notifications";
 import { moveInLayout, railLayout, resetRailLayout, setHiddenInLayout, setRailLayout, type RailGroup } from "../../data/right-rail-layout";
 
 // The AI assistant needs the desktop app (its requests go through Rust).
-const SHOWN_TABS = TOP_TABS.filter((t) => (t.id !== "community" || COMMUNITY_ENABLED) && (t.id !== "assistant-button" || isTauri()));
+// Community off: the tab holds the private ideas alone (REQ-COMC-006.A5).
+const SHOWN_TABS = TOP_TABS.filter((t) => (t.id !== "community" || COMMUNITY_TAB) && (t.id !== "assistant-button" || isTauri())).map((t) =>
+  t.id === "community" && !COMMUNITY_ENABLED ? { ...t, label: "Private ideas" } : t,
+);
 const TAB_BY_ID = new Map(SHOWN_TABS.map((t) => [t.id, t]));
 const IDS = SHOWN_TABS.map((t) => t.id);
 /** Pointer travel (px) before a press becomes a drag. */

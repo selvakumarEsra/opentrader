@@ -5,14 +5,17 @@
  * resolved over 90 days, the answered questions. General has the discussion
  * alone.
  */
+import { segment } from "../community-shared/post-path";
 import { For, Show, createEffect, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import type { IChartApi, ISeriesApi } from "lightweight-charts";
 import { removeChart } from "../window/chart/remove-chart";
 import { GENERAL, api, type Bar, type Post, type PostType, type TickerView } from "../data/community/api";
 import { me, refreshMe } from "../data/community/session";
 import { errorText } from "../community-shared/parts";
-import { go, navigate } from "./router";
-import { DOWN, FOG, Pills, TypeTag, UP, UserLink, age, date, fmtPct, fmtR, price, rColor, signInPath } from "./ui";
+import { BellButton } from "./Bell";
+import { go, siteHref, navigate } from "./router";
+import { DOWN, FOG, Pills, TypeTag, UP, UserLink, age, date, fmtPct, fmtR, postHref, price, rColor, signInPath } from "./ui";
+import { emptyState } from "../community-shared/rules";
 
 type Level = { price: number; label: string; long: boolean };
 
@@ -70,14 +73,15 @@ const DISCUSSION: { id: PostType | "all"; label: string }[] = [
 
 function Discussion(props: { community: string }) {
   const [type, setType] = createSignal<PostType | "all">("all");
-  const [posts, setPosts] = createSignal<Post[]>([]);
+  // Undefined until the hub answered: no "Nothing here yet" before (REQ-COMC-017).
+  const [posts, setPosts] = createSignal<Post[] | undefined>(undefined);
   const [next, setNext] = createSignal<number | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const load = async (offset: number) => {
     try {
       const t = type();
       const r = await api.posts(props.community, "new", offset, t === "all" ? null : t);
-      setPosts((l) => (offset ? [...l, ...r.posts] : r.posts));
+      setPosts((l) => (offset ? [...(l ?? []), ...r.posts] : r.posts));
       setNext(r.next_offset);
     } catch (e) {
       setError(errorText(e));
@@ -94,9 +98,10 @@ function Discussion(props: { community: string }) {
         <Pills items={DISCUSSION} value={type()} onChange={setType} label="Kind of post" />
       </div>
       <Show when={error()}><p class="cs-error">{error()}</p></Show>
-      <For each={posts()} fallback={<p class="cs-note">Nothing here yet. <a href={`/submit?to=${encodeURIComponent(props.community)}`} onClick={go(`/submit?to=${encodeURIComponent(props.community)}`)}>Write the first post</a>.</p>}>
+      <Show when={posts() === undefined && !error()}><p class="cs-loading">Loading…</p></Show>
+      <For each={posts()} fallback={<Show when={emptyState(posts())}><p class="cs-note">Nothing here yet. <a href={siteHref(`/submit?to=${encodeURIComponent(props.community)}`)} onClick={go(`/submit?to=${encodeURIComponent(props.community)}`)}>Write the first post</a>.</p></Show>}>
         {(p) => (
-          <a class="cs-disc" href={`/p/${p.id}`} onClick={go(`/p/${p.id}`)}>
+          <a class="cs-disc" href={siteHref(postHref(p))} onClick={go(postHref(p))}>
             <span><TypeTag type={p.type} /></span>
             <span class="cs-strong">{p.title}</span>
             <span class="cs-fog">{p.author ?? "[deleted]"} · {age(p.created_at)}</span>
@@ -126,7 +131,7 @@ export function TickerPage(props: { ticker: string }) {
       setError(errorText(e));
     }
   };
-  const postHref = () => `/submit?to=${encodeURIComponent(`t:${props.ticker}`)}`;
+  const submitHref = () => `/submit?to=${encodeURIComponent(`t:${props.ticker}`)}`;
   return (
     <Show when={!view.error} fallback={<div class="cs-page-msg">{errorText(view.error)}</div>}>
       <Show when={view()} fallback={<p class="cs-loading">Loading…</p>}>
@@ -153,7 +158,8 @@ export function TickerPage(props: { ticker: string }) {
                 </div>
                 <div class="cs-row">
                   <button type="button" class="cs-btn" onClick={follow}>{v().community.followed ? "Remove from my tickers" : "Add to my tickers"}</button>
-                  <a class="cs-btn is-primary" href={postHref()} onClick={go(postHref())}>Post on {v().ticker}</a>
+                  <BellButton community={v().community.id} belled={v().community.belled} onError={setError} />
+                  <a class="cs-btn is-primary" href={siteHref(submitHref())} onClick={go(submitHref())}>Post on {v().ticker}</a>
                 </div>
               </div>
               <Show when={error()}><p class="cs-error">{error()}</p></Show>
@@ -173,13 +179,13 @@ export function TickerPage(props: { ticker: string }) {
 
                   <div>
                     <div class="cs-head is-strong is-sub"><h4>Open ideas</h4><span class="cs-fog cs-small">Sorted by author's resolved record</span></div>
-                    <Show when={v().open_ideas.length} fallback={<p class="cs-note">No open idea on {v().ticker}. <a href={`${postHref()}&type=idea`} onClick={go(`${postHref()}&type=idea`)}>Post one with its levels</a>.</p>}>
+                    <Show when={v().open_ideas.length} fallback={<p class="cs-note">No open idea on {v().ticker}. <a href={siteHref(`${submitHref()}&type=idea`)} onClick={go(`${submitHref()}&type=idea`)}>Post one with its levels</a>.</p>}>
                       <table class="cs-table">
                         <thead><tr><th>Author</th><th>Record</th><th>Dir</th><th>Entry</th><th>Stop</th><th>Target</th><th>Posted</th><th>Now</th></tr></thead>
                         <tbody>
                           <For each={v().open_ideas}>
                             {(o) => (
-                              <tr class="is-link" onClick={() => navigate(`/p/${o.id}`)}>
+                              <tr class="is-link" onClick={() => navigate(postHref({ ...o, community: `t:${props.ticker}` }))}>
                                 <td class="cs-strong"><UserLink name={o.author} /></td>
                                 <td class="cs-fog">{o.author_record?.resolved ? `${o.author_record.resolved} · ${o.author_record.hit_pct}%` : "new"}</td>
                                 <td class="cs-strong">{o.idea.direction === "long" ? "Long" : "Short"}</td>
@@ -217,7 +223,7 @@ export function TickerPage(props: { ticker: string }) {
                     </div>
                     <For each={r90().recent}>
                       {(r) => (
-                        <a class="cs-resolved" href={`/p/${r.id}`} onClick={go(`/p/${r.id}`)}>
+                        <a class="cs-resolved" href={siteHref(postHref(r))} onClick={go(postHref(r))}>
                           <span>{r.author ?? "[deleted]"} · {r.direction === "long" ? "Long" : "Short"}</span>
                           <span class="cs-fog">{r.status === "target" ? "Target" : r.status === "stopped" ? "Stopped" : "Expired"} · {date(r.resolved_at)}</span>
                           <strong style={{ color: rColor(r.result_r) }}>{fmtR(r.result_r)}</strong>
@@ -229,7 +235,7 @@ export function TickerPage(props: { ticker: string }) {
                     <h5>Answered questions</h5>
                     <For each={v().answered} fallback={<div class="cs-ruled-row cs-fog">No answered question yet.</div>}>
                       {(a) => (
-                        <a class="cs-ruled-row cs-q" href={`/p/${a.id}`} onClick={go(`/p/${a.id}`)}>
+                        <a class="cs-ruled-row cs-q" href={siteHref(postHref({ ...a, community: `t:${props.ticker}` }))} onClick={go(postHref({ ...a, community: `t:${props.ticker}` }))}>
                           <div class="cs-q-t">{a.title}</div>
                           <div class="cs-q-m">Answer by {a.answer_by ?? "[deleted]"} · {a.useful_count} useful</div>
                         </a>
@@ -237,7 +243,7 @@ export function TickerPage(props: { ticker: string }) {
                     </For>
                   </section>
                   <section class="cs-quiet">
-                    <a href={`/t/${encodeURIComponent(v().ticker)}/about`} onClick={go(`/t/${encodeURIComponent(v().ticker)}/about`)}>Moderators and moderation log</a>
+                    <a href={siteHref(`/t/${segment(v().ticker)}/about`)} onClick={go(`/t/${segment(v().ticker)}/about`)}>Moderators and moderation log</a>
                   </section>
                 </aside>
               </div>
@@ -261,7 +267,8 @@ export function GeneralPage() {
         </div>
         <span />
         <div class="cs-row">
-          <a class="cs-btn is-primary" href="/submit?to=c%3Ageneral" onClick={go("/submit?to=c%3Ageneral")}>Post in General</a>
+          <BellButton community={GENERAL} />
+          <a class="cs-btn is-primary" href={siteHref("/submit?to=c%3Ageneral")} onClick={go("/submit?to=c%3Ageneral")}>Post in General</a>
         </div>
       </div>
       <div class="cs-grid is-ticker">
@@ -269,7 +276,7 @@ export function GeneralPage() {
         <aside class="cs-right is-ticker">
           <section class="cs-quiet">
             Posts about one ticker go on its page: an idea, with its levels, is always on a ticker.{" "}
-            <a href="/c/general/about" onClick={go("/c/general/about")}>Moderators and moderation log</a>
+            <a href={siteHref("/c/general/about")} onClick={go("/c/general/about")}>Moderators and moderation log</a>
           </section>
         </aside>
       </div>

@@ -85,4 +85,21 @@ describe("private ideas", () => {
   it("refuses levels the public ideas refuse", async () => {
     await expect(createPrivateIdea({ symbol: "LOCAL:RELIANCE", title: "Bad", body: "", chart: null, idea: { ...levels, stop: 1020 } })).rejects.toThrow(/stop below/);
   });
+
+  // specs/hub-community.md REQ-COMC-006.A1, A5: kept on this computer, signed out and with the Community off
+  it("is saved and listed again after a restart, with no request to the hub", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (u: string) => {
+      sent.push(String(u));
+      return new Response("{}");
+    });
+    const idea = await createPrivateIdea({ symbol: "NSE:RELIANCE", title: "Private long", body: "", chart: null, idea: levels });
+    vi.resetModules();
+    const again = await import("../private-ideas");
+    expect(again.privateIdeas().map((i) => i.id)).toContain(idea.id);
+    expect(again.privateIdea(idea.id)).toMatchObject({ symbol: "NSE:RELIANCE", title: "Private long" });
+    expect(sent).toEqual([]);
+    vi.unstubAllGlobals();
+  });
 });
+

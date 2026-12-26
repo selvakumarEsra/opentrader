@@ -8,10 +8,10 @@ import { date, dateTime } from "../../community-shared/dates";
 import type { Idea, Post, PostType, SuggestionStatus, TrackRecord } from "./api";
 import { translate, translatePlural, translateWith } from "../../i18n/translator";
 
-export const TYPE_LABEL: Record<PostType, string> = { idea: "Idea", analysis: "Analysis", question: "Question", postmortem: "Post-mortem", suggestion: "Suggestion" };
-export const TYPE_PLURAL: Record<PostType, string> = { idea: "Ideas", analysis: "Analysis", question: "Questions", postmortem: "Post-mortems", suggestion: "Suggestions" };
-/** The market posts' types (suggestions are listed apart). */
-export const TYPES: Exclude<PostType, "suggestion">[] = [...POST_TYPES];
+export const TYPE_LABEL: Record<PostType, string> = { idea: "Idea", analysis: "Analysis", question: "Question", postmortem: "Post-mortem", suggestion: "Suggestion", backtest: "Backtest", announcement: "Announcement" };
+export const TYPE_PLURAL: Record<PostType, string> = { idea: "Ideas", analysis: "Analysis", question: "Questions", postmortem: "Post-mortems", suggestion: "Suggestions", backtest: "Backtests", announcement: "Announcements" };
+/** The market posts' types a member writes (suggestions and backtests are listed apart). */
+export const TYPES: Exclude<PostType, "suggestion" | "backtest" | "announcement">[] = [...POST_TYPES];
 
 export const STATUS_LABEL: Record<SuggestionStatus, string> = { review: "Under review", planned: "Planned", progress: "In progress", shipped: "Shipped", declined: "Declined" };
 
@@ -64,9 +64,9 @@ export function age(sec: number, nowMs = Date.now()): string {
   return date(sec);
 }
 
-/** "34 ideas · 62% hit", "2 open ideas", "no ideas yet". */
+/** "34 ideas · 62% hit", "2 open ideas"; "" for a member who never posted an idea. */
 export function recordLine(r: TrackRecord | null | undefined): string {
-  if (!r || (!r.resolved && !r.open)) return translate("no ideas yet");
+  if (!r || (!r.resolved && !r.open)) return "";
   if (!r.resolved) return translatePlural(r.open, { one: "{0} open idea", other: "{0} open ideas" }, r.open);
   return translatePlural(r.resolved, { one: "{0} idea · {1}% hit", other: "{0} ideas · {1}% hit" }, r.resolved, String(r.hit_pct));
 }

@@ -84,6 +84,7 @@
   font-size: 12px;
 }
 .cm-info-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cm-info-actions { display: flex; align-items: center; gap: 4px; }
 .cm-info-title { font-size: 16px; font-weight: 600; color: var(--ot-strong); }
 
 /* Post rows. */
@@ -182,9 +183,12 @@
 .cm-chip:hover { background: var(--ot-surface-hover); }
 .cm-chip.is-on { border-color: var(--ot-accent); background: var(--ot-tint-blue-16); color: var(--ot-text); }
 .cm-chip[disabled] { opacity: 0.6; pointer-events: none; }
+.cm-thumb { display: inline-flex; align-items: center; gap: 4px; }
 .cm-action.is-on { color: var(--ot-accent); }
 .cm-notice { display: flex; align-items: flex-start; gap: 8px; margin: 8px 16px; padding: 6px 8px; border-radius: 6px; background: rgba(41, 98, 255, 0.12); color: var(--ot-text); font-size: 12px; }
 .cm-notice span { flex: 1; }
+/* The post editor opened from the script editor: where the code in the post comes from. */
+.cm-edit-from { margin: 8px 0; padding: 6px 8px; border-radius: 6px; background: rgba(41, 98, 255, 0.12); color: var(--ot-text); font-size: 12px; }
 .cm-post-row.is-plain { padding-inline-start: 16px; }
 
 /* A post. */
@@ -261,6 +265,27 @@
 .cm-markdown code { padding: 0 3px; border-radius: 3px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--ot-surface-press); }
 .cm-markdown pre { margin: 0 0 8px; padding: 8px; overflow-x: auto; border-radius: 6px; background: var(--ot-surface-press); }
 .cm-markdown pre code { padding: 0; background: none; }
+/* The buttons over a code block: Copy, and Open in editor for a script (the panel). */
+/* A code block's box: its language, length and buttons over its numbered lines, which scroll past a screenful. */
+.cm-codebox { margin: 0 0 8px; border: 1px solid var(--ot-line); border-radius: 6px; overflow: hidden; }
+.cm-markdown .cm-codebox pre { margin: 0; max-height: 480px; overflow: auto; border-radius: 0; line-height: 18px; }
+.cm-codebox.is-hidden pre { display: none; }
+.cm-code-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; background: var(--ot-surface-press); border-bottom: 1px solid var(--ot-line); }
+.cm-codebox.is-hidden .cm-code-head { border-bottom: 0; }
+.cm-code-what { display: flex; gap: 8px; margin-inline-end: auto; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cm-code-lines { color: var(--ot-text-muted); font-weight: 400; }
+.cm-codebox .cm-ln { display: inline-block; min-width: 3ch; margin-inline-end: 14px; color: var(--cm-hl-ln); text-align: end; user-select: none; -webkit-user-select: none; }
+.cm-codebox .cm-ln::before { content: attr(data-n); }
+/* The script editor's colours. */
+.cm-markdown { --cm-hl-com: #808080; --cm-hl-kw: #42bda8; --cm-hl-num: #f57f17; --cm-hl-str: #f77c80; --cm-hl-fn: #5b9cf6; --cm-hl-ln: #6a6d78; }
+html.theme-light .cm-markdown { --cm-hl-com: #6e7781; --cm-hl-kw: #00857a; --cm-hl-num: #c25700; --cm-hl-str: #c4262e; --cm-hl-fn: #1e53e5; --cm-hl-ln: #9598a1; }
+.cm-markdown .hl-com { color: var(--cm-hl-com); }
+.cm-markdown .hl-kw { color: var(--cm-hl-kw); }
+.cm-markdown .hl-num, .cm-markdown .hl-con { color: var(--cm-hl-num); }
+.cm-markdown .hl-str { color: var(--cm-hl-str); }
+.cm-markdown .hl-fn, .cm-markdown .hl-ns, .cm-markdown .hl-bi { color: var(--cm-hl-fn); }
+.cm-code-btn { padding: 2px 8px; border: 1px solid var(--ot-line); border-radius: 4px; background: none; color: var(--ot-text-muted); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; }
+.cm-code-btn:hover { color: var(--ot-text); background: var(--ot-surface-hover); }
 .cm-markdown hr { border: 0; border-top: 1px solid var(--ot-line); margin: 10px 0; }
 .cm-markdown a, .cm-link { color: var(--ot-accent); text-decoration: none; cursor: pointer; }
 .cm-markdown a:hover, .cm-link:hover { text-decoration: underline; }
@@ -298,6 +323,16 @@
 .cm-radio { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: default; }
 .cm-radio input { accent-color: var(--ot-accent); margin: 0; }
 .cm-composer { padding: 12px 16px 16px; }
+/* A post edited in the whole panel (PostEditor): a box as tall as the text, the actions always in view under it. */
+.cm-edit-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 8px; }
+.cm-edit-tabs .is-over { color: var(--ot-down); }
+.cm-textarea.is-editor { min-height: 50vh; max-height: none; resize: none; overflow: hidden; font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 18px; tab-size: 2; }
+.cm-edit-preview { min-height: 50vh; padding: 8px; border: 1px solid var(--ot-line-hover); border-radius: 6px; }
+.cm-edit-preview .cm-post-body { margin-top: 0; }
+.cm-form-actions.is-start { justify-content: flex-start; flex-wrap: wrap; margin-top: 8px; }
+.cm-edit-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--ot-line); }
+.cm-edit-bar .cm-hint { margin: 0 auto 0 0; }
+.cm-form .cm-textarea { max-height: 60vh; }
 .cm-hint { margin-top: 4px; font-size: 11px; }
 
 .cm-btn {

@@ -7,8 +7,7 @@
  */
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { COMMUNITY_ENABLED, COMMUNITY_URL, api, type ChartAttachment, type Comment, type Post, type Ratings, type Reason, type ReplyKind } from "../data/community/api";
-import { withPostingCheck } from "../data/community/posting-check";
+import { api, liveRoom, type ChartAttachment, type Comment, type Post, type Ratings, type Reason, type ReplyKind } from "../data/community/api";
 import { me } from "../data/community/session";
 import { errorText } from "./parts";
 import { withReply, type ReplySource } from "./replies";
@@ -65,20 +64,39 @@ export function createPostThread(opts: {
     setIsMod(d.is_mod);
   });
 
-  // Live replies (#208): the post's room passes on each new one; a lost connection comes back after a pause.
+  // Live replies (#208, REQ-COMC-007): the post's room passes on each new one; a lost connection comes back after 2 s,
+  // doubling up to 60 s. On the desktop the first message signs the reader in with the hub session's token; the
+  // browser version's server does that itself.
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
-  let closed = false;
-  const connect = (postId: string, delay = 2000) => {
-    socket?.close();
-    if (!COMMUNITY_ENABLED) return;
+  /** Bumped on each leave: a room still being opened for an earlier post is dropped. */
+  let gen = 0;
+  /** Leaves the room and gives up coming back to it. The socket is let go before it closes: a close asked for here is
+   *  not a lost connection. */
+  const leave = () => {
+    gen++;
+    if (retry) clearTimeout(retry);
+    retry = null;
+    const left = socket;
+    socket = null;
+    if (!left) return;
+    left.onmessage = left.onclose = left.onopen = null;
+    left.close();
+  };
+  const connect = async (postId: string, delay = 2000) => {
+    leave();
+    const mine = gen;
+    const room = await liveRoom(postId).catch(() => null);
+    if (mine !== gen || !room) return;
+    let s: WebSocket;
     try {
-      const base = COMMUNITY_URL ? COMMUNITY_URL.replace(/^http/, "ws") : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
-      socket = new WebSocket(`${base}/posts/${encodeURIComponent(postId)}/live`);
+      s = new WebSocket(room.url);
     } catch {
       return;
     }
-    socket.onmessage = (e) => {
+    socket = s;
+    if (room.token) s.onopen = () => s.send(JSON.stringify({ type: "auth", token: room.token }));
+    s.onmessage = (e) => {
       let m: { type?: string; comment?: Comment };
       try {
         m = JSON.parse(String(e.data));
@@ -87,16 +105,13 @@ export function createPostThread(opts: {
       }
       if (m.type === "comment" && m.comment) addReply(m.comment, "live");
     };
-    socket.onclose = () => {
-      if (!closed) retry = setTimeout(() => connect(postId, Math.min(delay * 2, 60_000)), delay);
+    s.onclose = () => {
+      if (mine !== gen) return;
+      retry = setTimeout(() => void connect(postId, Math.min(delay * 2, 60_000)), delay);
     };
   };
-  createEffect(on(opts.id, (id) => connect(id)));
-  onCleanup(() => {
-    closed = true;
-    if (retry) clearTimeout(retry);
-    socket?.close();
-  });
+  createEffect(on(opts.id, (id) => void connect(id)));
+  onCleanup(leave);
 
   const needUser = (fn: () => void) => () => (me() ? fn() : opts.onNeedSignIn());
   const toggle = (id: string, k: FormKind) => setOpen((o) => (o?.id === id && o.kind === k ? null : { id, kind: k }));
@@ -108,7 +123,7 @@ export function createPostThread(opts: {
     setBusy(true);
     try {
       const k = parentId ? null : p.own ? "update" : kind();
-      const { comment } = await withPostingCheck(() => api.comment(p.id, text, parentId, k, attach));
+      const { comment } = await (api.comment(p.id, text, parentId, k, attach));
       addReply(comment, "answer");
       setDraft("");
       setKind(null);
@@ -155,7 +170,7 @@ export function createPostThread(opts: {
     }
   };
 
-  /** A reason why the post is useful (or vague), on or off. */
+  /** A thumb up or down, on or off (the other one goes). */
   const rate = async (reason: Reason) => {
     const p = post.p;
     if (!p) return;
@@ -170,11 +185,12 @@ export function createPostThread(opts: {
     }
   };
 
-  const useful = async (c: Comment) => {
+  /** A thumb up (the default) or down on a reply, on or off (the other one goes). */
+  const useful = async (c: Comment, reason: "up" | "down" = "up") => {
     if (!me()) return opts.onNeedSignIn();
     try {
-      const r = await api.useful(c.id, !c.my_useful);
-      setComments("list", (x) => x.id === c.id, produce((x) => { x.useful_count = r.useful_count; x.my_useful = r.my_useful; }));
+      const r = await api.useful(c.id, !(reason === "down" ? c.my_down : c.my_useful), reason);
+      setComments("list", (x) => x.id === c.id, produce((x) => { x.useful_count = r.useful_count; x.flag_count = r.flag_count; x.my_useful = r.my_useful; x.my_down = r.my_down; }));
     } catch (e) {
       setError(errorText(e));
     }

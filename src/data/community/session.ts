@@ -1,182 +1,116 @@
 /*
- * Community session: sign-in with an existing account, in the system browser.
+ * The Community's member (specs/hub-community.md REQ-COMC-002, REQ-COMC-004): the Community does not sign in on its
+ * own. The app uses the hub session (src/data/hub/session.ts, HSI-DOC), and the member is `GET /me` once signed in
+ * with the `community:rw` scope. The website, served by the hub, uses the portal's sign-in cookie: it is signed in
+ * when `GET /me` answers, and signs in on the portal's own page, coming back to the page it was on.
  *
- * The app makes a PKCE verifier and opens the server's sign-in page; the
- * browser comes back with a one-time code — to the app's loopback address on
- * the desktop (src-tauri/src/community.rs), to public/community-auth.html in
- * a pop-up on the web — and the app trades code + verifier for a session
- * token. The token is kept in the system's credential store on the desktop,
- * in the browser's storage on the web.
+ *   me()        the member, or null (signed out, no access, or not loaded yet)
+ *   access()    "signed-out" | "no-community" (the hub did not grant `community:rw`) | "member"
+ *   ready()     the first look at the session is done
  */
 import { createSignal } from "solid-js";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { commands } from "../../bindings";
-import * as kv from "../kv";
-import { COMMUNITY_ENABLED, COMMUNITY_URL, api, request, setApiToken, setUnauthorizedHandler, type Me } from "./api";
+import { COMMUNITY_ENABLED, CommunityError, SITE, SITE_BASE, api, setUnauthorizedHandler, type Me } from "./api";
+import { hasScope, hubSession, hubSignIn, hubSignOut, initHubSession, onHubSessionChange, HUB_CANCELLED } from "../hub/session";
 
-/** In a browser: the web version, or the Community website. */
-const WEB = import.meta.env.MODE === "web" || import.meta.env.MODE === "community";
-const WEB_TOKEN_KEY = "ot:community:token";
+export type Access = "signed-out" | "no-community" | "member";
 
 const [me, setMe] = createSignal<Me | null>(null);
 const [ready, setReady] = createSignal(false);
 const [signingIn, setSigningIn] = createSignal(false);
-/** The signed-in account (null: signed out), once `initSession` settled. */
+const [siteAccess, setSiteAccess] = createSignal<Access>("signed-out");
+/** The member (null: no member), once `initSession` settled. */
 export { me, ready, signingIn };
 
-export const PROVIDER_LABELS: Record<string, string> = { google: "Google", github: "GitHub", discord: "Discord", dev: "Test account" };
-
-function randomString(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function challengeOf(verifier: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-  return btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function readToken(): Promise<string | null> {
-  if (WEB) return kv.getItem(WEB_TOKEN_KEY);
-  return commands.communityTokenGet().catch(() => null);
-}
-
-async function saveToken(token: string | null): Promise<void> {
-  setApiToken(token);
-  if (WEB) {
-    if (token) kv.setItem(WEB_TOKEN_KEY, token);
-    else kv.removeItem(WEB_TOKEN_KEY);
-    return;
-  }
-  const r = await commands.communityTokenSet(token);
-  if (r.status === "error") console.warn("[community] session kept until the app closes:", r.error);
+/** Whether the Community can be used, and if not, why. */
+export function access(): Access {
+  if (SITE) return siteAccess();
+  if (!hubSession().signedIn) return "signed-out";
+  return hasScope("community:rw") ? "member" : "no-community";
 }
 
 setUnauthorizedHandler(() => {
-  void saveToken(null);
   setMe(null);
+  if (SITE) setSiteAccess("signed-out");
 });
 
+/** Loads the member, or forgets it when there is no access. */
+export async function refreshMe(): Promise<void> {
+  if (!COMMUNITY_ENABLED || (!SITE && access() !== "member")) {
+    setMe(null);
+    return;
+  }
+  try {
+    const m = await api.me();
+    setMe(m);
+    if (SITE) setSiteAccess("member");
+  } catch (e) {
+    setMe(null);
+    if (SITE && e instanceof CommunityError) setSiteAccess(e.status === 403 ? "no-community" : "signed-out");
+    if (!(e instanceof CommunityError) || (e.status !== 401 && e.status !== 403)) throw e;
+  }
+}
+
 let initStarted = false;
-/** Restores the saved session (once). */
+/** Reads the session (once) and follows the hub session's changes. */
 export async function initSession(): Promise<void> {
   if (initStarted) return;
   initStarted = true;
-  // Community off (REQ-UPS-015): a session saved by an earlier build stays in the credential store, unread and unsent.
   if (!COMMUNITY_ENABLED) {
     setReady(true);
     return;
   }
-  const token = await readToken();
-  if (token) {
-    setApiToken(token);
-    await refreshMe().catch(() => {});
+  if (!SITE) {
+    await initHubSession().catch(() => {});
+    onHubSessionChange(() => void refreshMe().catch(() => {}));
   }
+  await refreshMe().catch(() => {});
   setReady(true);
 }
 
-export async function refreshMe(): Promise<void> {
-  setMe(await api.me());
+/** The portal's sign-in page, coming back to `back` (a path under the website's base). */
+export function portalSignInUrl(back: string = location.pathname + location.search + location.hash): string {
+  const next = back.startsWith(SITE_BASE + "/") || back === SITE_BASE ? back : `${SITE_BASE}/`;
+  return `${location.origin}/sign-in?${new URLSearchParams({ next }).toString()}`;
 }
 
-// ── The browser's return ────────────────────────────────────────────────
-
-let cancelWeb: (() => void) | null = null;
-
-/** Desktop: the loopback address and a wait for the browser's query. */
-async function desktopReturn(): Promise<{ redirect: string; query: () => Promise<string> }> {
-  const port = await commands.communityAuthListen();
-  if (port.status === "error") throw new Error(port.error);
-  return {
-    redirect: `http://127.0.0.1:${port.data}/community-auth`,
-    query: async () => {
-      const r = await commands.communityAuthWait();
-      if (r.status === "error") throw new Error(r.error);
-      return r.data;
-    },
-  };
-}
-
-/** Web: a pop-up that posts the query back (public/community-auth.html). */
-function webReturn(): { redirect: string; open: (url: string) => Promise<string> } {
-  return {
-    redirect: `${location.origin}/community-auth.html`,
-    open: (url) =>
-      new Promise<string>((resolve, reject) => {
-        const popup = window.open(url, "ot-community-auth", "width=520,height=700");
-        if (!popup) return reject(new Error("The browser blocked the sign-in window."));
-        const done = () => {
-          window.removeEventListener("message", onMessage);
-          clearInterval(timer);
-          cancelWeb = null;
-        };
-        const onMessage = (e: MessageEvent) => {
-          if (e.origin !== location.origin || e.data?.type !== "community-auth") return;
-          done();
-          resolve(String(e.data.query ?? ""));
-        };
-        const timer = setInterval(() => {
-          if (popup.closed) {
-            done();
-            reject(new Error("cancelled"));
-          }
-        }, 500);
-        cancelWeb = () => {
-          popup.close();
-          done();
-          reject(new Error("cancelled"));
-        };
-        window.addEventListener("message", onMessage);
-      }),
-  };
-}
-
-/** Signs in with `provider`. Rejects with "cancelled" when the user gave up. */
-export async function signIn(provider: string): Promise<void> {
+/** Signs in: through the hub session in the app (the same sign-in as Settings), on the portal's page on the website.
+ *  Rejects with "cancelled" when the user gave up. */
+export async function signIn(): Promise<void> {
   if (!COMMUNITY_ENABLED) throw new Error("Community is off in this build.");
-  if (signingIn()) return;
+  if (SITE) {
+    location.assign(portalSignInUrl());
+    return;
+  }
   setSigningIn(true);
   try {
-    const state = randomString();
-    const verifier = randomString();
-    const challenge = await challengeOf(verifier);
-    const start = (redirect: string) =>
-      `${COMMUNITY_URL}/auth/start?` + new URLSearchParams({ provider, state, challenge, redirect }).toString();
-    let query: string;
-    if (WEB) {
-      const w = webReturn();
-      query = await w.open(start(w.redirect));
-    } else {
-      const d = await desktopReturn();
-      await openUrl(start(d.redirect));
-      query = await d.query();
-    }
-    const params = new URLSearchParams(query);
-    if (params.get("state") !== state) throw new Error("The sign-in answer doesn't match. Try again.");
-    const code = params.get("code");
-    if (!code) throw new Error(params.get("error") === "access_denied" ? "cancelled" : "The sign-in did not complete.");
-    const { token } = await request<{ token: string }>("POST", "/auth/token", { code, verifier });
-    await saveToken(token);
-    await refreshMe();
+    await hubSignIn();
+  } catch (e) {
+    throw e instanceof Error && e.message === HUB_CANCELLED ? new Error("cancelled") : e;
   } finally {
     setSigningIn(false);
   }
+  await refreshMe().catch(() => {});
 }
 
 export function cancelSignIn(): void {
-  if (WEB) cancelWeb?.();
-  else void commands.communityAuthCancel();
+  setSigningIn(false);
 }
 
+/** Signs the app out of the hub (REQ-COMC-002.A4): the Community and Settings follow. The website signs out of the
+ *  portal. */
 export async function signOut(): Promise<void> {
-  await api.logout().catch(() => {});
-  await saveToken(null);
-  setMe(null);
-}
-
-/** Deletes the account on the server, then signs out here. */
-export async function deleteAccount(): Promise<void> {
-  await api.deleteAccount();
-  await saveToken(null);
+  if (SITE) {
+    // The portal's sign-out takes its anti-forgery cookie back as a header.
+    const xsrf = /(?:^|;\s*)XSRF-TOKEN=([^;]+)/.exec(document.cookie)?.[1];
+    await fetch(`${location.origin}/api/auth/logout`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: xsrf ? { "X-XSRF-TOKEN": decodeURIComponent(xsrf) } : {},
+    }).catch(() => {});
+    setMe(null);
+    setSiteAccess("signed-out");
+    return;
+  }
+  await hubSignOut();
   setMe(null);
 }

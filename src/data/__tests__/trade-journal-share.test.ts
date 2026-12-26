@@ -83,8 +83,10 @@ describe("tradeSummary", () => {
 
 describe("share seeds", () => {
   it("opens one trade as a post-mortem in its ticker, with the chart, and nothing written", () => {
+    // The hub's ticker communities are EXCHANGE:SYMBOL (specs/hub-community.md REQ-COMC-005); a bare symbol goes to General.
+    expect(shareTradeSeed(trade({ symbol: "NSE:RELIANCE" }), NY)).toMatchObject({ to: "t:NSE:RELIANCE" });
     const s = shareTradeSeed(trade(), NY);
-    expect(s).toMatchObject({ type: "postmortem", to: "t:AAPL", attach: true, title: "AAPL long, 03/11/2026 to 05/11/2026" });
+    expect(s).toMatchObject({ type: "postmortem", to: "c:general", attach: true, title: "AAPL long, 03/11/2026 to 05/11/2026" });
     expect(s.body).toBeUndefined();
     expect(s.journal!.table).not.toContain("Qty");
     expect(s.journal!.withAmounts).toContain("Qty");
