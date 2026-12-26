@@ -47,6 +47,8 @@ type Props = {
    *  Add filter / Reset options in a footer with Ok. */
   dialog?: boolean;
   onOk?: () => void;
+  /** Active filters on a field the market's rows do not hold (REQ-SCREEN-MKT-002.A6): they match nothing. */
+  unheld?: () => ReadonlySet<string>;
 };
 
 /** Bare tickers of an OpenTrader watchlist (sections + extras). */
@@ -149,11 +151,13 @@ export function FilterPills(props: Props) {
     // Emptied by the last market switch, until edited (REQ-SCREEN-MKT-006.A3), or holding a value the market shown
     // does not have (its plugin is off): not applied, and the pill says so.
     const cleared = () => (!active() && screenerStore.cleared().has(id)) || (active() && !filterHolds(f(), market()));
+    // Set, but the market's rows have no data for it: it matches nothing, and the pill says why.
+    const noData = () => active() && !cleared() && (props.unheld?.().has(id) ?? false);
     return (
       <div
         ref={(el) => els.set(id, el)}
         class="scr-pill"
-        classList={{ "is-active": active() && !cleared(), "is-open": openId() === id, "is-cleared": cleared() }}
+        classList={{ "is-active": active() && !cleared() && !noData(), "is-open": openId() === id, "is-cleared": cleared() || noData() }}
       >
         <button
           type="button"
@@ -162,7 +166,12 @@ export function FilterPills(props: Props) {
           aria-expanded={openId() === id}
           onClick={() => toggle(id)}
         >
-          <Show when={texts().primary && !cleared()}>
+          <Show when={noData()}>
+            <span class="scr-pill-text">
+              {translateWith("{0}: no data for {1}", translate(def()?.short ?? ""), translate(marketShown().title))}
+            </span>
+          </Show>
+          <Show when={texts().primary && !cleared() && !noData()}>
             <span class="scr-pill-text">{texts().primary}</span>
           </Show>
           <Show when={cleared()}>
@@ -170,16 +179,16 @@ export function FilterPills(props: Props) {
               {translateWith("{0}: cleared, not available in {1}", translate(def()?.short ?? ""), translate(marketShown().title))}
             </span>
           </Show>
-          <Show when={active() && !cleared() && f().type === "CheckboxGroup" && texts().value}>
+          <Show when={active() && !cleared() && !noData() && f().type === "CheckboxGroup" && texts().value}>
             {/* A value of the loaded data (a single-value filter's pick) is not interface text. */}
             <span class="scr-pill-value" data-no-translate={dataValues() || undefined}>
               {texts().value}
             </span>
           </Show>
-          <Show when={active() && !cleared() && f().type === "CheckboxGroup" && !texts().value}>
+          <Show when={active() && !cleared() && !noData() && f().type === "CheckboxGroup" && !texts().value}>
             <span class="scr-pill-counter">{(f() as Extract<Filter, { type: "CheckboxGroup" }>).values.length}</span>
           </Show>
-          <Show when={active() && !cleared() && f().type === "Condition"}>
+          <Show when={active() && !cleared() && !noData() && f().type === "Condition"}>
             <Show when={texts().icon}>
               {(op) => (
                 <span class="scr-pill-icon">

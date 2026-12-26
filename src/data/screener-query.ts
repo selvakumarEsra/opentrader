@@ -341,11 +341,14 @@ export type Plan = {
   filter: Clause[];
   sort: ScanRequest["sort"];
   tickers: string[] | null;
+  /** Active filters on a field the market's rows do not hold (REQ-SCREEN-MKT-002.A6): the plan matches nothing
+   *  (`tickers` is empty) and their pills say there is no data. */
+  unheld: string[];
 };
 
 /** Build the scan plan of a screen. `has` tells whether a field id exists in
  *  the backend catalog (`screenerFields()`); unknown ids are never sent. */
-export function planScreen(s: Screen, known: (field: string) => boolean, tickers: string[] | null): Plan {
+export function planScreen(s: Screen, known: (field: string) => boolean, tickers: string[] | null, held?: (field: string) => boolean): Plan {
   // A custom length ("EMA137") is served once a scan asks for it (screener-api).
   const has = (f: string) => known(f) || isCustomField(f);
   const columns = activeColumns(s).filter((c) => {
@@ -355,6 +358,7 @@ export function planScreen(s: Screen, known: (field: string) => boolean, tickers
   const fields = columns.map((c) => fieldOf(c) as string);
   for (const x of EXTRA_FIELDS) if (has(x)) fields.push(x);
   const filter: Clause[] = has(UNIVERSE_CLAUSE.left) ? [universeClause(s)] : [];
+  const unheld: string[] = [];
   for (const f of s.filters) {
     if (!isActive(f)) continue;
     // A value the market shown does not have (India's NIFTY 50 while its plugin is off and USA shows) is not
@@ -362,6 +366,11 @@ export function planScreen(s: Screen, known: (field: string) => boolean, tickers
     if (!filterHolds(f, filterMarketOf(s.market))) continue;
     const cl = filterClauses(f, filterMarketOf(s.market));
     if (!cl) continue;
+    // A plugin market's rows that do not hold the field: the filter matches nothing, and says so.
+    if (held && !filterHeld(cl, held)) {
+      unheld.push(f.id);
+      continue;
+    }
     if (cl.every((c) => has(c.left) && (typeof c.right !== "string" || has(c.right)) && (!Array.isArray(c.right) || typeof c.right[0] !== "string" || f.type === "CheckboxGroup" || has(c.right[0] as string)))) {
       filter.push(...cl);
     }
@@ -372,5 +381,10 @@ export function planScreen(s: Screen, known: (field: string) => boolean, tickers
     const sf = fieldOf(s.sort.sortBy);
     if (sf && has(sf)) sort = { sortBy: sf, sortOrder: s.sort.sortOrder };
   }
-  return { columns, fields, filter, sort, tickers };
+  return { columns, fields, filter, sort, tickers: unheld.length ? [] : tickers, unheld };
+}
+
+/** Whether a filter's clauses read only fields the rows hold (a compared field too). */
+function filterHeld(cl: Clause[], held: (field: string) => boolean): boolean {
+  return cl.every((c) => held(c.left) && (typeof c.right !== "string" || held(c.right)));
 }

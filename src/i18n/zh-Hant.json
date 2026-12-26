@@ -5130,6 +5130,7 @@
 "{0}, {1} long position, price hits {{position.level}} at {{position.price}}. Qty: {2}. PnL: {{position.pnl}}": "{0}，{1} 多頭持倉，價格觸及 {{position.level}}，價格 {{position.price}}。數量：{2}。盈虧：{{position.pnl}}",
 "{0}, {1} short position, price hits {{position.level}} at {{position.price}}. Qty: {2}. PnL: {{position.pnl}}": "{0}，{1} 空頭持倉，價格觸及 {{position.level}}，價格 {{position.price}}。數量：{2}。盈虧：{{position.pnl}}",
 "{0}: cleared, not available in {1}": "{0}：已清除，{1}不可用",
+"{0}: no data for {1}": "{0}：{1}暫無資料",
 "{0}: order {{strategy.order.action}} @ {{strategy.order.contracts}} filled on {{ticker}}. New strategy position is {{strategy.position_size}}": "{0}：{{ticker}} 上的訂單 {{strategy.order.action}} @ {{strategy.order.contracts}} 已成交。新的策略持倉為 {{strategy.position_size}}",
 "{0}: {1} lines were not bars and were left out.": "{0}：{1} 行不是K線，已略過。",
 "{0}d": "{0}天",

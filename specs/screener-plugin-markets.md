@@ -80,9 +80,13 @@ implementations:
   - plugins/kit/src/feed.rs:Feed
   - plugins/kit/src/screen.rs:State
   - plugins/PROTOCOL.md
+  - src/window/screener/scan-controller.ts:firstLoad
+  - src/data/screener-query.ts:planScreen
 
 verifies:
   - src-tauri/src/plugins/screener.rs:a_plugin_answer_scans_like_the_market
+  - src/window/screener/__tests__/plugin-market-loading.test.ts:rowsWithAnErrorLoadTheTable
+  - src/window/screener/__tests__/plugin-market-loading.test.ts:aFilterTheRowsDoNotHoldMatchesNothing
   - src-tauri/src/plugins/screener.rs:a_field_not_given_is_unavailable
   - plugins/kit/src/screen.rs:the_refresh_runs_while_the_app_asks
 
@@ -95,6 +99,10 @@ verifies:
 - A refresh that fails keeps the previous rows. The status shows the error and when the rows were last updated (dd/mm/yyyy, time).
 <!-- id: REQ-SCREEN-MKT-002.A4 -->
 - Filtering, sorting and scrolling a plugin market read rows the app already holds. They never wait on the plugin.
+<!-- id: REQ-SCREEN-MKT-002.A5 -->
+- When the plugin's rows come with an error (its broker login failed, its last quote refresh failed), the panel still treats them as loaded: a filter that matches none of them shows no results at once, never the loading wheel.
+<!-- id: REQ-SCREEN-MKT-002.A6 -->
+- A filter on a field the market's rows do not hold (India's Index, Mkt cap category, Segment or Instrument before the hub serves them) matches nothing, and its pill reads "Index: no data for India" (the filter, then the market), so an empty result is explained.
 
 <!-- id: REQ-SCREEN-MKT-003 -->
 ## The India market MUST list NSE and BSE stocks with live quotes from the Zerodha plugin
@@ -107,15 +115,25 @@ exchanges shows once, as its NSE row. A company listed on BSE only keeps its BSE
 the rows list the instruments with empty quote fields, and the status says to log in to Zerodha
 (Settings > Plugins > Zerodha).
 
+Zerodha lists debt securities and fund scheme units as cash-market "EQ" instruments: bonds and debentures, state
+development loans, G-secs and their strips, T-bills, sovereign gold bonds, indicative NAVs, and closed-ended fund
+units. They are not stocks and are left out, so every row's symbol is a company's ticker. On BSE, a stock's scrip
+code is from 500000 to 599999 and a debt security's is not; a fund unit's symbol is a code (two digits and three or
+four letters, `07ABB`, or a code with a digit that Zerodha also gives as its name, `KTKFMP46G`). On NSE, a debt security's series is `SG`, `GS`, `TB`, `GB`, `RL`, or a bond series (`N0`…`NZ`, `Y0`…`YZ`,
+`Z0`…`ZZ`, `A0`…`AZ`, `B0`…`BZ` other than the equity series `BE` and `BZ`). (Updated 26/12/2026: about 14,000 of
+the 23,400 cash rows were debt or fund units.)
+
 implementations:
   - plugins/zerodha/src/lib.rs:Zerodha
   - plugins/zerodha/src/screen.rs:member
+  - plugins/zerodha/src/screen.rs:not_a_stock
   - plugins/zerodha/src/screen.rs:quotes
   - plugins/kit/src/screen.rs:listing_kinds
   - plugins/kit/src/screen.rs:row
 
 verifies:
   - plugins/zerodha/src/screen.rs:the_market_is_the_cash_stocks_of_nse_and_bse
+  - plugins/zerodha/src/screen.rs:debt_securities_are_not_stocks
   - plugins/zerodha/src/screen.rs:an_answer_gives_each_symbol_its_quote
   - plugins/kit/src/screen.rs:a_second_listing_is_secondary
   - src/window/screener/__tests__/plugin-markets.test.ts:scans a plugin market's stocks, and its second listings with Primary listing off
@@ -131,6 +149,8 @@ verifies:
 - Price columns of India rows show INR.
 <!-- id: REQ-SCREEN-MKT-003.A5 -->
 - With no Zerodha credentials, India lists the instruments, the quote columns are empty, and the status names Settings > Plugins > Zerodha.
+<!-- id: REQ-SCREEN-MKT-003.A6 -->
+- India lists no debt security or fund unit: `BSE:825VIT29`, `NSE:735WB43-SG`, `NSE:364D100627-TB`, `NSE:SGBSEP28VI-GB`, `NSE:965SCL28-AK`, `BSE:07ABB` and `BSE:KTKFMP46G` are not rows. `NSE:63MOONS`, `NSE:360ONE`, `NSE:KLBRENG-B`, `NSE:BAJAJ-AUTO`, `NSE:HCL-INSYS`, `NSE:SECL-SZ` and `BSE:RELIANCE` are.
 
 <!-- id: REQ-SCREEN-MKT-004 -->
 ## India's technical columns MUST be computed from the daily bars in the Zerodha plugin's bar store

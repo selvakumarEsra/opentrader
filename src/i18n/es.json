@@ -4409,6 +4409,7 @@
 "{0}, {1} long position, price hits {{position.level}} at {{position.price}}. Qty: {2}. PnL: {{position.pnl}}": "{0}, posición larga {1}, el precio alcanza {{position.level}} a {{position.price}}. Cant.: {2}. P&L: {{position.pnl}}",
 "{0}, {1} short position, price hits {{position.level}} at {{position.price}}. Qty: {2}. PnL: {{position.pnl}}": "{0}, posición corta {1}, el precio alcanza {{position.level}} a {{position.price}}. Cant.: {2}. P&L: {{position.pnl}}",
 "{0}: cleared, not available in {1}": "{0}: borrado, no disponible en {1}",
+"{0}: no data for {1}": "{0}: sin datos para {1}",
 "{0}: order {{strategy.order.action}} @ {{strategy.order.contracts}} filled on {{ticker}}. New strategy position is {{strategy.position_size}}": "{0}: orden {{strategy.order.action}} @ {{strategy.order.contracts}} ejecutada en {{ticker}}. La nueva posición de la estrategia es {{strategy.position_size}}",
 "{0}: {1} lines were not bars and were left out.": {"one":"{0}: {1} línea no era una barra y se omitió.","many":"{0}: {1} de líneas no eran barras y se omitieron.","other":"{0}: {1} líneas no eran barras y se omitieron."},
 "{0}d": "{0}d",

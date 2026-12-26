@@ -76,7 +76,7 @@ import type { ScreenerType, ViewMode } from "../../data/screener-catalog";
 import { ScreenerTopbar } from "./ScreenerTopbar";
 import { ScreenerFiltersDialog } from "./ScreenerFiltersDialog";
 import { SquareTabs, type SquareTab } from "./SquareTabs";
-import { createScanController } from "./scan-controller";
+import { createScanController, firstLoad } from "./scan-controller";
 import { ScriptScreener } from "./ScriptScreener";
 import { scriptScreenStore } from "../../data/script-screen-store";
 import { bareTicker, type ScriptColumn, type ScriptRow } from "../../data/script-screen";
@@ -225,7 +225,12 @@ export function ScreenerPanel(props: Props) {
   const market = createMemo(() => activeMarket(screen()));
   /** India's names open the company page (specs/fundamentals-view.md REQ-FUND-VIEW-003). */
   const isIndia = createMemo(() => nameOpensCompany(pluginMarkets().find((m) => m.key === market())?.market));
-  const plan = createMemo<Plan | null>(() => (fields() ? planScreen({ ...screen(), market: market() ?? undefined }, has, tickers()) : null));
+  /** A plugin market's fields its rows hold (REQ-SCREEN-MKT-002.A6); the app's USA keeps sending every known field. */
+  const held = (f: string) => fields()?.get(f)?.available ?? false;
+  const plan = createMemo<Plan | null>(() =>
+    fields() ? planScreen({ ...screen(), market: market() ?? undefined }, has, tickers(), market() ? held : undefined) : null,
+  );
+  const unheld = createMemo(() => new Set(plan()?.unheld ?? []));
   const ctl = createScanController(plan, market);
   /** A plugin market's status line: what its plugin is doing, or its last error and the rows' time. */
   const [pluginStatus, setPluginStatus] = createSignal<PluginMarketStatus | null>(null);
@@ -334,8 +339,9 @@ export function ScreenerPanel(props: Props) {
             void screenerFields(mk).then((l) => !disposed && setFields(new Map(l.map((f) => [f.id, f]))));
           }
           if (mk) void pluginMarketStatus(mk).then((p) => !disposed && setPluginStatus(p));
-          if (u.error) return;
-          const first = !loaded && u.updatedMs !== null && u.complete;
+          // Rows that come with an error (a failed login or quote refresh) still load the table (REQ-SCREEN-MKT-002.A5).
+          const { first, skip } = firstLoad(loaded, u);
+          if (skip) return;
           // Auto-refresh: every update (10 s), the first update a minute after the last refresh, or never.
           const period = refreshMs(screenerSettings().autoRefresh);
           if (first || (period !== null && Date.now() - lastRefresh() >= period - 1000)) refreshNow();
@@ -673,7 +679,7 @@ export function ScreenerPanel(props: Props) {
             />
             <Show when={!maximized()}>
             <Show when={!narrow()}>
-              <FilterPills has={has} />
+              <FilterPills has={has} unheld={unheld} />
             </Show>
             <Show when={missingMarketNotice(screen()) ?? pluginLine()}>
               {(text) => <div class="scr-market-status" role="status">{text()}</div>}
@@ -867,7 +873,7 @@ export function ScreenerPanel(props: Props) {
       </Show>
 
       <Show when={filtersOpen()}>
-        <ScreenerFiltersDialog has={has} onClose={() => setFiltersOpen(false)} />
+        <ScreenerFiltersDialog has={has} unheld={unheld} onClose={() => setFiltersOpen(false)} />
       </Show>
 
       <Show when={viewOpen()}>

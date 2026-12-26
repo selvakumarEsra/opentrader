@@ -14,6 +14,18 @@ import type { Plan } from "../../data/screener-query";
 
 export const PAGE = 100;
 
+/** Whether a market update is the one that loads the panel's table: the first with rows. Rows that come with an
+ *  error (the plugin's broker login or quote refresh failed) load it too, so a filter matching none of them shows no
+ *  results instead of the loading wheel (REQ-SCREEN-MKT-002.A5). */
+export function firstLoad(
+  loaded: boolean,
+  u: { updatedMs: number | null; complete: boolean; error?: string | null },
+): { first: boolean; skip: boolean } {
+  const first = !loaded && u.updatedMs !== null && u.complete;
+  // A later update with an error keeps the rows shown and refreshes nothing.
+  return { first, skip: !!u.error && !first };
+}
+
 export function createScanController(plan: () => Plan | null, market: () => string | null = () => null) {
   const [total, setTotal] = createSignal<number | null>(null);
   const [rev, setRev] = createSignal(0);
