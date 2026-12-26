@@ -402,6 +402,13 @@ const OTC_TICKS: &str = "0.000001 0.0001 0.0001 1 0.01";
 /// history floor, so its first bar marks the plan floor.
 const PROBE_TICKER: &str = "AAPL";
 
+/// The channels the stream entitlement check subscribes to: the minute and second bars and level 1 quotes of the
+/// probe ticker; no TRADES (`trade:`) channel, which comes with upstream's paid tier (specs/upstream-sync.md
+/// REQ-UPS-015).
+fn stream_probe_channels() -> Vec<String> {
+    ["bar1m:", "bar1s:", "quote:"].iter().map(|p| format!("{p}{PROBE_TICKER}")).collect()
+}
+
 /// Delay of the delayed data: 15 minutes (gateway doc, `delayed`).
 const DELAYED_SEC: u32 = 15 * 60;
 
@@ -478,13 +485,13 @@ impl DataProvider for GatewayProvider {
     /// The stream route follows the pass (`market_stream::connect_authed`), not
     /// `data_status`.
     async fn probe_stream(&self, _data_status: DataStatus) -> Result<StreamCaps> {
-        let channels = ["bar1m:", "bar1s:", "trade:", "quote:"].map(|p| format!("{p}{PROBE_TICKER}"));
-        let granted = market_stream::probe_channels(&channels).await?;
+        let granted = market_stream::probe_channels(&stream_probe_channels()).await?;
         Ok(StreamCaps {
             minute_bars: granted[0],
             second_bars: granted[1],
-            trades: granted[2],
-            quotes: granted[3],
+            // TRADES come with upstream's paid tier, which the fork does not take (REQ-UPS-015): never asked.
+            trades: false,
+            quotes: granted[2],
         })
     }
 }
@@ -556,6 +563,14 @@ mod tests {
         assert_eq!((aapl.pricescale, aapl.minmov, aapl.variable_tick_size.as_str()), (100, 1, "0.0001 1 0.01"));
         let otc = rt.block_on(GatewayProvider.symbol_session(&Symbol::parse("OTC:TCEHY"))).unwrap();
         assert_eq!(otc.variable_tick_size, "0.000001 0.0001 0.0001 1 0.01");
+    }
+
+    /// REQ-UPS-015: the stream entitlement check opens no TRADES channel; the bars and level 1 quote it measures stay.
+    #[test]
+    fn req_ups_015_the_stream_entitlement_check_opens_no_trades_channel() {
+        let channels = stream_probe_channels();
+        assert!(!channels.iter().any(|c| c.starts_with("trade:")), "{channels:?}");
+        assert_eq!(channels, ["bar1m:AAPL", "bar1s:AAPL", "quote:AAPL"]);
     }
 
     /// Live entitlement probe through the gateway (token compiled in by

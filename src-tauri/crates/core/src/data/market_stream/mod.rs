@@ -760,10 +760,11 @@ mod gate_tests {
     #[tokio::test]
     #[ignore = "hits the gateway stream; run explicitly"]
     async fn live_stream_probe() {
-        let chans: Vec<String> = ["bar1m:AAPL", "bar1s:AAPL", "trade:AAPL", "quote:AAPL"].map(String::from).to_vec();
+        // No TRADES channel (REQ-UPS-015).
+        let chans: Vec<String> = ["bar1m:AAPL", "bar1s:AAPL", "quote:AAPL"].map(String::from).to_vec();
         let granted = probe_channels(&chans).await.expect("probe");
         eprintln!("granted: {granted:?}");
-        assert_eq!(granted.len(), 4);
+        assert_eq!(granted.len(), 3);
     }
 }
 
