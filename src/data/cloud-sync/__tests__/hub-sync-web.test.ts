@@ -93,6 +93,64 @@ describe("account sync in the browser version", () => {
     expect(session.hubSession().signedIn).toBe(false);
     expect([...storage.m.keys()].sort()).toEqual(["ot:sync:device", "ot:tabs:main"]);
   });
+
+  // REQ-WEBB-003.A5: the web app's Sign out, wherever it is shown (Settings, the Community), is one flow: it asks
+  // only when synced data is stored in the browser; cancelled, the session and the data stay; confirmed, the synced
+  // data leaves the browser and no delete request goes to the hub's copy.
+  async function signedInWithDialog(answer: boolean) {
+    const dialogs = { asked: 0, answer };
+    vi.doMock("../../../components/Dialogs", () => ({
+      showConfirm: (o: { onConfirm: () => void; onCancel: () => void }) => {
+        dialogs.asked++;
+        (dialogs.answer ? o.onConfirm : o.onCancel)();
+      },
+    }));
+    const reload = vi.fn();
+    vi.stubGlobal("location", { origin: "https://app.example", search: "", hash: "", reload });
+    server.answer = (url) => new Response(url === "/hub-auth/session" ? JSON.stringify({ signedIn: true, userId: "7", email: "a@x", scopes: ["sync:rw", "web"] }) : "{}");
+    const session = await import("../../hub/session");
+    await session.initHubSession();
+    expect(session.hubSession().signedIn).toBe(true);
+    const { signOutFromHub } = await import("../../../window/shell/hub-sign-out");
+    return { dialogs, reload, session, signOutFromHub };
+  }
+
+  it("signs out without asking when no synced data is in the browser, keeping the browser's own data", async () => {
+    storage.setItem("ot:watchlist:lists:v1", "{}");
+    const { dialogs, session, signOutFromHub } = await signedInWithDialog(false);
+    expect(await signOutFromHub()).toBe(true);
+    expect(dialogs.asked).toBe(0);
+    expect(session.hubSession().signedIn).toBe(false);
+    expect(server.calls.some((c) => c.url === "/hub-auth/sign-out")).toBe(true);
+    expect(storage.getItem("ot:watchlist:lists:v1")).toBe("{}");
+    vi.doUnmock("../../../components/Dialogs");
+  });
+
+  it("with sync on and synced watchlists, asks; cancel keeps all, confirm removes them and deletes nothing at the hub", async () => {
+    storage.setItem("ot:watchlist:lists:v1", "{}");
+    storage.setItem("ot:sync:state", "{}");
+    const t = await signedInWithDialog(false);
+    expect(await t.signOutFromHub()).toBe(false);
+    expect(t.dialogs.asked).toBe(1);
+    expect(t.session.hubSession().signedIn).toBe(true);
+    expect(storage.getItem("ot:watchlist:lists:v1")).toBe("{}");
+    expect(server.calls.some((c) => c.url === "/hub-auth/sign-out")).toBe(false);
+    t.dialogs.answer = true;
+    expect(await t.signOutFromHub()).toBe(true);
+    expect(t.dialogs.asked).toBe(2);
+    expect(t.session.hubSession().signedIn).toBe(false);
+    expect(storage.getItem("ot:watchlist:lists:v1")).toBeNull();
+    expect(storage.getItem("ot:sync:state")).toBeNull();
+    expect(server.calls.filter((c) => (c.init.method ?? "GET") === "DELETE")).toEqual([]);
+    expect(t.reload).toHaveBeenCalledTimes(1);
+    vi.doUnmock("../../../components/Dialogs");
+  });
+
+  it("the Community's sign-out takes the same flow", async () => {
+    const community = (await import("../../community/session.ts?raw")).default;
+    expect(community).toMatch(/signOutFromHub/);
+    expect(community).not.toMatch(/await hubSignOut\(\)/);
+  });
 });
 
 describe("one tab of the browser syncs", () => {

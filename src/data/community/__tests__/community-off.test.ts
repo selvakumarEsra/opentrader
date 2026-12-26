@@ -31,6 +31,7 @@ vi.mock("../../hub/session", () => ({
   hasScope: (s: string) => hub.signedIn && hub.scopes.includes(s),
   initHubSession: async () => {},
   onHubSessionChange: () => () => {},
+  isHubWeb: () => false,
   hubSignIn: async () => {
     hub.signIns++;
   },

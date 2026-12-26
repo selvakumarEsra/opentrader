@@ -278,14 +278,18 @@ function syncedDataKeys(): string[] {
 }
 
 /**
- * Signs out of the hub. The browser version first asks `confirm` (its storage is shared by whoever signs in next):
- * confirmed, the session ends at the web server first (a tab still syncing gets 401 from then on, so no removal
- * reaches the account), then the synced keys and the sync state are removed from this browser (they stay on the
- * account); not confirmed, nothing changes (REQ-ASYNC-011.A3, A4). The desktop app keeps its saved values. Returns
- * whether it signed out (the browser version's page then reloads without the removed values).
+ * Signs out of the hub. The browser version, when synced data is stored in the browser (a sync state: sync was on
+ * here), first asks `confirm` (its storage is shared by whoever signs in next): confirmed, the session ends at the
+ * web server first (a tab still syncing gets 401 from then on, so no removal reaches the account), then the synced
+ * keys and the sync state are removed from this browser (they stay on the account); not confirmed, nothing changes
+ * (REQ-ASYNC-011.A3, A4, REQ-WEBB-003.A5). Without synced data it signs out without asking and removes nothing. The
+ * desktop app keeps its saved values. Returns whether it signed out (the browser version's page then reloads without
+ * the removed values).
  */
 export async function signOutOfHub(confirm: () => Promise<boolean>): Promise<boolean> {
-  if (!isHubWeb()) {
+  const synced = isHubWeb() ? syncedDataKeys() : [];
+  if (!synced.includes("ot:sync:state")) {
+    if (isHubWeb()) stop({ kind: "signed-out" });
     await hubSignOut();
     return true;
   }

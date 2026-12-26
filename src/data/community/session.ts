@@ -10,7 +10,7 @@
  */
 import { createSignal } from "solid-js";
 import { COMMUNITY_ENABLED, CommunityError, SITE, SITE_BASE, api, setUnauthorizedHandler, type Me } from "./api";
-import { hasScope, hubSession, hubSignIn, hubSignOut, initHubSession, onHubSessionChange, HUB_CANCELLED } from "../hub/session";
+import { hasScope, hubSession, hubSignIn, initHubSession, onHubSessionChange, HUB_CANCELLED } from "../hub/session";
 
 export type Access = "signed-out" | "no-community" | "member";
 
@@ -113,6 +113,7 @@ export async function signOut(): Promise<void> {
     setSiteAccess("signed-out");
     return;
   }
-  await hubSignOut();
-  setMe(null);
+  // The app's one hub sign-out flow: it asks first when synced data would leave the browser (REQ-WEBB-003.A5).
+  const { signOutFromHub } = await import("../../window/shell/hub-sign-out");
+  if (await signOutFromHub()) setMe(null);
 }
