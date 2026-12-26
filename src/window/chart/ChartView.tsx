@@ -92,6 +92,7 @@ import { createTradingLines } from "./view/trading-lines";
 import { createStrategyMarks } from "./view/strategy-marks";
 import { BlbrOverlay, setBlbrLegend } from "../blbr/blbr-overlay";
 import { blbrShown } from "../blbr/blbr-shown";
+import { singleStock } from "../../data/spread-symbol";
 import { createLegend } from "./view/legend";
 import { createFutureAxis } from "./view/future-axis";
 import { createSeries } from "./view/series";
@@ -634,6 +635,14 @@ export function ChartView(props: ChartViewProps) {
     const sync = () => {
       const chart = cx.chart;
       if (!chart || !cx.series || cx.swapping) return;
+      // A formula is no single stock: no BL/BR marks (specs/upstream-sync.md REQ-UPS-018.A3).
+      if (!singleStock(fullSymbol())) {
+        overlay?.destroy();
+        overlay = null;
+        key = "";
+        setBlbrLegend(paneId, null);
+        return;
+      }
       if (overlay?.chart !== chart) {
         overlay?.destroy();
         overlay = new BlbrOverlay(chart);
