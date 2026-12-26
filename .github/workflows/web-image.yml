@@ -76,6 +76,12 @@ jobs:
         working-directory: opentrader/src-tauri
         run: cargo test --lib export_bindings
 
+      # With community on, it must be the hub's (<hub>/community), never upstream's server (specs/hub-sign-in.md
+      # REQ-HSI-010).
+      - name: Check the community settings
+        working-directory: opentrader
+        run: node scripts/check-community-env.mjs
+
       - name: Build the web frontend
         working-directory: opentrader
         run: npm run build:web

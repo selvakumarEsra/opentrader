@@ -185,6 +185,13 @@ jobs:
         working-directory: opentrader/src-tauri
         run: cargo test --lib export_bindings
 
+      # With community on, it must be the hub's (<hub>/community), never upstream's server (specs/hub-sign-in.md
+      # REQ-HSI-010): the build stops here otherwise.
+      - name: Check the community settings
+        working-directory: opentrader
+        shell: bash
+        run: node scripts/check-community-env.mjs
+
       # Builds the SolidJS frontend (beforeBuildCommand) then the Tauri bundles.
       # With a tag, tauri-action uploads the installers and latest.json to the
       # draft release. On a manual run releaseId is empty, so it only builds.
