@@ -125,6 +125,12 @@ function applyRemoteChange(payload: ChangePayload): void {
   notifyExternal(key, value);
 }
 
+/** @internal A key's new value written by another window (null: removed), as this window hears it: tests stand in for
+ *  that window with it. The value must already be in the shared storage (browser build) or is taken as told (store). */
+export function applyOtherWindowChange(key: string, value: string | null): void {
+  applyRemoteChange({ key, value, from: "other-window" });
+}
+
 // ── Write coalescing ────────────────────────────────────────────────────────
 // `mem` updates synchronously (reads stay instant), but the durable store write
 // and the cross-window broadcast are coalesced behind a short trailing debounce

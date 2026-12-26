@@ -18,6 +18,11 @@ vi.stubGlobal("localStorage", {
 });
 vi.mock("../../../components/Dialogs", () => ({ showConfirm: vi.fn() }));
 const kv = await import("../../../data/kv");
+/** Another window (or computer) saves `value` under `key`: stored, and heard here. */
+const otherWindow = (key: string, value: string) => {
+  stored.set(key, value);
+  kv.applyOtherWindowChange(key, value);
+};
 const store = await import("../../../data/layout-store");
 const { loadDrawings } = await import("../../drawings/persistence");
 const { createSavedLayouts } = await import("../saved-layouts");
@@ -50,7 +55,7 @@ function setup(saved: PaneChart = pane) {
     const l = theirs.find((x) => x.id === layout.id)!;
     change(l.snapshot as ReturnType<typeof savedNow>);
     l.updatedAt += 60_000;
-    kv.applyFromSync("ot:layouts", JSON.stringify(theirs));
+    otherWindow("ot:layouts", JSON.stringify(theirs));
   };
   const setInterval = (interval: string) => patchActive({ panes: [{ ...tabs()[0].panes[0], interval }] });
   return { layouts, tabs, savedNow, arrives, setInterval, end: () => { offDrawings(); dispose(); } };
@@ -79,12 +84,12 @@ describe("autosave and a layout saved elsewhere", () => {
 
   it("keeps it too when a drawing of the other computer came with it", () => {
     const t = setup();
-    kv.applyFromSync(`ot:drawings:${AAPL}`, JSON.stringify([line("theirs")]));
+    otherWindow(`ot:drawings:${AAPL}`, JSON.stringify([line("theirs")]));
     t.arrives((s) => { s.panes[0].interval = "1W"; s.drawings[AAPL] = [line("theirs")]; });
     vi.advanceTimersByTime(3000);
     expect(t.savedNow().panes[0].interval).toBe("1W");
     // The layout first, the drawing after it.
-    kv.applyFromSync(`ot:drawings:${AAPL}`, JSON.stringify([line("theirs"), line("theirs2")]));
+    otherWindow(`ot:drawings:${AAPL}`, JSON.stringify([line("theirs"), line("theirs2")]));
     vi.advanceTimersByTime(3000);
     expect(t.savedNow().panes[0].interval).toBe("1W");
     t.end();
@@ -118,7 +123,7 @@ describe("autosave and a layout saved elsewhere", () => {
 
   it("still saves the chart when only its drawings changed elsewhere", () => {
     const t = setup();
-    kv.applyFromSync(`ot:drawings:${AAPL}`, JSON.stringify([line("other_window")]));
+    otherWindow(`ot:drawings:${AAPL}`, JSON.stringify([line("other_window")]));
     vi.advanceTimersByTime(3000);
     expect(t.savedNow().drawings[AAPL].map((d) => d.id)).toEqual(["other_window"]);
     t.end();
