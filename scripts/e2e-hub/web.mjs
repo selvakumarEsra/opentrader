@@ -12,9 +12,21 @@
  *
  * Run by run.sh (which brings the hub up and down); on its own:
  *   node scripts/e2e-hub/web.mjs   with E2E_SERVER_BIN, E2E_WORK and the stack's defaults (ports 25088/25089/...)
+ *
+ * Container mode (E2E_WEB_IMAGE=<image>, e.g. opentrader-web:e2e built from src-tauri/crates/server/Dockerfile): the
+ * server is that image in a container `ot-e2e-web-<run>` on the hub stack's Docker network (E2E_DOCKER_NETWORK,
+ * default mdh-e2e-net), with the compose file's settings: the image's own static folder, a named cache volume on
+ * /data, metrics on 0.0.0.0:9467, its ports published on 127.0.0.1 only. The hub's binaries run on this computer: the
+ * container reaches the gateway's Market API over the network at E2E_HUB_HOST (default host.docker.internal), as the
+ * hub's `http://gateway:8089`. The hub's public origin (OPENTRADER_HUB_URL) must be the portal's issuer, which the
+ * e2e stack sets to http://127.0.0.1:25088, and the same address for the browser and the server, as a public DNS name
+ * is in production: a forwarder container `ot-e2e-web-<run>-hub` (alpine + socat) in the server container's network
+ * namespace makes that address reach the portal. The image's user, allocator setting, ports and the compose health
+ * check are checked too. The containers, the volume and the log (kept as web-server.log in E2E_WORK) are removed at
+ * the end.
  * Exit status 0 when every check passed.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -38,6 +50,15 @@ const METRICS_PORT = Number(env("E2E_WEB_METRICS_PORT", "25481"));
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const WORK = env("E2E_WORK", fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "ot-e2e-")));
 const SERVER_BIN = env("E2E_SERVER_BIN", path.join(ROOT, "src-tauri/target/release/opentrader-server"));
+const IMAGE = env("E2E_WEB_IMAGE", "");
+/**
+ * The OpenTrader gateway's token for US listings (OT_GATEWAY_TOKEN; OPENTRADER_GATEWAY_TOKEN also read): handed to the
+ * server through the environment only, never written or printed. With it, /api/health is expected to answer 200 and
+ * the "us" checks run against the real gateway.
+ */
+const GATEWAY_TOKEN = process.env.OT_GATEWAY_TOKEN || process.env.OPENTRADER_GATEWAY_TOKEN || "";
+const DOCKER_NETWORK = env("E2E_DOCKER_NETWORK", "mdh-e2e-net");
+const HUB_HOST = env("E2E_HUB_HOST", "host.docker.internal");
 const STATIC_DIR = env("E2E_STATIC_DIR", path.join(ROOT, "dist-web"));
 const RUN = crypto.randomBytes(3).toString("hex");
 
@@ -238,7 +259,78 @@ async function chCount(q) {
 
 // ── the web server ──
 let server = null;
+const CONTAINER = `ot-e2e-web-${RUN}`;
+const VOLUME = `ot-e2e-web-cache-${RUN}`;
+const FORWARDER = `${CONTAINER}-hub`;
+function docker(args, opts = {}) {
+  const r = spawnSync("docker", args, { encoding: "utf8", ...opts });
+  return { status: r.status, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
+}
+
+/** The server as the image in a container, with the hub compose file's settings (container mode). */
+async function startContainer(hubToken) {
+  const e = {
+    OPENTRADER_BIND: "0.0.0.0:8080",
+    OPENTRADER_PUBLIC_URL: PUBLIC,
+    OPENTRADER_ALLOWED_ORIGINS: PUBLIC,
+    OPENTRADER_HUB_URL: PORTAL,
+    OPENTRADER_OAUTH_CLIENT_ID: "opentrader-web",
+    OPENTRADER_SESSION_KEY: crypto.randomBytes(32).toString("hex"),
+    OPENTRADER_HUB_MARKET_URL: GATEWAY.replace("127.0.0.1", HUB_HOST),
+    OPENTRADER_HUB_TOKEN: hubToken,
+    OPENTRADER_METRICS_BIND: "0.0.0.0:9467",
+    OPENTRADER_CACHE_DIR: "/data/cache",
+    OPENTRADER_CACHE_MB: "2000",
+    TZ: "Asia/Kolkata",
+  };
+  // Values go through this process's environment (`-e NAME` without a value), never on the command line.
+  const names = Object.keys(e);
+  if (GATEWAY_TOKEN) names.push("OPENTRADER_GATEWAY_TOKEN");
+  const args = ["run", "-d", "--name", CONTAINER, "--network", DOCKER_NETWORK, "--add-host", `${HUB_HOST}:host-gateway`,
+    "-p", `127.0.0.1:${PORT}:8080`, "-p", `127.0.0.1:${METRICS_PORT}:9467`, "-v", `${VOLUME}:/data`, "--memory", "1g",
+    ...names.flatMap((n) => ["-e", n]), IMAGE];
+  const env = { ...process.env, ...e, OPENTRADER_GATEWAY_TOKEN: GATEWAY_TOKEN };
+  if (!GATEWAY_TOKEN) delete env.OPENTRADER_GATEWAY_TOKEN;
+  const r = docker(args, { env });
+  if (r.status !== 0) throw new Error(`docker run ${IMAGE}: ${r.err}`);
+  server = { kill: stopContainer };
+  // The hub's public origin, 127.0.0.1:<portal port> in this stack, inside the server's network namespace.
+  const hub = new URL(PORTAL);
+  const f = docker(["run", "-d", "--name", FORWARDER, "--network", `container:${CONTAINER}`, "alpine:3.20", "sh", "-c",
+    `apk add --no-cache socat >/dev/null && exec socat TCP-LISTEN:${hub.port},bind=127.0.0.1,fork,reuseaddr TCP:${HUB_HOST}:${hub.port}`]);
+  if (f.status !== 0) throw new Error(`the hub forwarder: ${f.err}`);
+  const fwd = await eventually(60_000, async () =>
+    docker(["exec", CONTAINER, "bash", "-c", `exec 3<>/dev/tcp/127.0.0.1/${hub.port}`]).status === 0);
+  if (!fwd) throw new Error(`the hub forwarder did not start: ${docker(["logs", FORWARDER]).err.slice(-1000)}`);
+  const up = await eventually(60_000, async () => (await fetch(`${LOCAL}/api/health`).catch(() => null)) !== null);
+  if (!up) throw new Error(`the web container did not start: ${docker(["logs", CONTAINER]).err.slice(-2000)}`);
+}
+
+function stopContainer() {
+  const logs = docker(["logs", CONTAINER]);
+  fs.writeFileSync(path.join(WORK, "web-server.log"), `${logs.out}\n${logs.err}\n`);
+  docker(["rm", "-f", FORWARDER]);
+  docker(["rm", "-f", "-v", CONTAINER]);
+  docker(["volume", "rm", "-f", VOLUME]);
+}
+
+/** The image as the hub deploys it (REQ-WEBB-015, the compose file's health check and ports; container mode). */
+function checkImage() {
+  const cfg = JSON.parse(docker(["image", "inspect", IMAGE, "-f", "{{json .Config}}"]).out || "{}");
+  check(cfg.User && cfg.User !== "root" && cfg.User !== "0", "the image runs as an unprivileged user", cfg.User);
+  check((cfg.Env ?? []).includes("MALLOC_ARENA_MAX=2"), "the image limits the allocator to two pools", cfg.Env);
+  const ports = Object.keys(cfg.ExposedPorts ?? {}).sort();
+  check(JSON.stringify(ports) === JSON.stringify(["8080/tcp", "9467/tcp"]), "the image exposes 8080 (the compose file's target) and 9467 (metrics)", ports);
+  const id = docker(["exec", CONTAINER, "id", "-u"]).out;
+  check(id !== "" && id !== "0", "the server process is not root", id);
+  // The compose file's health check, run as the hub runs it.
+  const hc = docker(["exec", CONTAINER, "bash", "-c",
+    "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/health HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]);
+  check((hc.status === 0) === !!GATEWAY_TOKEN, `the compose health check ${GATEWAY_TOKEN ? "passes" : "fails without the gateway token"}`, hc.status);
+}
+
 async function startServer(hubToken) {
+  if (IMAGE) return startContainer(hubToken);
   const cache = path.join(WORK, "web-cache");
   fs.mkdirSync(cache, { recursive: true });
   const e = {
@@ -258,17 +350,85 @@ async function startServer(hubToken) {
     TZ: "Asia/Kolkata",
   };
   // US listings need the OpenTrader gateway's token, which this run does not have unless the caller sets it.
-  if (!process.env.OPENTRADER_GATEWAY_TOKEN) delete e.OPENTRADER_GATEWAY_TOKEN;
+  if (GATEWAY_TOKEN) e.OPENTRADER_GATEWAY_TOKEN = GATEWAY_TOKEN;
+  else delete e.OPENTRADER_GATEWAY_TOKEN;
   const log = fs.openSync(path.join(WORK, "web-server.log"), "a");
   server = spawn(SERVER_BIN, [], { env: e, stdio: ["ignore", log, log] });
   const up = await eventually(30_000, async () => (await fetch(`${LOCAL}/api/health`).catch(() => null)) !== null);
   if (!up) throw new Error(`the web server did not start (see ${path.join(WORK, "web-server.log")})`);
 }
 
+// ── US listings through the real OpenTrader gateway (only with OT_GATEWAY_TOKEN) ──
+/** What the server printed so far. */
+function serverLog() {
+  if (IMAGE) {
+    const r = docker(["logs", CONTAINER]);
+    return `${r.out}\n${r.err}`;
+  }
+  try {
+    return fs.readFileSync(path.join(WORK, "web-server.log"), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+async function usListings(A) {
+  area = "us";
+  const SYM = "AAPL";
+  const leaks = [];
+  const call = async (command, args) => {
+    const r = await A.b.api("POST", `/api/invoke/${command}`, args);
+    if (r.text.includes(GATEWAY_TOKEN)) leaks.push(command);
+    return r;
+  };
+  const st = (r) => `${r.status} ${r.text.slice(0, 200)}`;
+  const s = await call("search_tickers", { query: SYM });
+  const hits = Array.isArray(s.data) ? s.data : [];
+  check(s.status === 200 && hits.some((h) => h.ticker === SYM), `search ${SYM}`, st(s));
+  const info = await call("get_ticker_info", { symbol: SYM });
+  check(info.status === 200 && /apple/i.test(info.data?.name ?? ""), `ticker details of ${SYM}`, st(info));
+  const daily = await call("get_daily_history", { symbol: SYM, days: 30, adjusted: true });
+  check(daily.status === 200 && (daily.data?.bars?.length ?? 0) >= 10, "daily bars", st(daily));
+  for (const m of [1, 5, 60]) {
+    const r = await call("get_minute_history", { symbol: SYM, days: 5, intervalMin: m, adjusted: true });
+    const bars = r.data?.bars ?? [];
+    check(r.status === 200 && bars.length > 0 && bars.every((b, i) => i === 0 || bars[i - 1].time < b.time), `${m}-minute bars`, st(r));
+  }
+  const snap = await call("get_ticker_snapshot", { symbol: SYM });
+  check(snap.status === 200 && snap.data?.last > 0, "snapshot with a last price", st(snap));
+
+  // The market stream: a page's events socket, a chart and a watchlist of AAPL. The server subscribes the gateway's
+  // bar and level 1 quote channels, never a TRADES one (REQ-UPS-015).
+  const client = `ot-e2e-us-${RUN}`;
+  const w = wsOpen(A.b, `/api/events?client=${client}`);
+  await eventually(10_000, async () => w.opened);
+  check(w.opened, "the events socket opens", w.closed);
+  const sub = (command, args) => A.b.req("POST", `${PUBLIC}/api/invoke/${command}`, { json: args, headers: { origin: PUBLIC, "x-opentrader-client": client } });
+  const c = await sub("set_chart_subscription", { pane: "us-1", symbol: SYM });
+  check(c.status === 200, "chart subscription of AAPL", st(c));
+  const wl = await sub("set_watchlist_subscription", { symbols: [SYM] });
+  check(wl.status === 200, "watchlist subscription of AAPL", st(wl));
+  const quoteSub = await eventually(30_000, async () => /\[market_stream\] -> subscribe [^\n]*quote:AAPL/.test(serverLog()));
+  const subs = serverLog().split("\n").filter((l) => l.includes("[market_stream] -> subscribe"));
+  check(quoteSub, "the server subscribes the gateway stream's quote:AAPL channel", subs.slice(-4));
+  check(subs.length > 0 && !subs.some((l) => /\btrade:/.test(l)), "no TRADES (trade:) channel subscribed", subs.slice(-4));
+  const errors = serverLog().split("\n").filter((l) => /\[market_stream\] (session error|probe)|INVALID|refused/i.test(l));
+  check(errors.length === 0, "the stream session raised no error", errors.slice(-4));
+  const tier = await eventually(20_000, async () => w.messages.find((m) => typeof m === "object" && JSON.stringify(m).includes("tier")));
+  check(tier, "the page is told the stream's tier", w.messages.slice(-5).map((m) => JSON.stringify(m).slice(0, 160)));
+  w.ws.close();
+  if (IMAGE) {
+    // REQ-WEBB-015.A2: the unprivileged server writes its cache on the named volume.
+    const n = Number(docker(["exec", CONTAINER, "sh", "-c", "find /data/cache -type f | wc -l"]).out);
+    check(n > 0, "the container writes cache files on its volume", n);
+  }
+  check(leaks.length === 0 && !serverLog().includes(GATEWAY_TOKEN), "the gateway token is in no answer nor the server's log", leaks);
+}
+
 // ── the run ──
 async function main() {
-  if (!fs.existsSync(SERVER_BIN)) throw new Error(`no server binary at ${SERVER_BIN} (cargo build --release -p opentrader-server)`);
-  if (!fs.existsSync(path.join(STATIC_DIR, "index.html"))) throw new Error(`no built web app in ${STATIC_DIR} (npm run build:web)`);
+  if (!IMAGE && !fs.existsSync(SERVER_BIN)) throw new Error(`no server binary at ${SERVER_BIN} (cargo build --release -p opentrader-server)`);
+  if (!IMAGE && !fs.existsSync(path.join(STATIC_DIR, "index.html"))) throw new Error(`no built web app in ${STATIC_DIR} (npm run build:web)`);
   const admin = await adminSession();
   const alice = await user(admin, "alice", ["sync:rw", "community:rw", "stream:rt", "web"]);
   const bob = await user(admin, "bob", ["sync:rw", "community:rw", "web"]);
@@ -287,11 +447,15 @@ async function main() {
   {
     const h = await fetch(`${LOCAL}/api/health`);
     const body = await h.text();
-    if (process.env.OPENTRADER_GATEWAY_TOKEN) check(h.status === 200, "health 200 with every setting", body);
+    if (GATEWAY_TOKEN) check(h.status === 200, "health 200 with every setting", body);
     else check(h.status === 503 && body.trim() === "missing: OpenTrader gateway token", "health names only the gateway token (not set in this run)", `${h.status} ${body}`);
     const m = await fetch(`http://127.0.0.1:${METRICS_PORT}/metrics`).then((r) => r.text()).catch(() => "");
     check(m.includes("opentrader"), "metrics on their own listener", m.slice(0, 200));
     check((await fetch(`${LOCAL}/metrics`, { redirect: "manual" })).status !== 200, "no metrics on the public port");
+  }
+  if (IMAGE) {
+    area = "image";
+    checkImage();
   }
 
   area = "sign-in";
@@ -344,6 +508,8 @@ async function main() {
     check(sn.status === 200, "get_ticker_snapshot NSE:RELIANCE", st(sn));
     check((await A.b.api("POST", "/api/invoke/hub_use_market", { address: "https://evil.example", token: "x" })).status === 403, "data-source commands refused");
   }
+
+  if (GATEWAY_TOKEN) await usListings(A);
 
   area = "screener";
   {

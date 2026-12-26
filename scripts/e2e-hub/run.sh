@@ -11,6 +11,12 @@
 #   E2E_WORK         scratch folder (default: a new temporary one, removed at the end)
 #   E2E_KEEP=1       leave the stack running and the scratch folder in place
 #   E2E_BUILD=1      rebuild the server binary and the web app even when built
+#   E2E_WEB_IMAGE    the web server as this image in a container (e.g. opentrader-web:e2e, built from
+#                    src-tauri/crates/server/Dockerfile) instead of the binary; needs MDH_E2E_NATIVE=0 (the hub's
+#                    Docker network). See README.md.
+#   OT_GATEWAY_TOKEN the OpenTrader gateway's token: US listings checked too (the web server's against the real gateway,
+#                    and the desktop crate's gated test). Passed through the environment only; cargo never sees it
+#                    under the name build.rs would compile in.
 set -euo pipefail
 FORK=$(cd "$(dirname "$0")/../.." && pwd)
 HUB=${MDH_HUB_DIR:-$(cd "$FORK/../.." && pwd)/market-data-hub-supertrader}
@@ -27,11 +33,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ ${E2E_BUILD:-0} == 1 || ! -x $FORK/src-tauri/target/release/opentrader-server ]]; then
+if [[ -n ${E2E_WEB_IMAGE:-} ]]; then
+  [[ $MDH_E2E_NATIVE == 0 ]] || { echo "e2e-hub: E2E_WEB_IMAGE needs MDH_E2E_NATIVE=0 (the hub's Docker network)" >&2; exit 2; }
+  docker image inspect "$E2E_WEB_IMAGE" >/dev/null 2>&1 || { echo "e2e-hub: no image $E2E_WEB_IMAGE (docker build -f src-tauri/crates/server/Dockerfile -t $E2E_WEB_IMAGE .)" >&2; exit 2; }
+elif [[ ${E2E_BUILD:-0} == 1 || ! -x $FORK/src-tauri/target/release/opentrader-server ]]; then
   log "building the web server"
-  (cd "$FORK/src-tauri" && cargo build --release -p opentrader-server)
+  (cd "$FORK/src-tauri" && env -u OPENTRADER_GATEWAY_TOKEN cargo build --release -p opentrader-server)
 fi
-if [[ ${E2E_BUILD:-0} == 1 || ! -f $FORK/dist-web/index.html ]]; then
+if [[ -z ${E2E_WEB_IMAGE:-} ]] && [[ ${E2E_BUILD:-0} == 1 || ! -f $FORK/dist-web/index.html ]]; then
   log "building the web app"
   (cd "$FORK" && npm run build:web)
 fi
@@ -48,9 +57,13 @@ if [[ -f $WORK/desktop-user.json ]]; then
   user=$(node -p "require('$WORK/desktop-user.json').email")
   pass=$(node -p "require('$WORK/desktop-user.json').password")
   (cd "$FORK/src-tauri" && OPENTRADER_E2E_HUB=http://127.0.0.1:25088 OPENTRADER_E2E_USER=$user OPENTRADER_E2E_PASSWORD=$pass \
-    OPENTRADER_E2E_NATS=127.0.0.1:25422 cargo test --lib hub_e2e -- --ignored --nocapture) || status=1
+    OPENTRADER_E2E_NATS=127.0.0.1:25422 env -u OPENTRADER_GATEWAY_TOKEN cargo test --lib hub_e2e -- --ignored --nocapture) || status=1
 else
   log "desktop: skipped (the web run made no user)"; status=1
+fi
+if [[ -n ${OT_GATEWAY_TOKEN:-} ]]; then
+  log "desktop: US listings through the real gateway"
+  (cd "$FORK/src-tauri" && env -u OPENTRADER_GATEWAY_TOKEN cargo test -p opentrader-core --lib gateway_us_e2e -- --ignored --nocapture) || status=1
 fi
 [[ $status == 0 ]] && log "all green" || log "FAILED"
 exit $status

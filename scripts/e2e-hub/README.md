@@ -28,5 +28,37 @@ scripts/e2e-hub/run.sh                     # needs: the hub checkout beside this
                                            # Postgres 18 binaries (PG_BIN), clickhouse, nats-server, Node, cargo
 ```
 
-Not covered: US listings (the OpenTrader gateway's token is not part of the run; set `OPENTRADER_GATEWAY_TOKEN` to
-include it, and `/api/health` is then expected to answer 200), and the desktop app's windows (no GUI).
+## The image in a container
+
+```sh
+docker build -f src-tauri/crates/server/Dockerfile -t opentrader-web:e2e .    # after npm run build:web
+MDH_E2E_NATIVE=0 E2E_WEB_IMAGE=opentrader-web:e2e scripts/e2e-hub/run.sh
+```
+
+The hub's stores in Docker (its `mdh-e2e-net` network), and the web server as the image in a container
+`ot-e2e-web-<run>` on that network, with the settings of the hub's compose file (the image's static folder, a named
+cache volume on `/data`, metrics on `0.0.0.0:9467`, ports published on 127.0.0.1). It reaches the gateway's Market API
+at `host.docker.internal` (the hub's binaries run on this computer), as `http://gateway:8089` in production. The hub's
+public origin must equal the portal's issuer (`http://127.0.0.1:25088` in this stack) for the browser and the server
+alike: a forwarder container (`alpine:3.20` + socat) in the server container's network namespace makes it reach the
+portal. Five more checks: the image's user, allocator setting and ports, the server process not root, and the compose
+file's health check. Containers and volume are removed at the end.
+
+## US listings
+
+```sh
+OT_GATEWAY_TOKEN=... scripts/e2e-hub/run.sh       # with or without the container mode
+```
+
+With the OpenTrader gateway's token, `/api/health` is expected to answer 200 (and the compose health check to pass),
+and the web server's US listings are checked against the real gateway as alice: search, ticker details of AAPL, daily,
+1-, 5- and 60-minute bars, the snapshot, the events socket with a chart and a watchlist of AAPL — the server subscribes
+the stream's `quote:AAPL` and bar channels and no `trade:` channel (REQ-UPS-015) — and the token in no answer nor the
+server's log. Then the desktop crate's gated test (`src-tauri/crates/core/src/data/gateway_us_e2e.rs`) runs the same
+against the gateway: `OT_GATEWAY_TOKEN=... cargo test -p opentrader-core --lib gateway_us_e2e -- --ignored`.
+
+The token goes only through the environment: the server gets it as `OPENTRADER_GATEWAY_TOKEN` (`-e NAME` without a
+value for the container), and cargo always runs without that name, which build.rs would compile into the binary. An
+install's token (`oti1.…`) given as the server's token is used as is: the server registers no new install with it.
+
+Not covered: the desktop app's windows (no GUI).
