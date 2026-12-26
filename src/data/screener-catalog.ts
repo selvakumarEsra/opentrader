@@ -442,7 +442,7 @@ export const COLUMNS: ColumnDef[] = [
   { id: "Segment", title: "Segment", short: "Segment", category: "securityInfo", align: "left", fmt: "text", width: 80, field: "segment", markets: ["IN"],
     filter: { type: "CheckboxGroup", options: [["NSE", "NSE"], ["BSE", "BSE"], ["SME", "SME"]], dataLabels: true } },
   { id: "Instrument", title: "Instrument", short: "Instrument", category: "securityInfo", align: "left", fmt: "text", width: 120, field: "instrument", markets: ["IN"],
-    filter: { type: "CheckboxGroup", options: [["equity", "Equity"], ["etf", "ETF"], ["bond", "Bond / debenture"], ["reit", "REIT / InvIT"]], sense: "security" } },
+    filter: { type: "CheckboxGroup", options: [["equity", "Equity"], ["etf", "ETF"], ["bond", "Bond / debenture"], ["reit", "REIT / InvIT"], ["index", "Index"]], sense: "security" } },
   { id: "Sector", title: "Sector", short: "Sector", category: "securityInfo", align: "left", fmt: "text", width: 175, field: "sector", filter: { type: "CheckboxGroup", options: "data" } },
   { id: "Industry", title: "Industry", short: "Industry", category: "securityInfo", align: "left", fmt: "text", width: 200, field: "industry", filter: { type: "CheckboxGroup", options: "data" } },
   { id: "Exchange", title: "Exchange", short: "Exchange", category: "securityInfo", align: "left", fmt: "text", width: 99, field: "exchange" },

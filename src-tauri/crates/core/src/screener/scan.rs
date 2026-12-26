@@ -267,6 +267,14 @@ fn cmp_vals(a: Option<Val>, b: Option<Val>) -> Ordering {
     }
 }
 
+/// Tickers in order of their symbol without the exchange (`BSE:ABB` beside `NSE:ABB`), then of the whole ticker.
+fn ticker_order(a: &str, b: &str) -> std::cmp::Ordering {
+    fn bare(t: &str) -> &str {
+        t.rsplit_once(':').map_or(t, |(_, s)| s)
+    }
+    bare(a).cmp(bare(b)).then_with(|| a.cmp(b))
+}
+
 /// The request's own mistakes (an unknown field, a wrong operand) are invalid input.
 pub fn run(t: &Table, req: &ScanRequest) -> crate::error::Result<ScanResult> {
     use crate::error::Error;
@@ -287,8 +295,9 @@ pub fn run(t: &Table, req: &ScanRequest) -> crate::error::Result<ScanResult> {
         .collect();
 
     // Ticker order unless a field sort is asked; rows without a value go last
-    // in both directions, ties keep ticker order.
-    hits.sort_by(|a, b| a.m.ticker.cmp(&b.m.ticker));
+    // in both directions, ties keep ticker order. The order is the ticker's without its exchange, so a company's
+    // `NSE:` and `BSE:` rows sit together (REQ-SCREEN-MKT-012).
+    hits.sort_by(|a, b| ticker_order(&a.m.ticker, &b.m.ticker));
     if let Some(sort) = &req.sort {
         let desc = sort.sort_order == SortOrder::Desc;
         if sort.sort_by == "name" || sort.sort_by == "ticker-view-sort" {
@@ -481,6 +490,17 @@ mod tests {
             assert_eq!(num(0, i), *w, "{}", fields[i]);
             assert_eq!(num(1, i), None, "{} without feed values", fields[i]);
         }
+    }
+
+    // specs/screener-plugin-markets.md REQ-SCREEN-MKT-012.A2
+    #[test]
+    fn sorting_by_ticker_ignores_the_exchange() {
+        let mut v = vec!["NSE:ACC", "NSE:ABB", "BSE:ACC", "BSE:ABB", "BSE:7SEASL"];
+        v.sort_by(|a, b| ticker_order(a, b));
+        assert_eq!(v, vec!["BSE:7SEASL", "BSE:ABB", "NSE:ABB", "BSE:ACC", "NSE:ACC"]);
+        let mut us = vec!["MSFT", "AAPL", "AA"];
+        us.sort_by(|a, b| ticker_order(a, b));
+        assert_eq!(us, vec!["AA", "AAPL", "MSFT"]);
     }
 
     #[test]

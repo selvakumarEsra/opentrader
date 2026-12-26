@@ -274,6 +274,10 @@ const STATE: &[(&str, Step)] = &[
     ("sector", Step::Text),
     ("industry", Step::Text),
     ("indexes", Step::List),
+    // India's own (REQ-SCREEN-MKT-009 to 011): served by the hub's India state, not by the US state.
+    ("segment", Step::Text),
+    ("instrument", Step::Text),
+    ("amfi_category", Step::Text),
     ("dividends_yield_current", Step::Daily),
     ("beta_1_year", Step::Daily),
     ("beta_3_year", Step::Daily),
@@ -359,6 +363,7 @@ const STATE_OPTIONAL: &[&str] = &[
     "Mom_14", "AO", "CCI20", "Stoch.K", "Stoch.D", "Stoch.K_14_1_3", "Stoch.D_14_1_3", "Volatility.W", "Volatility.M",
     "volume|1W", "volume|1M", "Value.Traded|1W", "Value.Traded|1M", "candlestick_patterns", "volume_change",
     "volume_change_abs", "blbr.signed", "blbr.count", "blbr.bars_ago", "blbr.bull", "blbr.bear", "blbr.bull_pct", "blbr.bear_pct",
+    "segment", "instrument", "amfi_category",
 ];
 
 /// The state key whose presence offers an optional field.

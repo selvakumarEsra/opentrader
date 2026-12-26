@@ -46,7 +46,9 @@ pub async fn get_symbol_session(app: AppHandle, provider: State<'_, Provider>, s
 #[specta::specta]
 pub async fn get_ticker_snapshot(app: AppHandle, provider: State<'_, Provider>, symbol: String) -> Result<Snapshot, String> {
     if let Some(r) = plugin::route(&app, &symbol) {
-        return plugin::snapshot(&app, &r).await;
+        if let Some(done) = hub::plugin_snapshot_first(plugin::snapshot(&app, &r), hub::route(&app, &symbol).is_some()).await {
+            return done;
+        }
     }
     if let Some(h) = hub::route(&app, &symbol) {
         return hub::snapshot(&h).await;

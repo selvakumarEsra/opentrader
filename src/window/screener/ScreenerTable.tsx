@@ -37,6 +37,7 @@ import { CategoryMenu } from "./CategoryMenu";
 import { EditorHeader } from "./FilterEditor";
 import { PopDivider, PopItem, Popover } from "./Popover";
 import { isRtl } from "../../components/reading-direction";
+import { bareTicker } from "../../data/script-screen";
 
 // Column widths: the reference app sizes its table columns to their content. Here a column
 // starts at its catalog width, widened so the header title fits on one line
@@ -340,6 +341,8 @@ export function ScreenerTable(props: Props) {
             {(i) => {
               const row = () => props.ctl.row(i);
               const ticker = () => row()?.s ?? "";
+              /** Shown as the US market's rows are: the bare ticker, without its exchange (`BSE:7SEASL` reads `7SEASL`). */
+              const shown = () => bareTicker(ticker());
               const flag = () => (ticker() ? props.flagOf(ticker()) : null);
               const desc = () => extra(row(), "description");
               /** The name (or, with names hidden, the ticker) opens the company page instead of the chart. */
@@ -366,7 +369,7 @@ export function ScreenerTable(props: Props) {
                           )}
                         </Show>
                         <Show when={screenerSettings().showLogo}>
-                          <span class="ot-ticker-logo ot-ticker-logo--md scr-row-logo" aria-hidden="true">{ticker().charAt(0)}</span>
+                          <span class="ot-ticker-logo ot-ticker-logo--md scr-row-logo" aria-hidden="true">{shown().charAt(0)}</span>
                         </Show>
                         <Show when={screenerSettings().showSymbol}>
                           <span
@@ -376,7 +379,7 @@ export function ScreenerTable(props: Props) {
                             title={desc() ? `${ticker()} − ${desc()}` : ticker()}
                             onClick={(e) => !screenerSettings().showName && openCompany(e)}
                           >
-                            {ticker()}
+                            {shown()}
                           </span>
                         </Show>
                         <Show when={screenerSettings().showName}>
@@ -387,7 +390,7 @@ export function ScreenerTable(props: Props) {
                             title={typeof desc() === "string" ? `${ticker()} − ${desc()}` : ticker()}
                             onClick={openCompany}
                           >
-                            {desc() ?? ticker()}
+                            {desc() ?? shown()}
                           </span>
                         </Show>
                       </span>

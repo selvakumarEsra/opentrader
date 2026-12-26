@@ -48,7 +48,7 @@ function reqScreenMkt006A2() {
   expect(filterOffered(def("Segment"), "IN")).toBe(true);
   expect(filterOffered(def("Instrument"), "IN")).toBe(true);
   expect(filterOptions(def("Segment"), "IN").map(([v]) => v)).toEqual(["NSE", "BSE", "SME"]);
-  expect(filterOptions(def("Instrument"), "IN").map(([, l]) => l)).toEqual(["Equity", "ETF", "Bond / debenture", "REIT / InvIT"]);
+  expect(filterOptions(def("Instrument"), "IN").map(([, l]) => l)).toEqual(["Equity", "ETF", "Bond / debenture", "REIT / InvIT", "Index"]);
   // Picking India shows Segment and Instrument as filters of the screen, after Index, once each.
   screenerStore.setType("stock");
   screenerStore.createNew("India's filters");

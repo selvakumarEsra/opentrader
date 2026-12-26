@@ -33,8 +33,11 @@ pub async fn get_daily_history(
     adjusted: bool,
 ) -> Result<History, String> {
     // A data plugin's symbol (plugins/data.rs), here and in the commands below.
+    // A plugin that cannot answer (its broker login failed) gives way to the hub (REQ-INHUB-007), here and below.
     if let Some(r) = plugin::route(&app, &symbol) {
-        return Ok(History { bars: plugin::recent(&app, &r, Interval::day(), days).await?, partial: false });
+        if let Some(done) = hub::plugin_first(plugin::recent(&app, &r, Interval::day(), days), hub::route(&app, &symbol).is_some()).await {
+            return done.map(|bars| History { bars, partial: false });
+        }
     }
     // An Indian symbol of the owner's hub, when no plugin serves it (specs/india-hub-market.md), here and below.
     if let Some(h) = hub::route(&app, &symbol) {
@@ -60,7 +63,10 @@ pub async fn get_minute_history(
     adjusted: bool,
 ) -> Result<History, String> {
     if let Some(r) = plugin::route(&app, &symbol) {
-        return Ok(History { bars: plugin::recent(&app, &r, Interval::minutes(interval_min), days).await?, partial: false });
+        let answer = plugin::recent(&app, &r, Interval::minutes(interval_min), days);
+        if let Some(done) = hub::plugin_first(answer, hub::route(&app, &symbol).is_some()).await {
+            return done.map(|bars| History { bars, partial: false });
+        }
     }
     if let Some(h) = hub::route(&app, &symbol) {
         return Ok(History { bars: hub::recent(&h, Interval::minutes(interval_min.max(1)), days).await?, partial: false });
@@ -141,7 +147,10 @@ pub async fn get_aggregates_before(
     adjusted: bool,
 ) -> Result<Vec<Candle>, String> {
     if let Some(r) = plugin::route(&app, &symbol) {
-        return plugin::before(&app, &r, Interval::new(timespan, mult), before_sec, span_days).await;
+        let answer = plugin::before(&app, &r, Interval::new(timespan, mult), before_sec, span_days);
+        if let Some(done) = hub::plugin_first(answer, hub::route(&app, &symbol).is_some()).await {
+            return done;
+        }
     }
     if let Some(h) = hub::route(&app, &symbol) {
         return hub::before(&h, Interval::new(timespan, mult), before_sec, span_days).await;

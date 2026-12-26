@@ -9,6 +9,9 @@
  * data uses (`shares`, `f.eps_dil_ttm`, `f.book_ps_fq`). Fields the plugin does not give are unavailable.
  *
  * A market's key is `<plugin>:<market>` (`zerodha:IN`).
+ *
+ * India also reads the market data hub's India state when the hub is set (REQ-SCREEN-MKT-011): the last daily bar and
+ * the US screener's columns per listing, joined to the plugin's rows by ticker, the plugin's live quote on top.
  */
 use super::Plugins;
 use chrono::NaiveDate;
@@ -22,13 +25,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 /// How often a shown market's rows are asked for (the plugin refreshes them on its own pace).
 const POLL: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How often India's hub state is asked again (it changes once a day; a 304 costs nothing).
+const HUB_EVERY: Duration = Duration::from_secs(15 * 60);
+/// Text columns of the hub's state the rows' own reference already gives.
+const HUB_TEXT_SKIPPED: [&str; 2] = ["name", "exchange"];
 
 /// A market the enabled data plugins serve.
 #[derive(Clone, Debug, PartialEq, Serialize, specta::Type)]
@@ -103,6 +110,18 @@ struct Shown {
     status: PluginMarketStatus,
     owners: HashSet<String>,
     polling: bool,
+    /// The plugin's last answer, kept to join a newer hub state to it.
+    answer: Option<Arc<Answer>>,
+    hub: HubHeld,
+}
+
+/// India's hub state as last read (REQ-SCREEN-MKT-011).
+#[derive(Default)]
+struct HubHeld {
+    state: Option<Arc<StateFile>>,
+    etag: Option<String>,
+    asked: Option<Instant>,
+    error: Option<String>,
 }
 
 #[derive(Default)]
@@ -111,52 +130,154 @@ pub struct PluginMarkets {
     shown: Mutex<HashMap<String, Shown>>,
 }
 
-/// The screener table of an answer: every row joined at the close, its values the state's.
-pub fn table_of(version: u32, a: &Answer, today: NaiveDate) -> Table {
-    let refs: Vec<RefTicker> = a
-        .rows
+/// One row of a market's table: the plugin's, the hub's, or both joined by ticker.
+struct Line<'a> {
+    m: MarketRow,
+    name: String,
+    exchange: String,
+    kind: String,
+    /// The plugin's values, when the plugin lists the row.
+    values: Option<&'a BTreeMap<String, Option<f64>>>,
+    /// The row's index in the hub's state.
+    hub: Option<usize>,
+    /// The plugin gave the row a price: its own values win over the hub's.
+    priced: bool,
+}
+
+/// The last daily bar of the hub's listing `j`, as a quote at the close.
+fn hub_quote(h: &StateFile, j: usize, ticker: &str) -> MarketRow {
+    let n = |k: &str| h.num(k, j);
+    let last = n("close").unwrap_or(0.0);
+    let prev = n("bar.prev_close");
+    let change = n("change_abs").or_else(|| prev.map(|p| last - p)).unwrap_or(0.0);
+    MarketRow {
+        ticker: ticker.to_string(),
+        last,
+        change,
+        change_percent: n("change").unwrap_or(0.0),
+        open: n("bar.open").unwrap_or(0.0),
+        high: n("bar.high").unwrap_or(0.0),
+        low: n("bar.low").unwrap_or(0.0),
+        volume: n("bar.volume").unwrap_or(0.0),
+        prev_close: prev,
+        live: false,
+        updated_ms: n("bar.time").unwrap_or(0.0),
+        ext: Default::default(),
+    }
+}
+
+/// The screener table of an answer: every row joined at the close, its values the state's. With India's hub state
+/// (REQ-SCREEN-MKT-011), a row the plugin cannot price takes the hub's last bar, the hub's columns fill the values the
+/// plugin does not give, and a listing only the hub serves is a row too: no listing is left out.
+pub fn table_of(version: u32, a: &Answer, today: NaiveDate, hub: Option<&StateFile>) -> Table {
+    let hub_ix: HashMap<&str, usize> = hub.map(|h| h.index()).unwrap_or_default();
+    let mut lines: Vec<Line> = Vec::with_capacity(a.rows.len().max(hub.map_or(0, |h| h.tickers.len())));
+    let mut listed: HashSet<&str> = HashSet::new();
+    for r in &a.rows {
+        listed.insert(r.ticker.as_str());
+        let j = hub_ix.get(r.ticker.as_str()).copied();
+        let priced = r.price > 0.0;
+        let mut m = MarketRow {
+            ticker: r.ticker.clone(),
+            last: r.price,
+            change: r.change,
+            change_percent: r.change_percent,
+            open: r.open,
+            high: r.high,
+            low: r.low,
+            volume: r.volume,
+            prev_close: r.prev_close,
+            live: r.live,
+            updated_ms: r.time,
+            ext: Default::default(),
+        };
+        if let (Some(h), Some(j)) = (hub, j) {
+            if m.last <= 0.0 && h.num("close", j).is_some() {
+                m = hub_quote(h, j, &r.ticker);
+            }
+        }
+        lines.push(Line { m, name: r.name.clone(), exchange: r.exchange.clone(), kind: r.kind.clone(), values: Some(&r.values), hub: j, priced });
+    }
+    if let Some(h) = hub {
+        // A company's NSE listing, by ISIN: its BSE row is the second listing (Primary listing).
+        let nse: HashSet<&str> = (0..h.tickers.len()).filter(|&j| h.tickers[j].starts_with("NSE:")).filter_map(|j| h.text("isin", j)).collect();
+        for (j, t) in h.tickers.iter().enumerate() {
+            if listed.contains(t.as_str()) {
+                continue;
+            }
+            let exchange = h.text("exchange", j).map(str::to_owned).unwrap_or_else(|| t.split_once(':').map_or("", |(e, _)| e).to_string());
+            let second = exchange == "BSE" && h.text("isin", j).is_some_and(|i| nse.contains(i));
+            lines.push(Line {
+                m: hub_quote(h, j, t),
+                name: h.text("name", j).unwrap_or(t).to_string(),
+                exchange,
+                kind: if second { "secondary" } else { "stock" }.to_string(),
+                values: None,
+                hub: Some(j),
+                priced: false,
+            });
+        }
+    }
+
+    let refs: Vec<RefTicker> = lines
         .iter()
-        .map(|r| RefTicker { ticker: r.ticker.clone(), name: r.name.clone(), kind: r.kind.clone(), exchange: r.exchange.clone(), currency: a.currency.clone() })
+        .map(|l| RefTicker { ticker: l.m.ticker.clone(), name: l.name.clone(), kind: l.kind.clone(), exchange: l.exchange.clone(), currency: a.currency.clone() })
         .collect();
-    let n = a.rows.len();
+    let n = lines.len();
     let mut num: HashMap<String, Vec<Option<f64>>> = HashMap::new();
-    for (i, r) in a.rows.iter().enumerate() {
-        for (k, v) in &r.values {
+    for (i, l) in lines.iter().enumerate() {
+        for (k, v) in l.values.into_iter().flatten() {
             num.entry(k.clone()).or_insert_with(|| vec![None; n])[i] = v.filter(|v| v.is_finite());
         }
     }
-    let state = StateFile { version: STATE_VERSION, asof: today, tickers: a.rows.iter().map(|r| r.ticker.clone()).collect(), num, text: HashMap::new() };
-    let rows = a
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| Row {
-            m: MarketRow {
-                ticker: r.ticker.clone(),
-                last: r.price,
-                change: r.change,
-                change_percent: r.change_percent,
-                open: r.open,
-                high: r.high,
-                low: r.low,
-                volume: r.volume,
-                prev_close: r.prev_close,
-                live: r.live,
-                updated_ms: r.time,
-                ext: Default::default(),
-            },
-            r: Some(i),
-            st: Some(i),
-            join: Join::AtClose,
-            day: None,
-        })
-        .collect();
-    Table { version, updated_ms: a.updated, rows, refs: Arc::new(refs), state: Some(Arc::new(state)), blbr: None, complete: true }
+    let mut text: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    if let Some(h) = hub {
+        for (k, col) in &h.num {
+            let out = num.entry(k.clone()).or_insert_with(|| vec![None; n]);
+            for (i, l) in lines.iter().enumerate() {
+                let Some(v) = l.hub.and_then(|j| col.get(j).copied().flatten()).filter(|v| v.is_finite()) else { continue };
+                // A row the plugin prices keeps its own values; one it cannot price reads the hub's.
+                if out[i].is_none() || !l.priced {
+                    out[i] = Some(v);
+                }
+            }
+        }
+        for (k, col) in &h.text {
+            if HUB_TEXT_SKIPPED.contains(&k.as_str()) {
+                continue;
+            }
+            let out = text.entry(k.clone()).or_insert_with(|| vec![None; n]);
+            for (i, l) in lines.iter().enumerate() {
+                out[i] = l.hub.and_then(|j| col.get(j).cloned().flatten());
+            }
+            // REITs and InvITs are one Instrument choice (REQ-SCREEN-MKT-010).
+            if k == "instrument" {
+                out.iter_mut().flatten().filter(|v| v.as_str() == "invit").for_each(|v| *v = "reit".into());
+            }
+        }
+    }
+    // An index the hub does not serve still reads its kind and its exchange (REQ-SCREEN-MKT-010.A4).
+    for (i, l) in lines.iter().enumerate() {
+        if l.kind == "index" {
+            text.entry("instrument".into()).or_insert_with(|| vec![None; n])[i].get_or_insert_with(|| "index".into());
+            text.entry("segment".into()).or_insert_with(|| vec![None; n])[i].get_or_insert_with(|| l.exchange.clone());
+        }
+    }
+    let state = StateFile {
+        version: STATE_VERSION,
+        asof: hub.map_or(today, |h| h.asof.max(today)),
+        tickers: lines.iter().map(|l| l.m.ticker.clone()).collect(),
+        num,
+        text,
+    };
+    let rows = lines.into_iter().enumerate().map(|(i, l)| Row { m: l.m, r: Some(i), st: Some(i), join: Join::AtClose, day: None }).collect();
+    let updated = a.updated.or_else(|| hub.map(|_| chrono::Utc::now().timestamp_millis() as f64));
+    Table { version, updated_ms: updated, rows, refs: Arc::new(refs), state: Some(Arc::new(state)), blbr: None, complete: true }
 }
 
 /// The field catalog of a plugin market: a state field is available only when the plugin gives it.
 pub fn catalog_of(t: &Table) -> Vec<FieldInfo> {
-    let held = |k: &str| t.state.as_ref().is_some_and(|s| s.num.contains_key(k));
+    let held = |k: &str| t.state.as_ref().is_some_and(|s| s.num.contains_key(k) || s.text.contains_key(k));
     fields::catalog(t)
         .into_iter()
         .map(|mut f| {
@@ -206,12 +327,28 @@ fn status_of(pm: &PluginMarkets, key: &str) -> PluginMarketStatus {
     pm.shown.locked().get(key).map(|s| s.status.clone()).unwrap_or_else(|| PluginMarketStatus { key: key.into(), ..Default::default() })
 }
 
-/// Asks the market's plugin for its rows while a panel shows the market.
+/// Asks the market's plugin for its rows while a panel shows the market; India also reads the hub's state, at most
+/// every `HUB_EVERY` (REQ-SCREEN-MKT-011).
 async fn poll(app: AppHandle, market: PluginMarket) {
+    use crate::hub_market::{self, Fetched};
     let mut version = 0u32;
+    let india = market.market == "IN";
     loop {
-        let hub = app.state::<Plugins>().hub.clone();
-        let asked = hub.request(&market.plugin, "data.screen", json!({ "market": market.market }), TIMEOUT).await;
+        let plugins = app.state::<Plugins>().hub.clone();
+        let (hub_due, etag) = {
+            let pm = markets(&app);
+            let shown = pm.shown.locked();
+            let Some(s) = shown.get(&market.key) else { return };
+            (india && s.hub.asked.is_none_or(|t| t.elapsed() >= HUB_EVERY), s.hub.etag.clone())
+        };
+        let ask_hub = async {
+            if hub_due {
+                Some(hub_market::india_state(&app, etag.as_deref()).await)
+            } else {
+                None
+            }
+        };
+        let (asked, fetched) = tokio::join!(plugins.request(&market.plugin, "data.screen", json!({ "market": market.market }), TIMEOUT), ask_hub);
         let now_ms = chrono::Utc::now().timestamp_millis() as f64;
         version = version.wrapping_add(1);
         {
@@ -222,26 +359,46 @@ async fn poll(app: AppHandle, market: PluginMarket) {
                 s.polling = false;
                 return;
             }
-            match asked.map_err(|e| e.to_string()).and_then(|v| serde_json::from_value::<Answer>(v).map_err(|e| format!("{}: {e}", market.plugin_name))) {
-                Ok(a) => {
-                    let today = chrono::Utc::now().date_naive();
-                    s.table = Arc::new(table_of(version, &a, today));
-                    s.status = PluginMarketStatus {
-                        key: market.key.clone(),
-                        rows: a.rows.len() as u32,
-                        currency: a.currency.clone(),
-                        updated_ms: a.updated,
-                        status: a.status.clone(),
-                        error_ms: a.error.as_ref().map(|_| now_ms),
-                        error: a.error,
-                    };
+            match fetched {
+                None => {}
+                // The hub is not set: asked again at the next poll, so setting it takes effect at once.
+                Some(Ok(None)) => s.hub = HubHeld::default(),
+                Some(Ok(Some(Fetched::New(st, tag)))) => {
+                    s.hub = HubHeld { state: Some(Arc::new(st.state)), etag: tag, asked: Some(Instant::now()), error: None };
                 }
-                // The last rows stay (REQ-SCREEN-MKT-002.A3).
-                Err(e) => {
-                    s.status.error = Some(e);
-                    s.status.error_ms = Some(now_ms);
+                Some(Ok(Some(Fetched::Same))) => {
+                    s.hub.asked = Some(Instant::now());
+                    s.hub.error = None;
+                }
+                // The last state stays (REQ-SCREEN-MKT-011.A4).
+                Some(Err(e)) => {
+                    s.hub.asked = Some(Instant::now());
+                    s.hub.error = Some(e);
                 }
             }
+            let plugin_error = match asked.map_err(|e| e.to_string()).and_then(|v| serde_json::from_value::<Answer>(v).map_err(|e| format!("{}: {e}", market.plugin_name))) {
+                Ok(a) => {
+                    let e = a.error.clone();
+                    s.status.status = a.status.clone();
+                    s.answer = Some(Arc::new(a));
+                    e
+                }
+                // The last rows stay (REQ-SCREEN-MKT-002.A3).
+                Err(e) => Some(e),
+            };
+            let answer = s.answer.clone().unwrap_or_else(|| Arc::new(Answer { currency: if india { "INR".into() } else { String::new() }, ..Default::default() }));
+            let table = table_of(version, &answer, chrono::Utc::now().date_naive(), s.hub.state.as_deref());
+            let error = match (plugin_error, s.hub.error.clone()) {
+                (Some(p), Some(h)) => Some(format!("{p} · {h}")),
+                (p, h) => p.or(h),
+            };
+            s.status.key = market.key.clone();
+            s.status.rows = table.rows.len() as u32;
+            s.status.currency = answer.currency.clone();
+            s.status.updated_ms = table.updated_ms;
+            s.status.error_ms = error.as_ref().map(|_| now_ms);
+            s.status.error = error;
+            s.table = Arc::new(table);
         }
         let _ = PluginScreenerUpdate { key: market.key.clone(), version }.emit(&app);
         tokio::time::sleep(POLL).await;
@@ -267,6 +424,8 @@ pub fn plugin_screener_open(app: AppHandle, key: String, owner: String) -> Resul
             status: PluginMarketStatus { key: key.clone(), ..Default::default() },
             owners: HashSet::new(),
             polling: false,
+            answer: None,
+            hub: HubHeld::default(),
         });
         s.owners.insert(owner);
         !std::mem::replace(&mut s.polling, true)
@@ -337,7 +496,7 @@ mod tests {
     /// REQ-SCREEN-MKT-002: the plugin's values are read as sent; the primary listing filter keeps one row.
     #[test]
     fn a_plugin_answer_scans_like_the_market() {
-        let t = table_of(1, &answer(), NaiveDate::from_ymd_opt(2025, 11, 13).unwrap());
+        let t = table_of(1, &answer(), NaiveDate::from_ymd_opt(2025, 11, 13).unwrap(), None);
         let r = scan(&t, json!({"columns": ["name", "close", "SMA50", "market_cap_basic", "exchange", "currency"],
             "filter": [{"left": "type", "operation": "in_range", "right": ["stock"]}], "range": [0, 50]}));
         assert_eq!(r.total_count, 1);
@@ -348,12 +507,101 @@ mod tests {
     /// REQ-SCREEN-MKT-002.A2: a field the plugin does not give is unavailable and matches nothing.
     #[test]
     fn a_field_not_given_is_unavailable() {
-        let t = table_of(1, &answer(), NaiveDate::from_ymd_opt(2025, 11, 13).unwrap());
+        let t = table_of(1, &answer(), NaiveDate::from_ymd_opt(2025, 11, 13).unwrap(), None);
         let cat = catalog_of(&t);
         let avail = |id: &str| cat.iter().find(|f| f.id == id).map(|f| f.available);
         assert_eq!((avail("SMA50"), avail("SMA200"), avail("market_cap_basic"), avail("close")), (Some(true), Some(false), Some(true), Some(true)));
         let r = scan(&t, json!({"columns": ["name"], "filter": [{"left": "SMA200", "operation": "greater", "right": 0}], "range": [0, 50]}));
         assert_eq!(r.total_count, 0);
+    }
+
+    /// India's hub state: RELIANCE on NSE and BSE, an ETF only the hub lists.
+    fn hub_state() -> StateFile {
+        let tickers = vec!["NSE:RELIANCE".to_string(), "BSE:RELIANCE".to_string(), "NSE:GOLDBEES".to_string()];
+        let col = |v: [Option<f64>; 3]| v.to_vec();
+        let txt = |v: [Option<&str>; 3]| v.iter().map(|x| x.map(str::to_owned)).collect::<Vec<_>>();
+        let num = HashMap::from([
+            ("close".to_string(), col([Some(1550.0), Some(1549.0), Some(80.0)])),
+            ("bar.prev_close".to_string(), col([Some(1500.0), Some(1500.0), Some(79.0)])),
+            ("change".to_string(), col([Some(3.333), Some(3.267), Some(1.27)])),
+            ("change_abs".to_string(), col([Some(50.0), Some(49.0), Some(1.0)])),
+            ("bar.volume".to_string(), col([Some(9e6), Some(5e5), Some(1e6)])),
+            ("bar.time".to_string(), col([Some(1766514600000.0), Some(1766514600000.0), Some(1766514600000.0)])),
+            ("SMA50".to_string(), col([Some(1400.0), Some(1401.0), None])),
+            ("RSI".to_string(), col([Some(61.0), Some(60.0), Some(55.0)])),
+            ("shares".to_string(), col([Some(1.0e10), Some(1.0e10), None])),
+        ]);
+        let text = HashMap::from([
+            ("name".to_string(), txt([Some("RELIANCE INDUSTRIES"), Some("RELIANCE INDUSTRIES"), Some("NIPPON GOLD BEES")])),
+            ("exchange".to_string(), txt([Some("NSE"), Some("BSE"), Some("NSE")])),
+            ("isin".to_string(), txt([Some("INE002A01018"), Some("INE002A01018"), Some("INF204KB17I5")])),
+            ("indexes".to_string(), txt([Some("NIFTY_50,NIFTY_100"), Some("NIFTY_50,NIFTY_100"), None])),
+            ("sector".to_string(), txt([Some("Oil Gas & Consumable Fuels"), Some("Oil Gas & Consumable Fuels"), None])),
+            ("instrument".to_string(), txt([Some("equity"), Some("equity"), Some("etf")])),
+            ("segment".to_string(), txt([Some("NSE"), Some("BSE"), Some("NSE")])),
+        ]);
+        StateFile { version: STATE_VERSION, asof: NaiveDate::from_ymd_opt(2026, 12, 24).unwrap(), tickers, num, text }
+    }
+
+    /// The plugin's rows with no price (its broker login failed), plus an index the hub does not serve.
+    fn unpriced() -> Answer {
+        let row = |t: &str, kind: &str| json!({"ticker": t, "name": t, "exchange": &t[..3], "type": kind, "time": 0, "live": false,
+            "price": 0, "change": 0, "changePercent": 0, "open": 0, "high": 0, "low": 0, "volume": 0, "values": {}});
+        serde_json::from_value(json!({"currency": "INR", "error": "Kite login: no request token",
+            "rows": [row("NSE:RELIANCE", "stock"), row("BSE:RELIANCE", "secondary"), row("NSE:NIFTY_50", "index")]})).unwrap()
+    }
+
+    fn day() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 26).unwrap()
+    }
+
+    /// specs/screener-plugin-markets.md REQ-SCREEN-MKT-011.A1: rows the plugin cannot price read the hub's last bar
+    /// and columns, and the US filters work on them.
+    #[test]
+    fn the_hub_state_fills_rows_the_plugin_cannot_price() {
+        let h = hub_state();
+        let t = table_of(1, &unpriced(), day(), Some(&h));
+        let r = scan(&t, json!({"columns": ["name", "close", "change", "volume", "SMA50", "RSI", "market_cap_basic", "sector", "indexes"],
+            "filter": [{"left": "indexes", "operation": "in_range", "right": ["NIFTY_50"]}], "range": [0, 50]}));
+        assert_eq!(r.total_count, 2);
+        let d = serde_json::to_value(&r.rows[0]).unwrap();
+        assert_eq!(d["d"], json!(["BSE:RELIANCE", 1549.0, 3.267, 5e5, 1401.0, 60.0, 1549.0e10, "Oil Gas & Consumable Fuels", "NIFTY_50,NIFTY_100"]), "{d}");
+        let cat = catalog_of(&t);
+        let avail = |id: &str| cat.iter().find(|f| f.id == id).map(|f| f.available);
+        assert_eq!((avail("indexes"), avail("sector"), avail("RSI"), avail("market_cap_basic"), avail("instrument")), (Some(true), Some(true), Some(true), Some(true), Some(true)));
+    }
+
+    /// REQ-SCREEN-MKT-011.A2: a live quote keeps the plugin's price; the hub fills what the plugin does not give.
+    #[test]
+    fn a_live_quote_wins_over_the_hub() {
+        let h = hub_state();
+        let mut a = answer();
+        a.rows[0].price = 1560.0;
+        a.rows[0].values.insert("RSI".into(), Some(70.0));
+        let t = table_of(1, &a, day(), Some(&h));
+        let r = scan(&t, json!({"columns": ["name", "close", "SMA50", "RSI"], "filter": [{"left": "name", "operation": "in_range", "right": ["NSE:RELIANCE"]}], "range": [0, 50]}));
+        // SMA50 is the plugin's own (1450.5), RSI the plugin's 70; the price is the live 1,560.
+        assert_eq!(serde_json::to_value(&r.rows[0]).unwrap()["d"], json!(["NSE:RELIANCE", 1560.0, 1450.5, 70.0]));
+    }
+
+    /// REQ-SCREEN-MKT-011.A3, REQ-SCREEN-MKT-003.A1: a listing only the hub serves is a row; an index the hub does not
+    /// serve keeps the plugin's row and reads instrument Index.
+    #[test]
+    fn no_listing_is_left_out() {
+        let h = hub_state();
+        let t = table_of(1, &unpriced(), day(), Some(&h));
+        let all = scan(&t, json!({"columns": ["name", "instrument", "segment"], "filter": [], "range": [0, 50]}));
+        let rows: Vec<serde_json::Value> = all.rows.iter().map(|r| serde_json::to_value(r).unwrap()["d"].clone()).collect();
+        assert_eq!(rows, vec![
+            json!(["NSE:GOLDBEES", "etf", "NSE"]),
+            json!(["NSE:NIFTY_50", "index", "NSE"]),
+            json!(["BSE:RELIANCE", "equity", "BSE"]),
+            json!(["NSE:RELIANCE", "equity", "NSE"]),
+        ]);
+        let idx = scan(&t, json!({"columns": ["name"], "filter": [{"left": "instrument", "operation": "in_range", "right": ["index"]}], "range": [0, 50]}));
+        assert_eq!(idx.total_count, 1);
+        // Without the hub, the plugin's rows alone, as before.
+        assert_eq!(table_of(1, &unpriced(), day(), None).rows.len(), 3);
     }
 
     /// Rows with the given Trend (`blbr.signed`, none for "—"), as a plugin sends them.
@@ -368,7 +616,7 @@ mod tests {
             })
             .collect();
         let a: Answer = serde_json::from_value(json!({"currency": "INR", "updated": 1.0, "rows": rows})).unwrap();
-        table_of(1, &a, NaiveDate::from_ymd_opt(2026, 5, 14).unwrap())
+        table_of(1, &a, NaiveDate::from_ymd_opt(2026, 5, 14).unwrap(), None)
     }
 
     fn signed_of(r: &ScanResult) -> Vec<Option<f64>> {
