@@ -140,6 +140,20 @@ pub async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
             }),
         )
         .route(
+            "/v1/screener/india/state",
+            get(|headers: HeaderMap| async move {
+                // As the hub's gateway: an ETag, a 304 on a match, and the hub's clock on every answer.
+                let mut r = if headers.get("if-none-match").and_then(|v| v.to_str().ok()) == Some("\"s1\"") {
+                    StatusCode::NOT_MODIFIED.into_response()
+                } else {
+                    Json(serde_json::json!({"version": 1, "tickers": ["NSE:RELIANCE"]})).into_response()
+                };
+                r.headers_mut().insert("etag", axum::http::HeaderValue::from_static("\"s1\""));
+                r.headers_mut().insert("x-server-time", axum::http::HeaderValue::from_static("1798300000000"));
+                r
+            }),
+        )
+        .route(
             "/v1/app-events",
             post(|State(s): State<Arc<Stub>>, headers: HeaderMap, body: String| async move {
                 let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();

@@ -37,7 +37,8 @@ used by the web build.
 
 Test plan: Rust tests in `src-tauri/crates/server` against a stub hub (authorize redirect, token, userinfo, Market
 API) and a stub gateway, as upstream's server tests do (raw HTTP requests to a served instance); vitest for the page's
-switches and the old-build reload; one end-to-end run of the image against a hub in `pgtest`.
+switches and the old-build reload; one end-to-end run of the image against a hub in `pgtest`. `scripts/e2e-hub/run.sh`
+runs the server binary against the hub's e2e stack on one computer (README there).
 
 <!-- id: REQ-WEBB-001 -->
 ## The web server MUST serve no page, file or data without a hub sign-in session
@@ -559,11 +560,13 @@ implementations:
   - src-tauri/crates/server/src/main.rs:CSP
   - src-tauri/crates/server/src/invoke.rs:set_chart_subscription
   - src-tauri/crates/server/src/hub_stream.rs:stream
+  - src-tauri/crates/server/src/hub_auth.rs:PASSED_TO_PAGE
 
 verifies:
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_020_a1_a4_hub_calls_carry_the_users_token_and_stop_with_the_session
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_020_a3_indian_symbols_are_not_streamed_from_the_gateway
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_020_a3_the_stream_needs_stream_rt_after_the_sign_in_gate
+  - src-tauri/crates/server/src/hub_auth.rs:relayed_answers_keep_the_etag_the_304_and_the_hubs_clock
   - src-tauri/crates/server/src/webb_tests.rs:req_webb_002_a3_the_cookie_and_no_token_in_any_answer
 
 **Acceptance**
@@ -575,3 +578,5 @@ verifies:
 - For a user whose grant lacks `stream:rt`, the server opens no stream to the hub for that user and the page's quotes update by polling; with `stream:rt`, the server opens `/market/v1/stream/rt` with that user's token.
 <!-- id: REQ-WEBB-020.A4 -->
 - After the session ends (REQ-WEBB-003), the server makes no further hub call with that user's token, and a page call relaying a hub request answers `401`.
+<!-- id: REQ-WEBB-020.A5 -->
+- A relayed hub answer keeps the hub's `X-Server-Time` and `ETag`, and the page's `If-None-Match` reaches the hub: the India screener state asked again with its ETag answers `304` with no body.

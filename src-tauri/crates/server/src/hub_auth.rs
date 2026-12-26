@@ -62,6 +62,16 @@ const MAX_RETURN: usize = 2048;
 /// The hub paths the page may reach through `/hub/`.
 const HUB_PATHS: [&str; 5] = ["market/v1/", "v1/", "app/v1/", "community/", "oauth/userinfo"];
 
+/// The page's request headers a relayed hub call carries: its body's type, and the cached copy's ETag so the hub can
+/// answer `304` (the India screener state, REQ-ISR-012).
+static PASSED_TO_HUB: [header::HeaderName; 2] = [header::CONTENT_TYPE, header::IF_NONE_MATCH];
+
+/// The hub's answer headers passed to the page: the body's type; a refusal's wait (429, 503), which account sync and
+/// the usage events wait for (ASYNC-DOC REQ-ASYNC-014, REQ-USEC-006.A3); the ETag the page's next `If-None-Match`
+/// sends; and the hub's clock, `X-Server-Time`, which the page's clock follows (REQ-INHUB, the Market API).
+static PASSED_TO_PAGE: [header::HeaderName; 4] =
+    [header::CONTENT_TYPE, header::RETRY_AFTER, header::ETAG, header::HeaderName::from_static("x-server-time")];
+
 /// How long sessions live and how often they are re-checked (REQ-WEBB-003); shorter in the tests.
 #[derive(Clone, Copy, Debug)]
 pub struct Lifetimes {
@@ -535,12 +545,13 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
         return hub_error(StatusCode::NOT_FOUND, "not_found", "not a hub path");
     }
     let url = format!("{}/{path}", h.hub);
-    let content_type = headers.get(header::CONTENT_TYPE).cloned();
+    let passed: Vec<(header::HeaderName, HeaderValue)> =
+        PASSED_TO_HUB.iter().filter_map(|n| headers.get(n).map(|v| (n.clone(), v.clone()))).collect();
     let sent = h
         .send(&headers, |t| {
             let mut b = CLIENT.get().request(method.clone(), &url).query(&q).bearer_auth(t).body(body.clone());
-            if let Some(ct) = &content_type {
-                b = b.header(header::CONTENT_TYPE, ct);
+            for (n, v) in &passed {
+                b = b.header(n, v);
             }
             b
         })
@@ -558,22 +569,16 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
         Err(SendError::Unreachable) => return hub_error(StatusCode::BAD_GATEWAY, "unreachable", "hub not reachable"),
     };
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let ct = resp.headers().get(header::CONTENT_TYPE).cloned();
-    // A hub refusal's wait (429, 503): account sync waits for it (ASYNC-DOC REQ-ASYNC-014).
-    let retry_after = resp.headers().get(header::RETRY_AFTER).cloned();
+    let kept: Vec<(header::HeaderName, HeaderValue)> =
+        PASSED_TO_PAGE.iter().filter_map(|n| resp.headers().get(n).map(|v| (n.clone(), v.clone()))).collect();
     let bytes = match resp.bytes().await {
         Ok(b) => b,
         Err(_) => return hub_error(StatusCode::BAD_GATEWAY, "unreachable", "hub not reachable"),
     };
     let mut r = Response::new(Body::from(bytes));
     *r.status_mut() = status;
-    if let Some(ct) = ct {
-        r.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    // A hub refusal's wait (429, 503): account sync waits for it (ASYNC-DOC REQ-ASYNC-014), and so do the usage
-    // events (REQ-USEC-006.A3).
-    if let Some(ra) = retry_after {
-        r.headers_mut().insert(header::RETRY_AFTER, ra);
+    for (n, v) in kept {
+        r.headers_mut().insert(n, v);
     }
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
@@ -777,6 +782,23 @@ mod tests {
             other => panic!("{:?}", other.map(|_| ())),
         }
         assert!(stub.stream_texts.locked().is_empty());
+    }
+
+    // The hub's ETag and clock reach the page, and the page's If-None-Match reaches the hub: a 304 with no body
+    // (the India screener state through this server; X-Server-Time on every relayed answer).
+    #[tokio::test]
+    async fn relayed_answers_keep_the_etag_the_304_and_the_hubs_clock() {
+        let (hub, _stub) = stub_hub("rest:read web").await;
+        let (origin, _auth, b) = web(&hub).await;
+        let cookie = sign_in(&origin, &b).await;
+        let r = b.get(format!("{origin}/hub/v1/screener/india/state")).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["etag"], "\"s1\"");
+        assert_eq!(r.headers()["x-server-time"], "1798300000000");
+        let r = b.get(format!("{origin}/hub/v1/screener/india/state")).header("cookie", &cookie).header("if-none-match", "\"s1\"").send().await.unwrap();
+        assert_eq!(r.status(), 304);
+        assert_eq!(r.headers()["etag"], "\"s1\"");
+        assert!(r.bytes().await.unwrap().is_empty());
     }
 
     // specs/account-sync.md REQ-ASYNC-001 (web build: sync through this server), REQ-ASYNC-014.A1 (Retry-After kept)
