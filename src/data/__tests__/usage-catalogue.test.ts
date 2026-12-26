@@ -12,12 +12,12 @@ describe("the usage events catalogue", () => {
     expect(JSON.parse(fs.readFileSync(hubFile, "utf8"))).toEqual(catalogue);
   });
 
-  it("names every screener field and column set the app's screener_changed events can carry, but the known gaps", () => {
-    // Not in the hub's catalogue v1 (the hub decides): their screener_changed events are dropped before queueing.
-    const KNOWN_MISSING = ["Segment", "Instrument", "Blbr", "BlbrSince", "BlbrBull", "BlbrBear", "BlbrBullPct", "BlbrBearPct"];
+  it("names every screener field and column set the app's screener_changed events can carry", () => {
+    // The Indian listing fields (Segment, Instrument) and the Blbr screen's columns are in the hub's catalogue too.
     const fields = new Set(catalogue.lists.screener_field);
     const missing = [...COLUMNS.map((c) => c.id), ...COLUMN_SETS.map((s) => s.id)].filter((id) => !fields.has(id));
-    expect(missing).toEqual(KNOWN_MISSING);
+    expect(missing).toEqual([]);
+    for (const id of ["Segment", "Instrument", "Blbr", "BlbrSince", "BlbrBull", "BlbrBear", "BlbrBullPct", "BlbrBearPct"]) expect(fields.has(id), id).toBe(true);
   });
 
   it("live_offer_sign_in carries no provider", () => {

@@ -1,6 +1,6 @@
 {
  "version": 1,
- "comment": "USE-DOC REQ-USE-003: the hub's catalogue of OpenTrader usage events. Each property is a fixed word list (words / list), a boolean (bool), or a whole number in a range (int). No free text, no symbol, price, quantity, script, screen or group name. The gateway route (REQ-USE-003) and the privacy page check (REQ-SITE-012.A1) read this file. Adding an event or a value is a change to this file, made with the hub. screener_field is the fork's screener field catalogue (src/data/screener-catalog.ts COLUMNS ids, column-set ids, and the view, scope and primary-listing words its screener_changed events carry).",
+ "comment": "USE-DOC REQ-USE-003: the hub's catalogue of OpenTrader usage events. Each property is a fixed word list (words / list), a boolean (bool), or a whole number in a range (int). No free text, no symbol, price, quantity, script, screen or group name. The gateway route (REQ-USE-003) and the privacy page check (REQ-SITE-012.A1) read this file. Adding an event or a value is a change to this file, made with the hub. screener_field is the fork's screener field catalogue (src/data/screener-catalog.ts COLUMNS ids, column-set ids, and the view, scope and primary-listing words its screener_changed events carry). It includes the fork's Indian listing fields (Segment, Instrument) and its Blbr screen's columns (Blbr, BlbrSince, BlbrBull, BlbrBear, BlbrBullPct, BlbrBearPct): field ids, never their values.",
  "lists": {
   "screen": [
    "script_lab",
@@ -42,6 +42,12 @@
    "BBPower",
    "BasicEps",
    "Beta",
+   "Blbr",
+   "BlbrBear",
+   "BlbrBearPct",
+   "BlbrBull",
+   "BlbrBullPct",
+   "BlbrSince",
    "BollingerBands",
    "BookPerShare",
    "Brand",
@@ -131,6 +137,7 @@
    "Index",
    "IndexTracked",
    "Industry",
+   "Instrument",
    "InterestCoverage",
    "InventoryTurnover",
    "Issuer",
@@ -231,6 +238,7 @@
    "RevenuePerShare",
    "STDebt",
    "Sector",
+   "Segment",
    "SellingGeneralNAdminExpensesRatio",
    "SharesBuyback",
    "SharesFloat",
