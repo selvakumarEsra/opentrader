@@ -1,6 +1,7 @@
 /*
- * The AI assistant's conversations in the usage statistics (PostHog LLM analytics, through the same switch and relay
- * as the rest: src/data/analytics.ts; the privacy policy names them). One trace per question: its model requests
+ * The AI assistant's conversation events. In the fork they never leave the app (specs/usage-events.md REQ-USEC-003):
+ * they are not in the hub's usage catalogue, so src/data/analytics.ts drops them before queueing. Upstream sent them as
+ * LLM analytics. One trace per question: its model requests
  * ($ai_generation), the app actions they ran ($ai_span) and the outcome ($ai_trace), grouped by chat
  * ($ai_session_id); a thumbs up or down on an answer is `assistant_feedback` on the same trace. They tell where the
  * model goes wrong, and feed its next training.

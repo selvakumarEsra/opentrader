@@ -669,6 +669,16 @@ mod tests {
         }
     }
 
+    /// `POST /v1/app-events` (USEC-DOC): records the header and body; `429` with `Retry-After` for a body holding "busy".
+    async fn app_events(State(s): State<Arc<Stub>>, h: HeaderMap, body: String) -> AxResponse {
+        let auth = h.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        s.market_auth.locked().push(format!("{auth} {body}"));
+        if body.contains("busy") {
+            return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "120")], "").into_response();
+        }
+        (StatusCode::ACCEPTED, Json(serde_json::json!({"accepted": 1, "dropped": 0}))).into_response()
+    }
+
     async fn stub_hub() -> (String, Arc<Stub>) {
         let s = Arc::new(Stub { scope: Mutex::new("rest:read sync:rw community:rw".into()), expires_in: Mutex::new(3600), ..Default::default() });
         let app = Router::new()
@@ -677,6 +687,7 @@ mod tests {
             .route("/oauth/userinfo", get(userinfo))
             .route("/oauth/revoke", post(revoke))
             .route("/market/v1/tickers", get(market))
+            .route("/v1/app-events", post(app_events))
             .with_state(s.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -1049,5 +1060,27 @@ mod tests {
         assert_eq!(hub.bearer(&addr, Some("mdh_pasted")).await.as_deref(), Some("mdh_pasted"));
         assert_eq!(hub.bearer(&addr, None).await, None);
         assert!(matches!(hub.send(&addr, None, |t| reqwest::Client::new().get(&addr).bearer_auth(t)).await, Err(SendError::NotConfigured)));
+    }
+
+    // specs/usage-events.md REQ-USEC-002.A2: a batch goes with the session's token; with only a pasted token, nothing
+    // is sent. REQ-USEC-006.A3: the hub's Retry-After reaches the page.
+    #[tokio::test]
+    async fn usage_events_go_with_the_session_token_only() {
+        let (addr, stub) = stub_hub().await;
+        let (hub, _) = hub_with(Arc::new(MemVault::default()));
+        let body = r#"{"app_version":"0.4.42","os":"macOS","events":[]}"#.to_string();
+        // signed out (a pasted token may exist in the keychain: never used here)
+        assert_eq!(crate::app_events::post_on(&hub, &addr, body.clone()).await.status, 0);
+        assert!(stub.market_auth.locked().is_empty());
+        signed_in(&addr, &hub).await;
+        let a = crate::app_events::post_on(&hub, &addr, body.clone()).await;
+        assert_eq!(a.status, 202);
+        assert_eq!(*stub.market_auth.locked(), [format!("Bearer mdh_live_access0 {body}")]);
+        let busy = crate::app_events::post_on(&hub, &addr, r#"{"busy":1}"#.into()).await;
+        assert_eq!((busy.status, busy.retry_after), (429, Some(120)));
+        // a body over the hub's 64 KiB is not sent
+        let big = crate::app_events::post_on(&hub, &addr, "x".repeat(65 * 1024)).await;
+        assert_eq!(big.status, 0);
+        assert_eq!(stub.market_auth.locked().len(), 2);
     }
 }

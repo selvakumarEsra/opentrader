@@ -1,8 +1,8 @@
 /*
- * App errors in the usage statistics (event `app_error`): uncaught errors, unhandled promise
- * rejections, crashed workers and workers that did not start, so the failures nobody reports still show up. The listeners
- * start with the page; what happens before the statistics start (src/data/analytics.ts) waits in
- * a short buffer, and is dropped with the rest when statistics are off.
+ * App errors (`app_error` reports): uncaught errors, unhandled promise rejections, crashed workers and workers that
+ * did not start. In the fork they are never sent (specs/usage-events.md REQ-USEC-003: the usage statistics go to the
+ * hub, whose catalogue has no error event, and src/data/analytics.ts no longer starts them); they stay in the window
+ * for Copy diagnostic info (below).
  *
  * A report holds the error's kind and type, its message and the top of its stack, cleaned:
  * quoted text (names, symbols, what the user wrote), e-mail addresses, the folders of file paths

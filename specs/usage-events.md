@@ -37,6 +37,17 @@ never switched it on in the fork. A choice made under upstream's default-on swit
 links to the privacy page of the hub's public site (REQ-SITE-012). Switching it off drops every event waiting to be
 sent.
 
+implementations:
+  - src/data/analytics.ts:setAnalyticsEnabled
+  - src/data/analytics.ts:privacyUrl
+  - src/window/header/app-settings/ServiceTab.tsx:ServiceTab
+
+verifies:
+  - src/data/__tests__/analytics.test.ts:A1 off on a new install and on one whose upstream switch says on; nothing queued
+  - src/data/__tests__/analytics.test.ts:A2 on queues beta_screen_shown; off empties the queue and queues nothing more
+  - src/data/__tests__/analytics.test.ts:A3 the choice is kept in the app's store and read at the next start
+  - src/data/__tests__/analytics.test.ts:A4 the privacy link is the hub's /opentrader/privacy, never opentrader.markets
+
 **Acceptance**
 <!-- id: REQ-USEC-001.A1 -->
 - On a new install, and on an install whose stored upstream switch says on, the fork's switch reads off and no event is queued.
@@ -57,6 +68,18 @@ browser version the page holds no hub token: it hands each batch to its web serv
 to the hub with the signed-in user's own access token from the server session (REQ-WEBB-020), never with the server's
 shared hub token.
 
+implementations:
+  - src/data/analytics.ts:track
+  - src/data/analytics.ts:initAnalytics
+  - src-tauri/src/app_events.rs:hub_app_events
+
+verifies:
+  - src/data/__tests__/analytics.test.ts:A1 signed out, nothing is queued or sent
+  - src/data/__tests__/analytics.test.ts:A2 a flushed batch is one request to the hub through the backend (session token there)
+  - src/data/__tests__/analytics.test.ts:A3 signing out with 5 queued leaves the queue empty; they are not sent after a later sign-in
+  - src/data/__tests__/analytics.test.ts:A4 browser version: the batch goes to the web server's /hub relay, not the hub's origin
+  - src-tauri/src/hub_session.rs:usage_events_go_with_the_session_token_only
+
 **Acceptance**
 <!-- id: REQ-USEC-002.A1 -->
 - With the switch on and the user signed out, opening Themes queues nothing and makes no request.
@@ -73,6 +96,14 @@ shared hub token.
 Whatever the build's `VITE_POSTHOG_KEY`, no event, error report or assistant conversation goes to upstream's relay or
 to an analytics service. Error reports stay in the window for Copy diagnostic info only.
 
+implementations:
+  - src/data/analytics.ts:checkEvent
+  - src/data/assistant/telemetry.ts
+
+verifies:
+  - src/data/__tests__/analytics.test.ts:A1 the module names no upstream or analytics host
+  - src/data/__tests__/analytics.test.ts:A2 error reports and the assistant's events are never queued
+
 **Acceptance**
 <!-- id: REQ-USEC-003.A1 -->
 - A release build made with `VITE_POSTHOG_KEY` set, with the switch on and signed in, makes no request to `opentrader.markets`, `posthog.com` or any host other than the hub for statistics.
@@ -86,6 +117,19 @@ Only events of the hub's catalogue (REQ-USE-003) leave the app, each with only t
 allowed values. The app drops anything else before queueing, so a symbol, price, quantity, script text, screen or
 watchlist name, group name or typed text never leaves it. Each event carries `event`, `timestamp` (ISO UTC) and
 `properties`; each batch carries `app_version` and `os`. No install id, IP consent flag or screen size is sent.
+
+implementations:
+  - src/data/analytics.ts:checkEvent
+  - src/data/analytics.ts:batchBody
+  - src/data/usage-catalogue.v1.json
+
+verifies:
+  - src/data/__tests__/analytics.test.ts:A1 an event with a ticker queues nothing
+  - src/data/__tests__/analytics.test.ts:A2 an event out of the catalogue queues nothing
+  - src/data/__tests__/analytics.test.ts:A3 a batch has app_version, os and events; each event event, timestamp and properties
+  - src/data/__tests__/analytics.test.ts:A4 a repeated beta_screen_action once per 30 s; beta_screen_shown once per run and screen
+  - src/data/__tests__/analytics.test.ts:A5 screener_changed with a field outside the screener catalogue is rejected
+  - src/data/__tests__/usage-catalogue.test.ts:is the hub's file, when the hub checkout is next to this one
 
 **Acceptance**
 <!-- id: REQ-USEC-004.A1 -->
@@ -106,6 +150,15 @@ The queue is sent 30 seconds after its first event, when it reaches 50 events, a
 hidden or the app closes. It holds at most 200 events; past that the oldest goes. A batch holds at most 100 events
 (REQ-USE-004).
 
+implementations:
+  - src/data/analytics.ts:track
+  - src/data/analytics.ts:flush
+
+verifies:
+  - src/data/__tests__/analytics.test.ts:A1 ten events within 30 s are one request
+  - src/data/__tests__/analytics.test.ts:A2 the 51st event within 30 s makes at most two requests in all
+  - src/data/__tests__/analytics.test.ts:A3 with the hub unreachable the queue holds at most 200, the 201st replacing the oldest
+
 **Acceptance**
 <!-- id: REQ-USEC-005.A1 -->
 - Ten events within 30 seconds are sent as one request, not ten.
@@ -120,6 +173,17 @@ hidden or the app closes. It holds at most 200 events; past that the oldest goes
 A send runs in the background and its result is never shown. A failed send is not retried more than once; the hub's
 `429` defers the next send by its `Retry-After`; a `401` or `403` drops the batch and leaves the user signed in or
 out as HSI-DOC decides.
+
+implementations:
+  - src/data/analytics.ts:flush
+  - src-tauri/src/app_events.rs:hub_app_events
+
+verifies:
+  - src/data/__tests__/analytics.test.ts:A1 a hub taking 30 s to answer does not hold the app
+  - src/data/__tests__/analytics.test.ts:A2 a 500 or no answer is retried once at most, silently
+  - src/data/__tests__/analytics.test.ts:A3 a 429 with Retry-After 120 makes no request for 120 s
+  - src/data/__tests__/analytics.test.ts:A4 a 403 app_token_required drops the batch and stops until the next sign-in
+  - src-tauri/src/hub_session.rs:usage_events_go_with_the_session_token_only
 
 **Acceptance**
 <!-- id: REQ-USEC-006.A1 -->

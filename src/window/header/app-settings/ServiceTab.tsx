@@ -3,7 +3,7 @@
  */
 import { createSignal, Show } from "solid-js";
 import { CheckField } from "../../../components/form";
-import { analyticsAvailable, analyticsEnabled, PRIVACY_URL, setAnalyticsEnabled } from "../../../data/analytics";
+import { analyticsAvailable, analyticsEnabled, privacyUrl, setAnalyticsEnabled } from "../../../data/analytics";
 import { clearAppCache, factoryReset, openLink } from "./io";
 import { ConfirmButton, Section } from "./parts";
 
@@ -36,23 +36,27 @@ export function ServiceTab() {
       <Show when={analyticsAvailable()}>
         <Section label="PRIVACY">
           <CheckField variant="settings"
-            label="Send usage statistics"
+            label="Send usage statistics to the hub"
             checked={analyticsEnabled()}
             onChange={() => setAnalyticsEnabled(!analyticsEnabled())}
           />
           <div class="app-settings-note">
-            Which features are used, with your IP address and city, to know what to improve. No account, no
-            symbols.{" "}
-            <a
-              class="app-settings-about-link"
-              href={PRIVACY_URL}
-              onClick={(e) => {
-                e.preventDefault();
-                openLink(PRIVACY_URL, "privacy");
-              }}
-            >
-              Privacy policy
-            </a>
+            Which features are used, sent to your market data hub while you are signed in to it. Never a symbol, a
+            price, a script or what you type. Off until you switch it on.{" "}
+            <Show when={privacyUrl()}>
+              {(url) => (
+                <a
+                  class="app-settings-about-link"
+                  href={url()}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openLink(url(), "privacy");
+                  }}
+                >
+                  Privacy policy
+                </a>
+              )}
+            </Show>
           </div>
         </Section>
       </Show>

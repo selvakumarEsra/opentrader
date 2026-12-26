@@ -1,5 +1,6 @@
 mod agent;
 mod alerts;
+mod app_events;
 mod app_menu;
 mod assistant;
 mod assistant_cli;
@@ -196,6 +197,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hub_session::hub_sign_out,
             hub_session::hub_auth_header,
             hub_session::hub_auth_retry,
+            app_events::hub_app_events,
             plugins::fields::plugin_symbol_fields,
             plugins::broker::broker_set_symbol_map,
             plugins::broker::broker_refresh_state,
