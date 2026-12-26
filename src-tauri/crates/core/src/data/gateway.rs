@@ -51,14 +51,51 @@ pub const NO_TOKEN: &str =
 /// else the shared one. `None` when there is neither. Data calls take
 /// `data_token`, which waits for a first registration in flight.
 pub fn token() -> Option<&'static str> {
+    #[cfg(feature = "stub-gateway")]
+    if let Some((_, t)) = STUB.get() {
+        return Some(t.as_str());
+    }
     crate::data::install_token::current().or_else(shared_token)
 }
 
 /// `token` once the registration in flight (a new install) has ended, so a
 /// data call goes with the install's own token (gateway#16).
 pub async fn data_token() -> Option<&'static str> {
+    #[cfg(feature = "stub-gateway")]
+    if let Some((_, t)) = STUB.get() {
+        return Some(t.as_str());
+    }
     crate::data::install_token::settle().await;
     token()
+}
+
+/// A stand-in gateway for another crate's tests (feature `stub-gateway`, never in a release build): its market API
+/// base (`http://127.0.0.1:<port>/market/v1`) and token. Set once per test process.
+#[cfg(feature = "stub-gateway")]
+static STUB: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+/// Points the market REST calls at a stand-in gateway for the rest of this test process (feature `stub-gateway`).
+#[cfg(feature = "stub-gateway")]
+pub fn use_stub(market_base: &str, token: &str) {
+    let _ = STUB.set((market_base.trim_end_matches('/').to_string(), token.to_string()));
+}
+
+/// The gateway origin the archive and listing calls use: `BASE`, or the stand-in of a test (feature `stub-gateway`).
+pub fn base() -> &'static str {
+    #[cfg(feature = "stub-gateway")]
+    if let Some((b, _)) = STUB.get() {
+        return b.strip_suffix("/market/v1").unwrap_or(b);
+    }
+    BASE
+}
+
+/// The market API base the REST calls use: `MARKET`, or the stand-in of a test (feature `stub-gateway`).
+pub fn market_base() -> &'static str {
+    #[cfg(feature = "stub-gateway")]
+    if let Some((b, _)) = STUB.get() {
+        return b.as_str();
+    }
+    MARKET
 }
 
 /// The shared app token: the compiled-in one, else `OPENTRADER_GATEWAY_TOKEN`

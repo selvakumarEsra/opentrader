@@ -19,7 +19,7 @@
  * `symbol::closed_ticker`). The file changes once a month: it is kept on disk
  * with its ETag and revalidated at most once a day.
  */
-use crate::data::gateway::{self, ApiError, BASE, NO_TOKEN};
+use crate::data::gateway::{self, ApiError, NO_TOKEN};
 use crate::data::market_rest::{http, rest_cache_root};
 use crate::data::{ticker_case, trading_calendar};
 use crate::sync::RwLockExt;
@@ -207,7 +207,7 @@ async fn fetch() -> Result<Option<Index>> {
     let token = gateway::data_token().await.context(NO_TOKEN)?;
     let (file, etag_file) = (dir().join(FILE), dir().join("etag"));
     let disk = tokio::fs::read(&file).await.ok();
-    let mut req = http().get(format!("{BASE}/history/v1/listings")).header(AUTHORIZATION, format!("Bearer {token}"));
+    let mut req = http().get(format!("{}/history/v1/listings", gateway::base())).header(AUTHORIZATION, format!("Bearer {token}"));
     if disk.is_some() {
         if let Ok(etag) = tokio::fs::read_to_string(&etag_file).await {
             req = req.header(IF_NONE_MATCH, etag.trim());

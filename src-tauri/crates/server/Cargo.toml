@@ -29,5 +29,7 @@ chrono = "0.4"
 sha2 = "0.10"
 
 [dev-dependencies]
+# The market REST calls against a stand-in gateway (webb_tests.rs, REQ-WEBB-004.A1).
+opentrader-core = { path = "../core", features = ["stub-gateway"] }
 # A body that never comes, waited for 30 seconds on a paused clock (webb_tests.rs).
 tokio = { version = "1.52.3", features = ["full", "test-util"] }

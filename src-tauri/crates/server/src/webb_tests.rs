@@ -346,8 +346,54 @@ async fn req_webb_003_a4_an_unreachable_hub_ends_a_session_only_after_its_grace(
 
 // ── REQ-WEBB-004 ──
 
+/// The stand-in OpenTrader gateway of this test process (core feature `stub-gateway`): one for every test, on its own
+/// thread, so it outlives each test's runtime. It answers bars for any ticker and records each request
+/// (`<path> <authorization>`).
+fn stub_gateway() -> Arc<std::sync::Mutex<Vec<String>>> {
+    static STUB: std::sync::OnceLock<Arc<std::sync::Mutex<Vec<String>>>> = std::sync::OnceLock::new();
+    STUB.get_or_init(|| {
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap()).unwrap();
+                let router = axum::Router::new().fallback(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+                    let log = log.clone();
+                    async move {
+                        let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                        log.lock().unwrap().push(format!("{} {auth}", uri.path()));
+                        if uri.path().starts_with("/market/v1/bars/") {
+                            let day = 86_400_000i64;
+                            let t0 = (chrono::Utc::now().timestamp_millis() / day - 3) * day;
+                            axum::Json(serde_json::json!({
+                                "t": [t0, t0 + day, t0 + 2 * day], "o": [10.0, 11.0, 12.0], "h": [11.0, 12.0, 13.0],
+                                "l": [9.0, 10.0, 11.0], "c": [10.5, 11.5, 12.5], "v": [100.0, 200.0, 300.0],
+                            }))
+                            .into_response()
+                        } else if uri.path() == "/market/v1/splits" {
+                            axum::Json(serde_json::json!({"splits": []})).into_response()
+                        } else if uri.path() == "/market/v1/dividends" {
+                            axum::Json(serde_json::json!({"dividends": []})).into_response()
+                        } else {
+                            (StatusCode::NOT_FOUND, axum::Json(serde_json::json!({"code": "NOT_FOUND", "error": "not in the stub"}))).into_response()
+                        }
+                    }
+                });
+                axum::serve(listener, router).await.unwrap();
+            });
+        });
+        let address: SocketAddr = rx.recv().unwrap();
+        opentrader_core::data::gateway::use_stub(&format!("http://{address}/market/v1"), "stub_gateway_token");
+        seen
+    })
+    .clone()
+}
+
 #[tokio::test]
 async fn req_webb_004_a1_a4_indian_listings_go_to_the_hub_with_the_servers_token() {
+    let gateway = stub_gateway();
     let w = web("web").await;
     let b = browser();
     let cookie = w.sign_in(&b).await;
@@ -357,17 +403,26 @@ async fn req_webb_004_a1_a4_indian_listings_go_to_the_hub_with_the_servers_token
     assert!(body.contains("\"bars\""), "{body}");
     assert!(w.stub.market_paths.locked().iter().any(|p| p.starts_with("bars/NSE:RELIANCE")));
     assert_eq!(w.stub.market_auth.locked().last().unwrap(), "Bearer mdh_server_token");
+    assert!(!gateway.lock().unwrap().iter().any(|p| p.contains("RELIANCE")), "the Indian listing did not reach the gateway");
     // A4: the token is in no answer.
     assert!(!body.contains("mdh_server_token") && !headers.contains("mdh_server_token"));
-    // A US listing does not reach the hub (it goes to the gateway, without a token here).
+    // A1: a US listing reaches the stub gateway only, with the gateway's token, not the hub's.
+    // A ticker of this run only, so no bars cached by an earlier run answer in the gateway's place.
+    let ticker: String = hub_oauth_id().chars().filter(|c| c.is_ascii_alphabetic()).take(5).collect::<String>().to_uppercase();
     let before = w.stub.market_paths.locked().len();
-    let r = w.invoke(&b, Some(&cookie), "get_daily_history", r#"{"symbol":"NASDAQ:AAPL","days":5,"adjusted":true}"#).await;
-    assert_ne!(r.status(), 200);
-    assert_eq!(w.stub.market_paths.locked().len(), before);
+    let r = w.invoke(&b, Some(&cookie), "get_daily_history", &format!(r#"{{"symbol":"NASDAQ:{ticker}","days":5,"adjusted":true}}"#)).await;
+    assert_eq!(r.status(), 200);
+    let body = r.text().await.unwrap();
+    assert!(body.contains("12.5"), "the stub gateway's bars: {body}");
+    assert_eq!(w.stub.market_paths.locked().len(), before, "the hub was not asked for a US listing");
+    let asked: Vec<String> = gateway.lock().unwrap().iter().filter(|p| p.contains(&format!("/{ticker}"))).cloned().collect();
+    assert!(asked.iter().any(|p| p.starts_with(&format!("/market/v1/bars/{ticker} "))), "{asked:?}");
+    assert!(asked.iter().all(|p| p.ends_with(" Bearer stub_gateway_token")), "{asked:?}");
 }
 
 #[tokio::test]
 async fn req_webb_004_a2_without_a_hub_an_indian_symbol_is_an_error_naming_it() {
+    let gateway = stub_gateway();
     let w = web_with("web", Lifetimes::default(), false, |_| {}).await;
     let b = browser();
     let cookie = w.sign_in(&b).await;
@@ -379,7 +434,8 @@ async fn req_webb_004_a2_without_a_hub_an_indian_symbol_is_an_error_naming_it() 
         assert_eq!(r.status(), 503);
         assert!(r.text().await.unwrap().contains("market data hub"));
     }
-    // The gateway was not asked: its "no token" error would say so instead.
+    // The gateway was not asked.
+    assert!(!gateway.lock().unwrap().iter().any(|p| p.contains("RELIANCE") || p.contains("TCS")));
 }
 
 #[tokio::test]
@@ -564,3 +620,36 @@ async fn req_webb_020_a3_indian_symbols_are_not_streamed_from_the_gateway() {
     subscribe("NSE:RELIANCE").await;
     assert!(state.clients.connected("a").unwrap().locked().charts.get("p1").is_none(), "no gateway stream for an Indian listing");
 }
+
+// REQ-WEBB-020.A3: the public server's `/hub-stream/rt` is behind the sign-in gate, and a session whose grant lacks
+// `stream:rt` (`WebSession::has_scope`) is refused 403: the server opens no stream to the hub for that user; a
+// session with `stream:rt` gets the stream, which the server opens with that user's token.
+#[tokio::test]
+async fn req_webb_020_a3_the_stream_needs_stream_rt_after_the_sign_in_gate() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    // Signed out: refused by the gate before any upgrade.
+    let w = web("web").await;
+    let answer = head_of(w.address, ws_request("/hub-stream/rt", None)).await;
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    // Signed in without stream:rt: 403, nothing opened at the hub.
+    let b = browser();
+    let cookie = w.sign_in(&b).await;
+    let answer = head_of(w.address, ws_request("/hub-stream/rt", Some(&cookie))).await;
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    assert!(w.stub.stream_texts.locked().is_empty(), "no stream opened for the user");
+    // With stream:rt: the stream opens with the user's token.
+    let w = web("web stream:rt").await;
+    let cookie = w.sign_in(&b).await;
+    let mut req = format!("ws://{}/hub-stream/rt", w.address).into_client_request().unwrap();
+    req.headers_mut().insert("cookie", cookie.parse().unwrap());
+    req.headers_mut().insert("origin", "https://app.hub.example".parse().unwrap());
+    let (_page, _) = tokio_tungstenite::connect_async(req).await.expect("the stream opens");
+    for _ in 0..50 {
+        if !w.stub.stream_texts.locked().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(w.stub.stream_texts.locked().first().map(String::as_str), Some(r#"{"op":"auth","token":"mdh_live_access0"}"#));
+}
+

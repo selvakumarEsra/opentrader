@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::data::gateway::{self, ApiError, ErrorCode, MARKET, NO_TOKEN};
+use crate::data::gateway::{self, ApiError, ErrorCode, NO_TOKEN};
 
 mod aggs;
 pub mod allowance;
@@ -108,7 +108,7 @@ const RATE_LIMIT_RETRIES: usize = 2;
 /// answer. `what` names the request in error messages.
 async fn get_raw(what: &'static str, path: &str, query: &[(&str, String)]) -> Result<reqwest::Response, ApiError> {
     let token = gateway::data_token().await.ok_or_else(|| ApiError::transport(what, NO_TOKEN))?;
-    let url = format!("{MARKET}/{path}");
+    let url = format!("{}/{path}", gateway::market_base());
     // The day's different symbols, every part of the app together (allowance.rs).
     allowance::note(path, query);
     let mut attempt = 0;

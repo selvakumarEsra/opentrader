@@ -16,7 +16,7 @@
  * changes only when the archive is extended (about once a month), so it is
  * revalidated with its ETag at most once per day.
  */
-use crate::data::gateway::{self, ApiError, BASE, NO_TOKEN};
+use crate::data::gateway::{self, ApiError, NO_TOKEN};
 use crate::data::market_rest::{self, http, Candle, DayMemo, Split};
 use crate::data::trading_calendar;
 use anyhow::{anyhow, Context, Result};
@@ -117,7 +117,7 @@ async fn load(ticker: &str) -> Result<Arc<Option<Archive>>> {
     let disk = read_disk(ticker).await;
 
     let mut req = http()
-        .get(format!("{BASE}/history/v1/daily/{ticker}"))
+        .get(format!("{}/history/v1/daily/{ticker}", gateway::base()))
         .header(AUTHORIZATION, format!("Bearer {token}"));
     if let Some(etag) = disk.as_ref().and_then(|f| f.etag.as_deref()) {
         req = req.header(IF_NONE_MATCH, etag);

@@ -12,6 +12,8 @@ publish = false
 # Typed desktop events: derives `tauri_specta::Event` on the event payloads so
 # the desktop crate can list them in its generated bindings.
 tauri = ["dep:tauri-specta"]
+# A stand-in gateway for the web server's tests (`gateway::use_stub`); never in a release build.
+stub-gateway = []
 
 [dependencies]
 # The BL/BR rule, shared with the plugin kit (specs/blbr.md REQ-BLBR-009).
