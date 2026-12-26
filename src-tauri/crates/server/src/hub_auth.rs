@@ -114,6 +114,12 @@ impl WebSession {
         self.ended.subscribe()
     }
 
+    /// The hub account of the session (its `sub`, else its email): what the hub's per-account answers are kept under
+    /// (the India screener state, REQ-WEBB-023).
+    pub fn account(&self) -> &str {
+        if self.user.sub.is_empty() { &self.user.email } else { &self.user.sub }
+    }
+
     /// The hub granted the session `scope` (REQ-HSI-006), e.g. `stream:rt` for the real-time stream (hub_stream.rs,
     /// REQ-WEBB-020.A3).
     pub fn has_scope(&self, scope: &str) -> bool {

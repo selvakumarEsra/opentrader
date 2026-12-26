@@ -60,6 +60,15 @@ pub const SERVED: &[&str] = &[
     "screener_custom_fields",
     "screener_values",
     "screener_progress",
+    // The hub's India market `hub:IN` only (the web server's hub_screener.rs, WEBB-DOC REQ-WEBB-023).
+    "plugin_screener_markets",
+    "plugin_screener_open",
+    "plugin_screener_close",
+    "plugin_screener_scan",
+    "plugin_screener_fields",
+    "plugin_screener_values",
+    "plugin_screener_status",
+    "plugin_screener_visible",
 ];
 
 /// The arguments of the served commands as the bindings send them (camelCase).

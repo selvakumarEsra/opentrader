@@ -138,6 +138,27 @@ pub fn build_with(version: u32, state: Arc<StateFile>, live: &HashMap<String, Ma
     Table { version, updated_ms, rows, refs: Arc::new(refs), state: Some(state), blbr: None, complete: true, session: Some(last_opened_session(now, holidays)) }
 }
 
+/// The field catalog of a table `build_with` made: a field of the state, `f.` fundamentals included, is offered only
+/// when the state holds its key (a non-owner token's state has no fundamentals, REQ-INHUB-012.A3). The desktop app's
+/// India markets and the web server's `hub:IN` (WEBB-DOC REQ-WEBB-023) both read it.
+pub fn catalog(t: &Table) -> Vec<crate::screener::fields::FieldInfo> {
+    let held = |k: &str| t.state.as_ref().is_some_and(|s| s.num.contains_key(k) || s.text.contains_key(k));
+    crate::screener::fields::catalog(t)
+        .into_iter()
+        .map(|mut f| {
+            if f.source == "state" {
+                f.available = match f.id.as_str() {
+                    "market_cap_basic" => held("shares") || held("market_cap"),
+                    "f.pe" => held("f.eps_dil_ttm"),
+                    "f.pb" => held("f.book_ps_fq"),
+                    id => held(id),
+                };
+            }
+            f
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

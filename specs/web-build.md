@@ -634,8 +634,8 @@ with the signed-in user's token, as the desktop app's hub task does (HLS-DOC, RE
 The views get the events the desktop backend sends (`trade-tick`, `chart-aggregate`, `chart-quote`, `hub-live-tier`):
 the watchlist's Last and Chg%, the chart's header quote and live bar, its Bid and Ask lines (REQ-INHUB-008) and the
 title bar's hub tier (REQ-HLS-005). A closed listing has no live data. The OpenTrader gateway token plays no part for
-an Indian symbol. Not in the browser version: level 1 (the Scalping Desk is desktop only) and the Stock Screener's
-India market `hub:IN` (REQ-INHUB-012: the browser version lists no plugin markets; its screener is the server's USA).
+an Indian symbol. Not in the browser version: level 1 (the Scalping Desk is desktop only). The Stock Screener's India
+market `hub:IN` is REQ-WEBB-023.
 
 implementations:
   - src/web/hub-live.ts:noteSubscription
@@ -662,3 +662,57 @@ verifies:
 - With `stream:rt`, the page opens `wss://<app>/hub-stream/rt` and subscribes `bar1m`, `trade` and `quote` of `NSE:RELIANCE` (charted) and `trade:NSE:TCS` (listed), sending no `auth`; the badge goes from connecting to Real-time; a trade at 2961.4 with a previous close of 2940 shows a change of 21.4; snapshots are then asked once a minute.
 <!-- id: REQ-WEBB-022.A4 -->
 - After `{"type":"status","status":"downgraded"}`, the page polls every 5 seconds, opens no new stream and shows the polled tier.
+
+<!-- id: REQ-WEBB-023 -->
+## The browser version's Stock Screener MUST offer the hub's India market `hub:IN`
+
+Added 27/12/2026: the desktop app's India market of the hub (REQ-INHUB-012..014) through the web server. The server
+answers the `plugin_screener_*` commands for `hub:IN` alone (the browser version has no data plugins; any other key is
+refused as no plugin serves it):
+- `plugin_screener_markets` lists `hub:IN` ("Market data hub", `IN`) to a visitor the hub serves: the signed-in
+  visitor with that visitor's hub token, else the server's own hub token (REQ-WEBB-004); nobody when neither is had, or
+  once the hub answered the visitor's token 403 `market_not_allowed`.
+- The India state (`GET <hub>/v1/screener/india/state`) is read for each hub account apart (a non-owner's state has no
+  `f.` fundamentals, REQ-INHUB-012.A3), when a panel opens or scans it and the copy held is older than 15 minutes, with
+  the copy's `ETag` as `If-None-Match`: a 304 keeps the copy, 403 `market_not_allowed` stops the reads of that account,
+  503 `not_ready` is asked again after its `Retry-After` (REQ-INHUB-013, read on use rather than in the background).
+  A scan arriving during a read waits for the copy that read writes. Without a copy, a scan kept to a few `tickers`
+  (the watchlist's metric columns, REQ-INHUB-014) reads those rows alone (`?tickers=`).
+- The table, fields and filters are the desktop app's (core `screener::india`): the state's columns, a field offered
+  only when the state holds its key, the session on the hub's NSE calendar (read once a day).
+- The rows a tab's panels show (`plugin_screener_visible`, at most 200, owners kept per tab as the server's own
+  screener's) are live: while the tab holds a panel on `hub:IN` the server reads the hub's bulk snapshots of those rows
+  only (requests of at most 100) every 10 s with the tab's token, and tells that tab alone (`plugin-screener-update`)
+  when they changed. The browser version does not stream the screener's rows (the hub's live task is the desktop app's);
+  its rows off screen show the state's last bar. Closing the last panel, or the tab's event socket closing, stops the
+  reads.
+- Hub tokens stay on the server: no answer holds one.
+
+implementations:
+  - src-tauri/crates/server/src/hub_screener.rs:who
+  - src-tauri/crates/server/src/hub_screener.rs:HubScreener.check
+  - src-tauri/crates/server/src/hub_screener.rs:HubScreener.table
+  - src-tauri/crates/server/src/hub_screener.rs:poll
+  - src-tauri/crates/server/src/invoke.rs:plugin_screener_markets
+  - src-tauri/crates/server/src/invoke.rs:plugin_screener_open
+  - src-tauri/crates/server/src/invoke.rs:plugin_screener_scan
+  - src-tauri/crates/server/src/invoke.rs:plugin_screener_visible
+  - src-tauri/crates/server/src/hub_market.rs:screener_live
+  - src-tauri/crates/server/src/hub_market.rs:nse_holidays
+  - src-tauri/crates/core/src/screener/india.rs:catalog
+  - src/data/watchlist-metrics.ts:readMarkets
+
+verifies:
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_023_a1_the_hubs_india_market_with_the_users_token
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_023_a2_the_state_is_kept_by_its_etag_and_refusals_stop_it
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_023_a3_the_shown_rows_are_live
+  - src-tauri/crates/server/src/hub_screener.rs:shown_rows_are_capped_and_polled_rows_replace_theirs
+  - src/data/__tests__/watchlist-metrics-hub.test.ts:reads the hub's India market without the plugins' status (the browser version)
+
+**Acceptance**
+<!-- id: REQ-WEBB-023.A1 -->
+- Signed in, `plugin_screener_markets` lists `hub:IN`; a scan of `hub:IN` lists `NSE:RELIANCE` with its RSI from the state read with the visitor's token, the fields offer RSI and not a field the state lacks; signed out with no server hub token, no market is listed; no answer holds a hub token.
+<!-- id: REQ-WEBB-023.A2 -->
+- Two panels opening within 15 minutes cause one state read; a read after that sends the ETag and a 304 keeps the rows; a 403 `market_not_allowed` drops `hub:IN` from the markets of that account.
+<!-- id: REQ-WEBB-023.A3 -->
+- With `NSE:RELIANCE` shown, the server asks `/market/v1/snapshot?tickers=NSE:RELIANCE` with the visitor's token, the tab gets `plugin-screener-update` for `hub:IN`, and the next scan shows the snapshot's price; a row not shown keeps the state's last bar; after the panel closes no snapshot is asked.

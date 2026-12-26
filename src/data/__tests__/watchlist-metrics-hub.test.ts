@@ -4,11 +4,15 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-const markets = vi.hoisted(() => ({ list: [] as { key: string; plugin: string; pluginName: string; market: string }[] }));
+const markets = vi.hoisted(() => ({ list: [] as { key: string; plugin: string; pluginName: string; market: string }[], noPlugins: false }));
 vi.mock("../../bindings", () => ({
   commands: {
     pluginScreenerMarkets: async () => markets.list,
-    pluginsStatus: async () => ({ plugins: [{ manifest: { id: "zerodha", exchange: "NSE", exchanges: ["BSE", "NFO"] } }] }),
+    pluginsStatus: async () => {
+      // The browser version's server has no plugins (specs/web-build.md REQ-WEBB-023).
+      if (markets.noPlugins) throw new Error("unknown command: plugins_status");
+      return { plugins: [{ manifest: { id: "zerodha", exchange: "NSE", exchanges: ["BSE", "NFO"] } }] };
+    },
   },
   events: {},
 }));
@@ -33,6 +37,18 @@ describe("watchlist metrics of Indian symbols", () => {
     expect(next[RVOL]["hub:IN|NSE:INFY"]).toBe(1.4);
     expect(next[RVOL]["|INFY"]).toBe(0.9);
     expect(next[RVOL]["hub:IN|BSE:RELIANCE"]).toBeUndefined();
+  });
+
+  // REQ-WEBB-023: the browser version answers no plugins' status; its hub:IN still serves NSE and BSE rows.
+  it("reads the hub's India market without the plugins' status (the browser version)", async () => {
+    markets.list = [{ key: "hub:IN", plugin: "hub", pluginName: "Market data hub", market: "IN" }];
+    markets.noPlugins = true;
+    try {
+      const by = await readMarkets();
+      expect(metricRoute("NSE:INFY", (e) => by.get(e) ?? null)).toEqual({ market: "hub:IN", key: "NSE:INFY" });
+    } finally {
+      markets.noPlugins = false;
+    }
   });
 
   // REQ-INHUB-014.A3: without the hub (no India market), NSE:INFY has no table: a dash.

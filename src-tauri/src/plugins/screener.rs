@@ -423,21 +423,7 @@ fn catalog_for(key: &str, t: &Table) -> Vec<FieldInfo> {
     if !hub_built || !(key == crate::hub_screener::MARKET_KEY || key.ends_with(":IN")) {
         return catalog_of(t);
     }
-    let held = |k: &str| t.state.as_ref().is_some_and(|s| s.num.contains_key(k) || s.text.contains_key(k));
-    fields::catalog(t)
-        .into_iter()
-        .map(|mut f| {
-            if f.source == "state" {
-                f.available = match f.id.as_str() {
-                    "market_cap_basic" => held("shares") || held("market_cap"),
-                    "f.pe" => held("f.eps_dil_ttm"),
-                    "f.pb" => held("f.book_ps_fq"),
-                    id => held(id),
-                };
-            }
-            f
-        })
-        .collect()
+    opentrader_core::screener::india::catalog(t)
 }
 
 fn markets(app: &AppHandle) -> tauri::State<'_, PluginMarkets> {

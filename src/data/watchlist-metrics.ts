@@ -73,7 +73,8 @@ export function metricCurrencyOf(symbol: string): string | null {
 export async function readMarkets(): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   try {
-    const [markets, status] = await Promise.all([commands.pluginScreenerMarkets(), commands.pluginsStatus()]);
+    // The browser version has no plugins, only the hub's India market (specs/web-build.md REQ-WEBB-023).
+    const [markets, status] = await Promise.all([commands.pluginScreenerMarkets(), commands.pluginsStatus().catch(() => ({ plugins: [] as never[] }))]);
     for (const m of markets as PluginMarket[]) {
       // The hub's India market (specs/india-hub-market.md REQ-INHUB-014): NSE and BSE rows, by full ticker.
       if (m.plugin === "hub") {

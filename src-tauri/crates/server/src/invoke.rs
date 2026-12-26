@@ -10,6 +10,7 @@
 use crate::clients::{valid_id, valid_name, valid_symbol, Subs, CLIENT_HEADER};
 use crate::history_room::{self, max_days, Room};
 use crate::hub_market::{self, HubRoute};
+use crate::hub_screener;
 use crate::limits;
 use crate::Shared;
 use axum::body::Bytes;
@@ -335,6 +336,14 @@ routes!(
     screener_custom_fields,
     screener_values,
     screener_progress,
+    plugin_screener_markets,
+    plugin_screener_open,
+    plugin_screener_close,
+    plugin_screener_scan,
+    plugin_screener_fields,
+    plugin_screener_values,
+    plugin_screener_status,
+    plugin_screener_visible,
 );
 
 // ── Indian listings (hub_market.rs, REQ-WEBB-004) ──
@@ -686,6 +695,134 @@ async fn screener_values(state: &Shared, headers: &HeaderMap, body: &Bytes) -> A
 
 async fn screener_progress(state: &Shared, _: &HeaderMap, _: &Bytes) -> Answer {
     ok(core::screener_progress(&state.screener))
+}
+
+// ── The hub's India market `hub:IN` (hub_screener.rs, REQ-WEBB-023): the only screener market of a data plugin the
+// browser version has. Owners are prefixed with the client as the server's own screener's.
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarketKey {
+    key: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarketOwner {
+    key: String,
+    owner: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarketScan {
+    key: String,
+    req: opentrader_core::screener::scan::ScanRequest,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarketField {
+    key: String,
+    field: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarketVisible {
+    key: String,
+    owner: String,
+    tickers: Vec<String>,
+}
+
+/// `hub:IN` for a visitor the hub serves; any other key is no plugin's.
+async fn india_market(state: &Shared, headers: &HeaderMap, key: &str) -> Result<hub_screener::Who, Fail> {
+    let unserved = || Fail(StatusCode::NOT_FOUND, format!("No enabled plugin serves the screener market {key}"));
+    if key != hub_screener::MARKET_KEY {
+        return Err(unserved());
+    }
+    hub_screener::who(state, headers).await.ok_or_else(unserved)
+}
+
+async fn plugin_screener_markets(state: &Shared, headers: &HeaderMap, _: &Bytes) -> Answer {
+    match hub_screener::who(state, headers).await {
+        Some(w) if !state.india.blocked(&w) => ok([hub_screener::MARKET]),
+        _ => ok(Vec::<hub_screener::MarketInfo>::new()),
+    }
+}
+
+async fn plugin_screener_open(state: &Shared, headers: &HeaderMap, body: &Bytes) -> Answer {
+    let (client, subs) = connected_client(state, headers)?;
+    let a: MarketOwner = args(body)?;
+    kept(valid_name(&a.owner), "panel name")?;
+    let who = india_market(state, headers, &a.key).await?;
+    let owner = format!("{client}/{}", a.owner);
+    if !subs.locked().add_screener_owner(&owner) {
+        return Err(Fail(StatusCode::TOO_MANY_REQUESTS, "too many screener panels".into()));
+    }
+    if state.india.open(&client, owner, headers) {
+        tokio::spawn(hub_screener::poll(state.clone(), client.clone()));
+    }
+    tokio::join!(state.india.check(&who), state.india.refresh_calendar(&who));
+    ok(state.india.status(Some(&who)))
+}
+
+async fn plugin_screener_close(state: &Shared, headers: &HeaderMap, body: &Bytes) -> Answer {
+    let client = client_of(headers)?;
+    let a: MarketOwner = args(body)?;
+    let owner = format!("{client}/{}", a.owner);
+    if let Some(subs) = state.clients.connected(&client) {
+        subs.locked().screener_owners.remove(&owner);
+    }
+    if a.key == hub_screener::MARKET_KEY {
+        state.india.close(&client, &owner);
+    }
+    ok(())
+}
+
+async fn plugin_screener_scan(state: &Shared, headers: &HeaderMap, body: &Bytes) -> Answer {
+    let a: MarketScan = args(body)?;
+    let who = india_market(state, headers, &a.key).await?;
+    // A scan during a read waits for the copy it writes.
+    state.india.check(&who).await;
+    let table = match state.india.held(&who) {
+        Some(_) => state.india.table(&who, &client_of(headers).unwrap_or_default()),
+        // No copy: a watchlist's few symbols by full ticker (REQ-INHUB-014); a failure gives no rows.
+        None => match a.req.tickers.as_deref().filter(|t| !t.is_empty()) {
+            Some(t) => Arc::new(state.india.subset(&who, t).await.map(|s| state.india.subset_table(s)).unwrap_or_else(|_| opentrader_core::screener::table::Table::empty())),
+            None => Arc::new(opentrader_core::screener::table::Table::empty()),
+        },
+    };
+    let req = a.req;
+    computed(state, headers, move || ok(opentrader_core::screener::scan::run(&table, &req)?)).await
+}
+
+async fn plugin_screener_fields(state: &Shared, headers: &HeaderMap, body: &Bytes) -> Answer {
+    let a: MarketKey = args(body)?;
+    let who = india_market(state, headers, &a.key).await?;
+    ok(opentrader_core::screener::india::catalog(&state.india.table(&who, &client_of(headers).unwrap_or_default())))
+}
+
+async fn plugin_screener_values(state: &Shared, headers: &HeaderMap, body: &Bytes) -> Answer {
+    let a: MarketField = args(body)?;
+    let who = india_market(state, headers, &a.key).await?;
+    let table = state.india.table(&who, &client_of(headers).unwrap_or_default());
+    computed(state, headers, move || ok(opentrader_core::screener::fields::text_values(&table, &a.field)?)).await
+}
+
+async fn plugin_screener_status(state: &Shared, headers: &HeaderMap, body: &Bytes) -> Answer {
+    let a: MarketKey = args(body)?;
+    let who = india_market(state, headers, &a.key).await.ok();
+    ok(state.india.status(who.as_ref()))
+}
+
+async fn plugin_screener_visible(state: &Shared, headers: &HeaderMap, body: &Bytes) -> Answer {
+    let client = client_of(headers)?;
+    let a: MarketVisible = args(body)?;
+    if a.key == hub_screener::MARKET_KEY && a.tickers.len() <= MAX_SCAN_TICKERS {
+        state.india.visible(&client, &format!("{client}/{}", a.owner), a.tickers);
+    }
+    ok(())
 }
 
 #[cfg(test)]

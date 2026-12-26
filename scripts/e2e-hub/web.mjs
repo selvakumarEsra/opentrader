@@ -519,6 +519,23 @@ async function main() {
     check(!!etag, "its ETag reaches the page", etag);
     const r2 = await A.b.req("GET", `${PUBLIC}/hub/v1/screener/india/state`, { headers: { origin: PUBLIC, "if-none-match": etag ?? "" } });
     check(r2.status === 304 && r2.text === "", "If-None-Match answers 304 with no body", `${r2.status} ${r2.text.slice(0, 80)}`);
+    // The Stock Screener's India market `hub:IN` of the browser version (REQ-WEBB-023): listed, scanned, shown rows live.
+    const st = (r) => `${r.status} ${r.text.slice(0, 200)}`;
+    const client = `ot-e2e-in-${RUN}`;
+    const w = wsOpen(A.b, `/api/events?client=${client}`);
+    await eventually(10_000, async () => w.opened);
+    const inv = (command, args) => A.b.req("POST", `${PUBLIC}/api/invoke/${command}`, { json: args, headers: { origin: PUBLIC, "x-opentrader-client": client } });
+    const m = await inv("plugin_screener_markets", {});
+    check(m.status === 200 && (m.data ?? []).some((x) => x.key === "hub:IN"), "the screener lists the hub's India market hub:IN", st(m));
+    const o = await inv("plugin_screener_open", { key: "hub:IN", owner: "main:screener" });
+    check(o.status === 200 && o.data?.rows > 0, "hub:IN opens with the state's rows", st(o));
+    const sc = await inv("plugin_screener_scan", { key: "hub:IN", req: { columns: ["name", "close", "RSI"], filter: [], sort: null, range: [0, 500], tickers: null } });
+    check(sc.status === 200 && (sc.data?.rows ?? []).some((r) => r.s === "NSE:RELIANCE"), "a scan of hub:IN lists NSE:RELIANCE", `${sc.status} ${sc.text.slice(0, 200)}`);
+    await inv("plugin_screener_visible", { key: "hub:IN", owner: "main:screener", tickers: ["NSE:RELIANCE"] });
+    const told = await eventually(20_000, async () => w.messages.find((x) => typeof x === "object" && x?.event === "plugin-screener-update"));
+    check(told?.payload?.key === "hub:IN", "the tab is told its shown rows changed", w.messages.slice(-3).map((x) => JSON.stringify(x).slice(0, 160)));
+    await inv("plugin_screener_close", { key: "hub:IN", owner: "main:screener" });
+    w.ws.close();
   }
 
   area = "stream";

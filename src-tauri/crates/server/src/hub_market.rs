@@ -53,6 +53,16 @@ impl Market {
         Self::new(&address, &var("OPENTRADER_HUB_TOKEN")?)
     }
 
+    /// The hub's address (the Market API's origin).
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// The server's hub token, for a hub request of the server only (never in an answer).
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+
     /// The hub route of `symbol`.
     pub fn route(&self, symbol: &str) -> Option<HubRoute> {
         let (exchange, ticker) = symbol.trim().split_once(':')?;
@@ -293,6 +303,8 @@ pub fn session(r: &HubRoute) -> SymbolSession {
 #[derive(Deserialize, Default)]
 struct WireBar {
     #[serde(default)]
+    o: Option<f64>,
+    #[serde(default)]
     h: Option<f64>,
     #[serde(default)]
     l: Option<f64>,
@@ -337,6 +349,85 @@ fn shape_snapshot(ticker: &str, w: WireSnapshot) -> Snapshot {
 pub async fn snapshot(r: &HubRoute) -> Result<Snapshot, String> {
     let w: WireSnapshot = get(r, "snapshot", &format!("snapshot/{}", r.symbol), &[]).await?;
     Ok(shape_snapshot(ticker_of(&r.symbol), w))
+}
+
+// --- the India screener's live rows and calendar (REQ-WEBB-023)
+
+#[derive(Deserialize)]
+struct WireLive {
+    ticker: String,
+    #[serde(flatten)]
+    snap: WireSnapshot,
+}
+
+#[derive(Deserialize)]
+struct WireLives {
+    #[serde(default)]
+    tickers: Vec<WireLive>,
+}
+
+/// A bulk snapshot entry as a screener row: the day's bar, its change against the previous close; none without a
+/// price today (the row keeps the state's last bar).
+fn screener_row(w: WireLive) -> Option<opentrader_core::data::market_rest::MarketRow> {
+    let d = &w.snap.day;
+    let c = d.c.filter(|c| *c > 0.0)?;
+    let prev_close = w.snap.prev.c.filter(|p| *p > 0.0);
+    let change = prev_close.map_or(0.0, |p| c - p);
+    Some(opentrader_core::data::market_rest::MarketRow {
+        ticker: w.ticker.to_ascii_uppercase(),
+        last: c,
+        change,
+        change_percent: prev_close.map_or(0.0, |p| change / p * 100.0),
+        open: d.o.filter(|o| *o > 0.0).unwrap_or(c),
+        high: d.h.filter(|h| *h > 0.0).unwrap_or(c),
+        low: d.l.filter(|l| *l > 0.0).unwrap_or(c),
+        volume: d.v.unwrap_or(0.0),
+        prev_close,
+        live: true,
+        updated_ms: w.snap.updated.filter(|u| *u > 0.0).unwrap_or_else(opentrader_core::clock::now_ms),
+        ext: Default::default(),
+    })
+}
+
+/// The India screener's live rows of `tickers` (the rows a tab's panels show), from the hub's bulk snapshots
+/// (`GET snapshot?tickers=`) in requests of at most `SNAPSHOT_BATCH` (the hub's cap), with `token`. A batch that fails is
+/// left out; all failing is an error.
+pub async fn screener_live(address: &str, token: &str, tickers: &[String]) -> Result<Vec<opentrader_core::data::market_rest::MarketRow>, String> {
+    use opentrader_core::data::market_stream::hub::SNAPSHOT_BATCH;
+    let r = HubRoute { address: address.trim_end_matches('/').to_string(), token: token.to_string(), symbol: String::new() };
+    let (mut out, mut last_err, mut ok) = (Vec::new(), None, false);
+    for chunk in tickers.chunks(SNAPSHOT_BATCH) {
+        match get::<WireLives>(&r, "snapshots", "snapshot", &[("tickers", chunk.join(","))]).await {
+            Ok(w) => {
+                ok = true;
+                out.extend(w.tickers.into_iter().filter_map(screener_row));
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    match (ok, last_err) {
+        (false, Some(e)) => Err(e),
+        _ => Ok(out),
+    }
+}
+
+#[derive(Deserialize)]
+struct WireHoliday {
+    #[serde(default)]
+    date: String,
+}
+
+#[derive(Deserialize)]
+struct WireCalendar {
+    #[serde(default)]
+    holidays: Vec<WireHoliday>,
+}
+
+/// NSE's holidays of the hub's calendar (`GET calendar/NSE`, REQ-INHUB-003): the India screener's sessions.
+pub async fn nse_holidays(address: &str, token: &str) -> Result<std::collections::BTreeSet<NaiveDate>, String> {
+    let r = HubRoute { address: address.trim_end_matches('/').to_string(), token: token.to_string(), symbol: "NSE:NIFTY_50".into() };
+    let w: WireCalendar = get(&r, "calendar", "calendar/NSE", &[]).await?;
+    Ok(w.holidays.iter().filter_map(|h| NaiveDate::parse_from_str(&h.date, "%Y-%m-%d").ok()).collect())
 }
 
 #[derive(Deserialize)]

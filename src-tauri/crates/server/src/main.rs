@@ -56,6 +56,7 @@ mod community;
 mod history_room;
 mod hub_auth;
 mod hub_market;
+mod hub_screener;
 mod hub_stream;
 mod invoke;
 mod limits;
@@ -121,6 +122,8 @@ pub struct AppState {
     pub hub: Option<Arc<hub_auth::HubAuth>>,
     /// The server's hub for Indian listings (hub_market.rs); None without OPENTRADER_HUB_TOKEN.
     pub market: Option<hub_market::Market>,
+    /// The hub's India screener market `hub:IN` (hub_screener.rs, REQ-WEBB-023).
+    pub india: hub_screener::HubScreener,
     pub metrics: metrics::Metrics,
     pub health: Health,
     /// No sign-in gate (OPENTRADER_OPEN_ACCESS=1, development only).
@@ -262,6 +265,7 @@ async fn main() {
         scans: history_room::HistoryRoom::new(SCANS),
         hub: hub_auth::HubAuth::from_env(origins.clone()),
         market: hub_market::Market::from_env(),
+        india: Default::default(),
         metrics: metrics::Metrics::default(),
         health: Health::from_env(),
         open_access: std::env::var("OPENTRADER_OPEN_ACCESS").is_ok_and(|v| v == "1"),
@@ -630,6 +634,7 @@ pub(crate) mod testing {
             scans: history_room::HistoryRoom::new(SCANS),
             hub: None,
             market: None,
+            india: Default::default(),
             metrics: Default::default(),
             health: Default::default(),
             open_access: true,

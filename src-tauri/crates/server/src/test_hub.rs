@@ -37,6 +37,39 @@ pub struct Stub {
     pub sync_calls: Mutex<Vec<String>>,
     /// `<Authorization> <query>` of each `/market/v1/tickers` search.
     pub searches: Mutex<Vec<String>>,
+    /// `<Authorization>|<If-None-Match>|<query>` of each `/v1/screener/india/state` request.
+    pub india_states: Mutex<Vec<String>>,
+    /// The India state's status (0 = 200 or 304; 403 = `market_not_allowed`).
+    pub india_status: Mutex<u16>,
+    /// `<Authorization> <query>` of each `/market/v1/snapshot?tickers=` request.
+    pub snapshots: Mutex<Vec<String>>,
+}
+
+/// The India screener state the stub answers: RELIANCE on NSE and BSE (its secondary listing) and INFY, as of Thu
+/// 24/12/2026 (REQ-WEBB-023).
+fn india_state(only: Option<&str>) -> serde_json::Value {
+    let day = 1_798_050_600_000.0f64; // 24/12/2026 00:00 India time
+    let all = serde_json::json!({
+        "version": 1, "asof": "2026-12-24", "amfi_period": "Jul-Dec 2026",
+        "tickers": ["NSE:RELIANCE", "BSE:RELIANCE", "NSE:INFY"],
+        "num": {"close": [1550.2, 1549.8, 1600.0], "bar.time": [day, day, day], "bar.prev_close": [1530.0, 1530.0, 1590.0],
+                "change": [1.32, 1.29, 0.63], "RSI": [55.1, 55.0, 48.0]},
+        "text": {"name": ["RELIANCE INDUSTRIES LTD", "RELIANCE INDUSTRIES LTD", "INFOSYS LTD"], "exchange": ["NSE", "BSE", "NSE"],
+                 "type": ["stock", "stock", "stock"], "listing": ["primary", "secondary", "primary"]}
+    });
+    let Some(only) = only else { return all };
+    // `?tickers=`: those rows alone.
+    let wanted: Vec<String> = only.split(',').map(|t| t.to_ascii_uppercase()).collect();
+    let keep: Vec<usize> = (0..3).filter(|i| wanted.contains(&all["tickers"][*i].as_str().unwrap().to_string())).collect();
+    let pick = |v: &serde_json::Value| serde_json::Value::Array(keep.iter().map(|i| v[*i].clone()).collect());
+    let mut out = all.clone();
+    out["tickers"] = pick(&all["tickers"]);
+    for group in ["num", "text"] {
+        for (k, v) in all[group].as_object().unwrap() {
+            out[group][k] = pick(v);
+        }
+    }
+    out
 }
 
 fn hub_error(status: StatusCode, code: &str) -> axum::response::Response {
@@ -100,6 +133,16 @@ pub async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
                 s.market_auth.locked().push(auth.clone());
                 s.market_paths.locked().push(rest.clone());
                 let known = auth == "Bearer mdh_server_token" || auth == format!("Bearer {}", s.valid.locked());
+                if rest == "snapshot" && known {
+                    // The bulk snapshots of the India screener's shown rows (REQ-WEBB-023.A3).
+                    s.snapshots.locked().push(format!("{auth} {}", query.clone().unwrap_or_default()));
+                    return Json(serde_json::json!({"tickers": [{"ticker": "NSE:RELIANCE", "updated": 1798432200000u64, "change": 21.4, "changePct": 0.73,
+                        "day": {"o": 2945, "h": 2965, "l": 2940, "c": 2961.4, "v": 120000}, "prev": {"c": 2940}}]}))
+                    .into_response();
+                }
+                if rest == "calendar/NSE" && known {
+                    return Json(serde_json::json!({"exchange": "NSE", "holidays": [{"date": "2026-12-25", "name": "Christmas"}], "sessions": []})).into_response();
+                }
                 if rest == "tickers" && known {
                     // The search: an active listing and a closed listing of a reused symbol (REQ-INHUB-005, 010).
                     s.searches.locked().push(format!("{auth} {}", query.unwrap_or_default()));
@@ -153,12 +196,17 @@ pub async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
         )
         .route(
             "/v1/screener/india/state",
-            get(|headers: HeaderMap| async move {
+            get(|State(s): State<Arc<Stub>>, headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| async move {
+                let header = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                s.india_states.locked().push(format!("{}|{}|{}", header("authorization"), header("if-none-match"), q.get("tickers").cloned().unwrap_or_default()));
+                if *s.india_status.locked() == 403 {
+                    return (StatusCode::FORBIDDEN, Json(serde_json::json!({"code": "market_not_allowed", "error": "token not allowed IN"}))).into_response();
+                }
                 // As the hub's gateway: an ETag, a 304 on a match, and the hub's clock on every answer.
-                let mut r = if headers.get("if-none-match").and_then(|v| v.to_str().ok()) == Some("\"s1\"") {
+                let mut r = if header("if-none-match") == "\"s1\"" {
                     StatusCode::NOT_MODIFIED.into_response()
                 } else {
-                    Json(serde_json::json!({"version": 1, "tickers": ["NSE:RELIANCE"]})).into_response()
+                    Json(india_state(q.get("tickers").map(String::as_str))).into_response()
                 };
                 r.headers_mut().insert("etag", axum::http::HeaderValue::from_static("\"s1\""));
                 r.headers_mut().insert("x-server-time", axum::http::HeaderValue::from_static("1798300000000"));

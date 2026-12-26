@@ -704,3 +704,165 @@ async fn req_webb_021_a3_a_closed_listing_charts_its_daily_bars_only() {
     assert_eq!(r.status(), 200);
     assert_eq!(w.stub.market_paths.locked().as_slice(), ["bars/NSE:XYZ~20190315"]);
 }
+
+// ── REQ-WEBB-023 ──
+
+/// A tab of a signed-in browser: its event socket open (as the page holds it) and its calls named with its client id.
+struct Tab {
+    ws: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    cookie: String,
+}
+
+async fn tab(w: &Web, b: &reqwest::Client) -> Tab {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let cookie = w.sign_in(b).await;
+    let mut req = format!("ws://{}/api/events?client=tab", w.address).into_client_request().unwrap();
+    req.headers_mut().insert("cookie", cookie.parse().unwrap());
+    let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    Tab { ws, cookie }
+}
+
+impl Web {
+    async fn call(&self, b: &reqwest::Client, t: &Tab, command: &str, body: serde_json::Value) -> (u16, String) {
+        let r = b
+            .post(self.url(&format!("/api/invoke/{command}")))
+            .header("content-type", "application/json")
+            .header("cookie", &t.cookie)
+            .header(crate::clients::CLIENT_HEADER, "tab")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    }
+}
+
+fn scan_of(columns: &[&str]) -> serde_json::Value {
+    serde_json::json!({ "key": "hub:IN", "req": { "columns": columns, "filter": [], "sort": null, "range": [0, 50], "tickers": null } })
+}
+
+/// The value of `column` (its index in the scan's columns) of `ticker`'s row.
+fn cell(answer: &str, ticker: &str, column: usize) -> serde_json::Value {
+    let v: serde_json::Value = serde_json::from_str(answer).unwrap();
+    v["rows"].as_array().unwrap().iter().find(|r| r["s"] == ticker).map(|r| r["d"][column].clone()).unwrap_or_else(|| panic!("{ticker} in {answer}"))
+}
+
+// REQ-WEBB-023.A1: signed in, hub:IN is listed and scans the state read with the visitor's token; its fields are the
+// state's; with neither a visitor's nor the server's hub token, no market; no answer holds a token.
+#[tokio::test]
+async fn req_webb_023_a1_the_hubs_india_market_with_the_users_token() {
+    let w = web("web rest:read").await;
+    let b = browser();
+    let t = tab(&w, &b).await;
+    let (status, markets) = w.call(&b, &t, "plugin_screener_markets", serde_json::json!({})).await;
+    assert_eq!(status, 200);
+    let m: serde_json::Value = serde_json::from_str(&markets).unwrap();
+    assert_eq!(m, serde_json::json!([{"key": "hub:IN", "plugin": "hub", "pluginName": "Market data hub", "market": "IN"}]));
+    let (status, opened) = w.call(&b, &t, "plugin_screener_open", serde_json::json!({"key": "hub:IN", "owner": "main:screener"})).await;
+    assert_eq!(status, 200, "{opened}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&opened).unwrap()["rows"], 3);
+    let (status, scanned) = w.call(&b, &t, "plugin_screener_scan", scan_of(&["name", "RSI"])).await;
+    assert_eq!(status, 200, "{scanned}");
+    assert_eq!(cell(&scanned, "NSE:RELIANCE", 1), serde_json::json!(55.1));
+    let states = w.stub.india_states.locked().clone();
+    assert!(states[0].starts_with("Bearer mdh_live_access0|"), "the visitor's token, not the server's: {states:?}");
+    let (_, fields) = w.call(&b, &t, "plugin_screener_fields", serde_json::json!({"key": "hub:IN"})).await;
+    let fields: Vec<serde_json::Value> = serde_json::from_str(&fields).unwrap();
+    let available = |id: &str| fields.iter().find(|f| f["id"] == id).map(|f| f["available"].clone());
+    assert_eq!(available("RSI"), Some(serde_json::json!(true)));
+    assert_eq!(available("Aroon.Up"), Some(serde_json::json!(false)), "a field the state lacks is not offered");
+    let (_, values) = w.call(&b, &t, "plugin_screener_values", serde_json::json!({"key": "hub:IN", "field": "name"})).await;
+    assert!(values.contains("NSE:INFY"), "{values}");
+    // Another market is no plugin's.
+    assert_eq!(w.call(&b, &t, "plugin_screener_scan", serde_json::json!({"key": "zerodha:IN", "req": {"columns": [], "filter": [], "sort": null, "range": [0, 1], "tickers": null}})).await.0, 404);
+    for answer in [&markets, &opened, &scanned] {
+        assert!(!answer.contains("mdh_"), "{answer}");
+    }
+    // No hub for the visitor: no market.
+    let w = web_with("web", Lifetimes::default(), false, |s| {
+        s.hub = None;
+        s.open_access = true;
+    })
+    .await;
+    let r = w.invoke(&b, None, "plugin_screener_markets", "{}").await;
+    assert_eq!(r.text().await.unwrap(), "[]");
+}
+
+// REQ-WEBB-023.A2: one read for panels opening within the recheck time; the next sends the ETag and a 304 keeps the
+// rows; 403 market_not_allowed drops hub:IN from the account's markets.
+#[tokio::test]
+async fn req_webb_023_a2_the_state_is_kept_by_its_etag_and_refusals_stop_it() {
+    let w = web("web rest:read").await;
+    let b = browser();
+    let t = tab(&w, &b).await;
+    for owner in ["main:screener", "watchlist:metrics"] {
+        assert_eq!(w.call(&b, &t, "plugin_screener_open", serde_json::json!({"key": "hub:IN", "owner": owner})).await.0, 200);
+    }
+    assert_eq!(w.call(&b, &t, "plugin_screener_scan", scan_of(&["close"])).await.0, 200);
+    assert_eq!(w.stub.india_states.locked().len(), 1, "one read");
+    let mut headers = HeaderMap::new();
+    headers.insert("cookie", t.cookie.parse().unwrap());
+    let who = hub_screener::who(&w.state, &headers).await.unwrap();
+    assert_eq!(w.state.india.check_at(&who, Duration::ZERO).await, hub_screener::Outcome::Unchanged);
+    assert!(w.stub.india_states.locked()[1].contains("|\"s1\"|"), "the ETag sent back");
+    let (_, scanned) = w.call(&b, &t, "plugin_screener_scan", scan_of(&["close"])).await;
+    assert_eq!(cell(&scanned, "NSE:INFY", 0), serde_json::json!(1600.0), "the copy kept");
+    *w.stub.india_status.locked() = 403;
+    assert_eq!(w.state.india.check_at(&who, Duration::ZERO).await, hub_screener::Outcome::NotAllowed);
+    assert_eq!(w.call(&b, &t, "plugin_screener_markets", serde_json::json!({})).await.1, "[]");
+    assert_eq!(w.state.india.check_at(&who, Duration::ZERO).await, hub_screener::Outcome::Skipped, "not asked again");
+    // Without a copy, a watchlist's few symbols are read by full ticker.
+    let w = web("web rest:read").await;
+    let t = tab(&w, &b).await;
+    let body = serde_json::json!({ "key": "hub:IN", "req": { "columns": ["RSI"], "filter": [], "sort": null, "range": [0, 5], "tickers": ["NSE:INFY", "NASDAQ:AAPL"] } });
+    *w.stub.india_status.locked() = 0;
+    let who = hub_screener::who(&w.state, &{
+        let mut h = HeaderMap::new();
+        h.insert("cookie", t.cookie.parse().unwrap());
+        h
+    })
+    .await
+    .unwrap();
+    assert!(w.state.india.held(&who).is_none());
+    let state = w.state.india.subset(&who, &["NSE:INFY".into(), "NASDAQ:AAPL".into()]).await.unwrap();
+    assert_eq!(state.tickers.len(), 1);
+    assert!(w.stub.india_states.locked().last().unwrap().ends_with("|NSE:INFY"), "{:?}", w.stub.india_states.locked());
+    let (status, scanned) = w.call(&b, &t, "plugin_screener_scan", body).await;
+    assert_eq!((status, cell(&scanned, "NSE:INFY", 0)), (200, serde_json::json!(48.0)));
+}
+
+// REQ-WEBB-023.A3: the shown rows are read from the hub's bulk snapshots with the visitor's token, the tab is told, and
+// the next scan shows the snapshot's price; a row not shown keeps the state's; closing the panel ends the reads.
+#[tokio::test]
+async fn req_webb_023_a3_the_shown_rows_are_live() {
+    use futures_util::StreamExt;
+    let w = web("web rest:read").await;
+    let b = browser();
+    let mut t = tab(&w, &b).await;
+    assert_eq!(w.call(&b, &t, "plugin_screener_open", serde_json::json!({"key": "hub:IN", "owner": "main:screener"})).await.0, 200);
+    let shown = serde_json::json!({"key": "hub:IN", "owner": "main:screener", "tickers": ["NSE:RELIANCE"]});
+    assert_eq!(w.call(&b, &t, "plugin_screener_visible", shown).await.0, 200);
+    let told = tokio::time::timeout(Duration::from_secs(8), async {
+        while let Some(Ok(m)) = t.ws.next().await {
+            if let Ok(text) = m.to_text() {
+                let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+                if v["event"] == "plugin-screener-update" {
+                    return v["payload"]["key"].clone();
+                }
+            }
+        }
+        serde_json::Value::Null
+    })
+    .await
+    .expect("the tab is told");
+    assert_eq!(told, "hub:IN");
+    let snaps = w.stub.snapshots.locked().clone();
+    assert_eq!(snaps.len(), 1, "{snaps:?}");
+    assert!(snaps[0].starts_with("Bearer mdh_live_access0 tickers=NSE%3ARELIANCE"), "the shown row only, the visitor's token: {snaps:?}");
+    let (_, scanned) = w.call(&b, &t, "plugin_screener_scan", scan_of(&["close"])).await;
+    assert_eq!(cell(&scanned, "NSE:RELIANCE", 0), serde_json::json!(2961.4));
+    assert_eq!(cell(&scanned, "NSE:INFY", 0), serde_json::json!(1600.0), "a row not shown keeps the state's");
+    assert_eq!(w.call(&b, &t, "plugin_screener_close", serde_json::json!({"key": "hub:IN", "owner": "main:screener"})).await.0, 200);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(w.state.india.tabs_open(), 0, "the reads end with the last panel");
+}
