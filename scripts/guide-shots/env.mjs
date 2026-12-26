@@ -6,7 +6,8 @@
  * $GUIDE_WORK/session.json. Runs until SIGTERM/SIGINT, then stops the server.
  *
  * Env: GUIDE_WORK (scratch folder), GUIDE_PORTAL, GUIDE_GATEWAY, GUIDE_WEB_PORT, GUIDE_PROXY_PORT, GUIDE_SERVER_BIN,
- *      GUIDE_STATIC_DIR, GUIDE_ADMIN_EMAIL, GUIDE_ADMIN_PASSWORD (the stack's bootstrap password).
+ *      GUIDE_STATIC_DIR, GUIDE_ADMIN_EMAIL, GUIDE_ADMIN_PASSWORD (the stack's bootstrap password), GUIDE_GATEWAY_TOKEN
+ *      (optional: the OpenTrader gateway's token, the server's US listings).
  */
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -114,7 +115,11 @@ async function main() {
     OPENTRADER_STATIC_DIR: STATIC_DIR,
     TZ: "Asia/Kolkata",
   };
+  // The OpenTrader gateway's token for the US listings (Stock Screener, Themes): only through GUIDE_GATEWAY_TOKEN, never
+  // written anywhere; without it the server has none.
   delete e.OPENTRADER_GATEWAY_TOKEN;
+  if (process.env.GUIDE_GATEWAY_TOKEN) e.OPENTRADER_GATEWAY_TOKEN = process.env.GUIDE_GATEWAY_TOKEN;
+  delete e.GUIDE_GATEWAY_TOKEN;
   const server = spawn(SERVER_BIN, [], { env: e, stdio: ["ignore", fs.openSync(path.join(WORK, "web-server.log"), "a"), fs.openSync(path.join(WORK, "web-server.log"), "a")] });
   const stop = () => {
     server.kill("SIGTERM");
