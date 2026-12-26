@@ -13,6 +13,7 @@
  * One file per tab in ./app-settings; their backend calls are in app-settings/io.ts.
  */
 import { createSignal, For } from "solid-js";
+import { ALERTS_AVAILABLE } from "../../data/alerts-available";
 import { Icon } from "../../components/Icon";
 import { Dialog } from "../../components/Dialog";
 import type { TabTitlePartState } from "../shell/tab-title";
@@ -51,7 +52,8 @@ type Props = {
 const TABS: { id: AppSettingsTabId; label: string; icon: string }[] = [
   { id: "general", label: "General", icon: "settings-general" },
   { id: "tabs", label: "Tabs", icon: "settings-tabs" },
-  { id: "alerts", label: "Alerts", icon: "settings-alerts" },
+  // The web version leaves alerts out until the hub serves them (WEBB-DOC REQ-WEBB-019).
+  ...(ALERTS_AVAILABLE ? [{ id: "alerts" as const, label: "Alerts", icon: "settings-alerts" }] : []),
   { id: "service", label: "Service", icon: "settings-service" },
   // The desktop app's own connections (the browser has its own proxy settings).
   ...(isTauri() ? [{ id: "network" as const, label: "Network", icon: "settings-network" }] : []),
