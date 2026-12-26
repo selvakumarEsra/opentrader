@@ -24,7 +24,7 @@
  */
 import type { IndicatorRegistryEntry } from "lightweight-charts-indicators";
 import type { ChartContext, LogEntry, StrategyProperties as ScriptStrategyProperties } from "oakscriptjs/script";
-import { BacktestFailed, getBacktestClient, type BacktestClient } from "../../../backtester/client";
+import { BacktestFailed, forgetBacktestRuns, getBacktestClient, type BacktestClient } from "../../../backtester/client";
 import type { StudyCalcContext } from "./indicator-layer";
 import { brokerProperties, DECLARATION_CHART, runOakScriptStrategy, type OtherSymbolData, type ScriptStrategy } from "../../../backtester/oakscript";
 import { SCRIPT_STRATEGIES } from "../../../backtester/scripts";
@@ -34,7 +34,7 @@ import { DEFAULT_PROPERTIES, type Bar, type StrategyProperties } from "../../../
 import type { BacktestError, BacktestOutput } from "../../../backtester/worker-types";
 import * as scripts from "../../../data/oakscript-store";
 import { strategyTester } from "../../../data/strategy-tester-store";
-import { getOakEngine, OakEngineError, type OakEngine } from "../../oakscript/engine";
+import { forgetOakRuns, getOakEngine, OakEngineError, type OakEngine } from "../../oakscript/engine";
 import { typeIdOf } from "./study-id";
 import { addRequests, chartContextKey, enterScope, noRequests, readRequests, seriesOf, type SymbolRequests } from "./symbol-requests";
 import { emitAppEvent, type AppEvents } from "../../../data/app-events";
@@ -92,6 +92,9 @@ type Runtime = {
   requests: SymbolRequests;
   /** Why the last run calculated every bar instead of the newest ones (null: it did not, or not known). */
   fullRunReason: string | null;
+  /** Its study or chart went while it ran: dropped once it ends, unless the study is calculated again first
+   *  (releaseStrategyRuns). */
+  released: boolean;
 };
 
 const runtimes = new Map<string, Runtime>();
@@ -119,7 +122,7 @@ async function run(strategyKey: string, execute: Execute, chartId: string, rt: R
   strategyTester.setRun(chartId, strategyKey, { status: "running", report: prev?.report ?? null, error: null, bars: bars.length });
   try {
     const out = await execute(`${chartId}|${strategyKey}`, bars, inputs, (properties ?? {}) as Partial<StrategyProperties>, chart, heikinAshi, symbols);
-    if (out) {
+    if (out && !rt.released) {
       rt.visuals = out.visuals ?? null;
       // The changes may have come in place: a study reading this one sees another version.
       resultChanged(rt.visuals);
@@ -139,8 +142,12 @@ async function run(strategyKey: string, execute: Execute, chartId: string, rt: R
       return;
     }
     rt.visuals = null;
-    strategyTester.setRun(chartId, strategyKey, { status: "error", report: null, error, bars: bars.length });
+    if (!rt.released) strategyTester.setRun(chartId, strategyKey, { status: "error", report: null, error, bars: bars.length });
   } finally {
+    if (rt.released) {
+      runtimes.delete(`${chartId}|${strategyKey}`);
+      forgetLiveRuns([`${chartId}|${strategyKey}`]);
+    }
     // The result drawn meanwhile when the next run waits (or nothing waits).
     if (!rt.pacer.done(performance.now() - startedAt)) emitAppEvent(STRATEGY_UPDATED_EVENT, { chartId, key: strategyKey });
   }
@@ -169,10 +176,11 @@ function makeCalculate(
     const rtKey = `${chartId}|${runKey}`;
     let rt = runtimes.get(rtKey);
     if (!rt) {
-      const made: Runtime = { key: null, pacer: null as never, shape: null, visuals: null, visualsSeries: null, requests: noRequests(), fullRunReason: null };
+      const made: Runtime = { key: null, pacer: null as never, shape: null, visuals: null, visualsSeries: null, requests: noRequests(), fullRunReason: null, released: false };
       made.pacer = new LivePacer<Job>((job) => void run(runKey, execute, chartId, made, job), () => made.key);
       runtimes.set(rtKey, (rt = made));
     }
+    rt.released = false;
     // Bars of the other symbols the script reads: read on every calculation (the chart loads them and keeps them
     // while a study reads them); one not loaded yet holds the run until it arrives.
     const inputsKey = JSON.stringify(typedInputs);
@@ -314,6 +322,31 @@ export function userStrategyFullRunReason(scriptId: string): string | null {
     if (rt.fullRunReason !== null && typeIdOf(rtKey.slice(rtKey.indexOf("|") + 1)) === key) return rt.fullRunReason;
   }
   return null;
+}
+
+/** The live-update state of the strategy channels `channels` (the last results kept for the deltas), on the oakscript
+ *  engine (user strategies) and the backtest worker (built-ins), is dropped with their runs. */
+function forgetLiveRuns(channels: readonly string[]): void {
+  forgetOakRuns(channels);
+  forgetBacktestRuns(channels);
+}
+
+/** The chart `chartId` has only `studies` left (none: it is closed): the runs of its other strategies are dropped, as
+ *  releaseUserScriptRuns does. */
+export function releaseStrategyRuns(chartId: string, studies: readonly string[] = []): void {
+  const kept = new Set(studies.map((id) => `${chartId}|${strategyKeyOf(id)}`));
+  const gone: string[] = [];
+  for (const [key, rt] of runtimes) {
+    if (!key.startsWith(`${chartId}|`) || kept.has(key)) continue;
+    rt.pacer.cancel();
+    if (!rt.pacer.running) {
+      runtimes.delete(key);
+      gone.push(key);
+      continue;
+    }
+    Object.assign(rt, { key: null, shape: null, visuals: null, visualsSeries: null, fullRunReason: null, released: true });
+  }
+  forgetLiveRuns(gone);
 }
 
 /** Editor-side hook: a script was deleted. */

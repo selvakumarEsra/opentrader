@@ -41,6 +41,7 @@ import {
 } from "../../../data/datafeed";
 import { onTicks, setTickSubscription } from "../../../data/datafeed-live";
 import { nextTickBarTime, tickCount } from "../../../data/tick-bars";
+import { retryTransient } from "../../../data/connection";
 import type { Tick } from "../../../bindings";
 import { cachedSymbolSessions } from "../../../data/session";
 import { getFundamentals, type Fundamentals } from "../../../data/fundamentals";
@@ -78,6 +79,9 @@ type Entry = {
   extending: boolean;
   /** Per-day volume baseline of a forming week / month bar (live). */
   volBase: { barTime: number; dayTime: number; base: number } | null;
+  /** The newest daily bar the loaded week / month bars were made of: when it is the current day's, its volume so far
+   *  is in the last bar already. */
+  lastDay: { time: number; volume: number } | null;
   /** A tick timeframe: the live bar being filled and its ticks so far. */
   tickBar: { time: number; count: number } | null;
   stopLive: (() => void) | null;
@@ -234,7 +238,7 @@ export class OtherSymbolBars {
     const key = this.entryKey(sym, resolution);
     let e = this.entries.get(key);
     if (!e) {
-      e = { symbol: sym, resolution, session: this.sessionOf(sym), lower: false, wantFrom: Infinity, bars: null, seen: null, failed: false, exhausted: false, extending: false, volBase: null, tickBar: null, stopLive: null, idle: null };
+      e = { symbol: sym, resolution, session: this.sessionOf(sym), lower: false, wantFrom: Infinity, bars: null, seen: null, failed: false, exhausted: false, extending: false, volBase: null, lastDay: null, tickBar: null, stopLive: null, idle: null };
       this.entries.set(key, e);
       this.load(key, e);
     }
@@ -257,7 +261,7 @@ export class OtherSymbolBars {
     const key = this.lowerKey(sym, resolution, session);
     let e = this.entries.get(key);
     if (!e) {
-      e = { symbol: sym, resolution, session, lower: true, wantFrom: from, bars: null, seen: null, failed: false, exhausted: false, extending: false, volBase: null, tickBar: null, stopLive: null, idle: null };
+      e = { symbol: sym, resolution, session, lower: true, wantFrom: from, bars: null, seen: null, failed: false, exhausted: false, extending: false, volBase: null, lastDay: null, tickBar: null, stopLive: null, idle: null };
       this.entries.set(key, e);
       this.load(key, e);
     } else if (from < e.wantFrom) {
@@ -420,6 +424,8 @@ export class OtherSymbolBars {
         e.bars = r.bars
           .filter((c) => c.time != null && c.open != null && c.high != null && c.low != null && c.close != null)
           .map((c) => ({ time: c.time!, open: c.open!, high: c.high!, low: c.low!, close: c.close!, volume: c.volume ?? 0 }));
+        const day = r.daily?.[r.daily.length - 1];
+        e.lastDay = day?.time != null ? { time: day.time, volume: day.volume ?? 0 } : null;
         e.seen = null;
         this.startLive(key, e);
         this.extend(key, e);
@@ -454,7 +460,8 @@ export class OtherSymbolBars {
       spanDays = Math.min(spanDays, Math.ceil((left * seconds) / 86400));
     }
     e.extending = true;
-    getBarsBefore(e.symbol, e.resolution, first, e.session, spanDays)
+    // A server that cannot be reached is tried again, as for the first load: only an answer ends the history.
+    retryTransient(() => getBarsBefore(e.symbol, e.resolution, first, e.session, spanDays), () => this.alive(key, e))
       .then((rows) => {
         if (!this.alive(key, e) || !e.bars) return;
         const older = rows
@@ -545,6 +552,8 @@ export class OtherSymbolBars {
     if (bar.time < lastTime) return false;
     if (!last || bar.time > lastTime) {
       bars.push({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close, volume: bar.volume });
+      // A new week / month bar holds the current day's volume only: the day's next updates replace it.
+      e.volBase = { barTime: bar.time, dayTime: bar.dayTime ?? 0, base: 0 };
       return true;
     }
     const iv = e.resolution;
@@ -554,7 +563,9 @@ export class OtherSymbolBars {
     else if (!isIntradayResolution(iv)) {
       const day = bar.dayTime ?? 0;
       if (!e.volBase || e.volBase.barTime !== bar.time || e.volBase.dayTime !== day) {
-        e.volBase = { barTime: bar.time, dayTime: day, base: last.volume ?? 0 };
+        // The volume of the days before the current one.
+        const today = e.lastDay?.time === day ? e.lastDay.volume : 0;
+        e.volBase = { barTime: bar.time, dayTime: day, base: Math.max(0, (last.volume ?? 0) - today) };
       }
       volume = e.volBase.base + bar.volume;
     } else volume = Math.max(last.volume ?? 0, bar.volume);

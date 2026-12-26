@@ -377,6 +377,12 @@ verifies:
   - src/release/__tests__/plugin-workflows.test.ts:releases only in selvakumarEsra/opentrader
   - src/release/__tests__/plugin-workflows.test.ts:adds the IBKR and MT5 packages to the release, in the fork only, and waits for them
 
+implementations:
+  - .github/workflows/plugin-ibkr.yml
+  - .github/workflows/plugin-mt5.yml
+  - plugins/ibkr/build.ps1
+  - plugins/mt5/build.ps1
+
 **Acceptance**
 <!-- id: REQ-UPS-011.A1 -->
 - A tag `plugin-ibkr-v<version>` in selvakumarEsra/opentrader releases `ibkr-<version>.zip` with its `.sig` and a catalog entry; the zip verifies against the fork's pubkey.
@@ -395,6 +401,17 @@ Upstream's Plugin protocol change (bfb1d56d): `qty` of `broker.modify` is the or
 is). The window still shows and edits what is left to fill. The fork's `plugins/PROTOCOL.md` takes this rule with its
 own sections kept.
 
+implementations:
+  - src/data/trading/plugin-broker.ts:modify
+  - src/data/trading/order-total.ts:wholeOf
+  - src-tauri/crates/core/src/plugins/broker.rs:OrderTicket
+  - plugins/PROTOCOL.md
+
+verifies:
+  - src/data/trading/__tests__/plugin-broker-partly-filled.test.ts
+  - src/data/trading/__tests__/plugin-broker-pending.test.ts
+  - src-tauri/crates/core/src/plugins/broker.rs:the_filled_part_goes_with_a_modified_order
+
 **Acceptance**
 <!-- id: REQ-UPS-012.A1 -->
 - For an order of 100 with 40 filled, a new price alone sends `"qty":100,"filledQty":40`.
@@ -411,6 +428,19 @@ quantity, so it passes `qty` as it is. It refuses a change when the broker has a
 error. When `filledQty` is absent (an older app sent what was left), it keeps the order's whole quantity if `qty`
 equals what is left at the broker, and refuses otherwise when part is filled. Zerodha and Dhan serve data only
 today; a broker capability added to them, or a shared helper in `plugins/kit`, follows the same rule.
+
+moomoo has no brackets (`brackets` and `positionBrackets` are false: a take profit or stop loss is an order of its
+own), so A4's exit is a working order changed through the same `broker.modify` path and keeps its whole quantity there.
+
+implementations:
+  - plugins/moomoo/src/trade/map.rs:modify_qty
+  - plugins/moomoo/src/trade/map.rs:modify_request
+  - plugins/moomoo/src/trade/mod.rs:modify
+  - plugins/template/plugin.py
+
+verifies:
+  - plugins/moomoo/src/trade/map.rs:a_partly_filled_order_changed_keeps_its_whole_quantity
+  - plugins/moomoo/tests/app_protocol.rs:a_partly_filled_order_changed_keeps_its_whole_quantity
 
 **Acceptance**
 <!-- id: REQ-UPS-013.A1 -->

@@ -39,4 +39,4 @@ To trade, choose **Trade > Connect broker… > MetaTrader 5**, then **Trade > Tu
 
 ## Build
 
-`./build.ps1` compiles the EA with MetaEditor, zips it with `opentrader-plugin.json`, signs the zip and prints the catalog entry. It runs on Windows with MetaTrader 5 installed.
+`./build.ps1` compiles the EA with MetaEditor, zips it with `opentrader-plugin.json`, signs the zip and prints the catalog entry. It runs on Windows with MetaTrader 5 installed. Released packages are built and signed by the workflow `.github/workflows/plugin-mt5.yml` on a tag `plugin-mt5-v<version>`, never by hand.

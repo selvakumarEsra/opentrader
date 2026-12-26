@@ -71,6 +71,6 @@ Not served yet: other countries' stocks, options, indexes, tick charts.
 
 ## Build
 
-`./build.ps1` builds the program with Cargo, zips it with `opentrader-plugin.json`, signs the zip and prints the catalog entry. `cargo test` runs the tests; they need no IB Gateway and no login.
+`./build.ps1` builds the program with Cargo, zips it with `opentrader-plugin.json`, signs the zip and prints the catalog entry; released packages are built and signed by the workflow `.github/workflows/plugin-ibkr.yml` on a tag `plugin-ibkr-v<version>`. `cargo test` runs the tests; they need no IB Gateway and no login.
 
 The program reaches the broker through `src/link.rs`: `Link::Gateway` speaks the socket API of IB Gateway / TWS (the `ibapi` crate), `Link::Direct` logs in itself with the [ibx](https://github.com/deepentropy/ibx) engine (`src/direct.rs`). Both give the same answers, so the rest of the plugin works the same in both modes. The plugin needs OpenTrader with Plugin API 3 (password settings and prompts).

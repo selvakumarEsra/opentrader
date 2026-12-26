@@ -139,6 +139,9 @@ async fn fake_opend_seen(pem: Option<String>, seen: Option<tokio::sync::mpsc::Un
                     }
                     2001 => ok(json!({"accList":[{"trdEnv":0,"accID":"1","trdMarketAuthList":[2,1]}]})),
                     2101 => ok(json!({"funds":{"power":5000,"totalAssets":10000,"cash":9000,"marketVal":1000,"unrealizedPL":12.5,"realizedPL":0}})),
+                    // A working buy limit of 100 AAPL with 40 filled.
+                    2201 => ok(json!({"orderList":[{"trdSide":1,"orderType":1,"orderStatus":10,"orderID":"77","code":"AAPL","secMarket":2,
+                        "qty":100,"price":150,"fillQty":40,"fillAvgPrice":149.9,"timeInForce":0,"updateTimestamp":1746799230.0}]})),
                     2102 => ok(json!({"positionList":[{"positionID":"55","positionSide":0,"code":"AAPL","secMarket":2,"qty":10,"costPrice":150,"price":160,"plVal":100}]})),
                     2202 => {
                         let c = &req["c2s"];
@@ -330,6 +333,51 @@ async fn an_order_is_placed_and_its_fill_is_told() {
 
     let refused = app.ask(8, "broker.place", json!({"ticker":"HK:00700","side":"buy","type":"market","qty":100})).await;
     assert!(refused["error"]["message"].as_str().unwrap().contains("does not trade"), "{refused}");
+}
+
+/// REQ-UPS-012 / REQ-UPS-013: a change of a partly filled order reaches OpenD with the order's whole quantity, or is
+/// refused before it.
+#[tokio::test]
+async fn a_partly_filled_order_changed_keeps_its_whole_quantity() {
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = FakeApp::start(fake_opend_seen(None, Some(tx)).await).await;
+    loop {
+        let m = app.next().await;
+        if m["method"] == "broker.state" && m["params"]["connected"] == true {
+            assert_eq!((m["params"]["orders"][0]["qty"].as_f64(), m["params"]["orders"][0]["filledQty"].as_f64()), (Some(100.0), Some(40.0)));
+            break;
+        }
+    }
+    let change = |qty: f64, filled: Option<f64>| {
+        let mut p = json!({"orderId":"77","ticker":"US:AAPL","side":"buy","type":"limit","qty":qty,"limitPrice":151,"stopPrice":null,
+            "takeProfit":null,"stopLoss":null});
+        if let Some(f) = filled {
+            p["filledQty"] = json!(f);
+        }
+        p
+    };
+    // The changes OpenD got (Trd_ModifyOrder) so far.
+    let mut modified = move || {
+        let mut out = Vec::new();
+        while let Ok((proto, c2s)) = seen.try_recv() {
+            if proto == 2205 {
+                out.push((c2s["qty"].as_f64(), c2s["price"].as_f64()));
+            }
+        }
+        out
+    };
+    let a = app.ask(20, "broker.modify", change(100.0, Some(40.0))).await;
+    assert_eq!(a["result"], json!({}), "{a}");
+    assert_eq!(modified(), [(Some(100.0), Some(151.0))]);
+    // The app saw less filled than the broker has now, and asks no more than is filled: refused, nothing sent.
+    let a = app.ask(21, "broker.modify", change(40.0, Some(0.0))).await;
+    assert!(a["error"]["message"].as_str().unwrap().contains("already filled"), "{a}");
+    // An older app sends what was left to fill: the whole order when it is what is left at the broker.
+    let a = app.ask(22, "broker.modify", change(60.0, None)).await;
+    assert_eq!(a["result"], json!({}), "{a}");
+    let a = app.ask(23, "broker.modify", change(50.0, None)).await;
+    assert!(a["error"]["message"].as_str().unwrap().contains("partly filled"), "{a}");
+    assert_eq!(modified(), [(Some(100.0), Some(151.0))]);
 }
 
 #[tokio::test]

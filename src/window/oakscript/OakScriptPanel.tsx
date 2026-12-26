@@ -144,7 +144,7 @@ export function OakScriptPanel(props: Props) {
   const [moreOpen, setMoreOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   let moreBtn!: HTMLButtonElement;
-  let editorApi: { commandPalette: () => void } | undefined;
+  let editorApi: { commandPalette: () => void; flush: () => void } | undefined;
   let importInputRef: HTMLInputElement | undefined;
 
   /** A stored script to hold while a built-in is current (the current id stays the built-in's); none stored: an
@@ -369,7 +369,8 @@ export function OakScriptPanel(props: Props) {
       // Persist the compiled shape and redraw the study on any chart using it.
       notifyScriptCompiled(scriptId, meta);
       notifyUserStrategyCompiled(scriptId, meta);
-      props.onScriptChange?.({ kind: "compiled", scriptId, source });
+      // Not a source overtaken by a newer one: the chart window would run it.
+      if (engine.runsSource(scriptId, source)) props.onScriptChange?.({ kind: "compiled", scriptId, source });
       if (scriptId === currentScript().id) setIsStrategy(!!meta.strategy);
       log("info", translateWith("\"{0}\" compiled.", name));
     } catch (err) {
@@ -705,7 +706,11 @@ export function OakScriptPanel(props: Props) {
                       ? ["window", "tab"]
                       : ["tab"]
               }
-              onOpenEditor={(where) => props.onOpenEditor?.(where)}
+              onOpenEditor={(where) => {
+                // The editor opened there starts from the text shown here.
+                editorApi?.flush();
+                props.onOpenEditor?.(where);
+              }}
               onEditorSettings={() => setSettingsOpen(true)}
               onProfiler={toggleProfiler}
               onLogs={() => (props.onLogs ? props.onLogs(currentScript().id) : openScriptLogs({ scriptId: currentScript().id }))}

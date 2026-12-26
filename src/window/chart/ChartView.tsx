@@ -53,7 +53,8 @@ import { type LegendValues } from "./ChartLegend";
 import { type DialogTab } from "./IndicatorSettingsDialog";
 import { PriceScaleWatch } from "./scale-watch";
 import { type IndicatorLegendRow } from "./indicators/indicator-controller";
-import { isStrategyId } from "./indicators/strategy-entries";
+import { isStrategyId, releaseStrategyRuns } from "./indicators/strategy-entries";
+import { releaseUserScriptRuns } from "./indicators/user-scripts";
 import { strategyTester } from "../../data/strategy-tester-store";
 import { registerChartState, type ChartBar } from "../../data/chart-state-registry";
 import { ChartContextMenu } from "./ChartContextMenu";
@@ -63,6 +64,7 @@ import { cursorForMode } from "../drawings/cursors";
 import { createLabProbe } from "./view/lab";
 import { createChartCx, type ChartCore, type ChartCx, type ChartMenuState, type ChartViewProps, type ShownSeries } from "./view/context";
 import { appearanceOptions } from "./view/helpers";
+import { viewSeries } from "./saved-view";
 import { createNavigation } from "./view/navigation";
 import { createMenus } from "./view/menus";
 import { createPriceAxis } from "./view/price-axis";
@@ -485,7 +487,6 @@ export function ChartView(props: ChartViewProps) {
       // The slice of the loaded bars the chart is given follows the view (bar-slice.ts), then history pages in.
       cx.followSlice();
       cx.maybeLoadOlder();
-      cx.maybeLoadNewer();
       // Persist the user's anchor (debounced) so it survives tab switches +
       // reloads. Skipped while a symbol swap is mid-flight (the apply effect is
       // about to set the range itself — capturing the outgoing/transient range
@@ -504,13 +505,14 @@ export function ChartView(props: ChartViewProps) {
           cx.rangePersistTimer = setTimeout(() => {
             cx.rangePersistTimer = undefined;
             if (props.symbol !== forSym || props.interval !== forInt || !cx.chart) return;
-            // Price-based types: the item count changes with the data, so
-            // the view is saved relative to the last item.
-            const last = isTransformType(cx.activeType) ? cx.mainLastIndex() : null;
+            // With the last bar's place and the series: the view is put back
+            // relative to them (saved-view.ts).
+            const newest = cx.raw[cx.raw.length - 1];
+            const last = isTransformType(cx.activeType) || !newest ? cx.mainLastIndex() : (cx.chart.timeScale().timeToIndex(newest.time, true) as number | null);
             // Bar spacing and right offset too: a chart a larger template
             // adds opens at them (reference app).
             const scale = { barSpacing: cx.chart.timeScale().options().barSpacing, rightOffset: cx.chart.timeScale().scrollPosition() };
-            cx.edits.setVisibleRange(last != null ? { from: lr.from, to: lr.to, last, ...scale } : { from: lr.from, to: lr.to, ...scale });
+            cx.edits.setVisibleRange({ from: lr.from, to: lr.to, ...(last != null ? { last } : {}), ...scale, series: viewSeries(props.symbol, props.interval, props.session) });
           }, 250);
         }
       }
@@ -540,6 +542,9 @@ export function ChartView(props: ChartViewProps) {
       cx.chart?.timeScale().unsubscribeVisibleLogicalRangeChange(onStyleRange);
       cx.controller?.destroy();
       cx.controller = null;
+      // Nothing calculates for this chart any more (its id is not used again).
+      releaseUserScriptRuns(String(paneId));
+      releaseStrategyRuns(String(paneId));
       removeChart(cx.chart);
       cx.chart = null;
       cx.series = null;
