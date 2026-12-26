@@ -130,7 +130,7 @@ impl HubAuth {
         Ok(fresh)
     }
 
-    fn origin_ok(&self, headers: &HeaderMap) -> bool {
+    pub(crate) fn origin_ok(&self, headers: &HeaderMap) -> bool {
         let Some(list) = &self.origins else { return true };
         match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
             None => true,

@@ -11,6 +11,8 @@
  *                               whose WebSocket cannot open (see poll.rs).
  *   GET  /api/ticker-icon/<url> ticker logos (the token stays here).
  *   GET  /api/health
+ *   /api/community/…           the Community, forwarded to the hub with the
+ *                               visitor's token (community.rs, specs/hub-community.md)
  *   /hub-auth/…, /auth/callback, /hub/…  the visitor's sign-in to the owner's
  *                               market data hub and the hub calls made with
  *                               it (hub_auth.rs, specs/hub-sign-in.md)
@@ -37,6 +39,7 @@
  *   OPENTRADER_OAUTH_CLIENT_ID the hub client of this server (opentrader-web)
  */
 mod clients;
+mod community;
 mod hub_auth;
 mod invoke;
 mod limits;
@@ -141,7 +144,7 @@ async fn main() {
         .layer(cors);
     // Same-origin only: the page's hub sign-in and its hub calls, with the session cookie.
     if let Some(hub) = &hub {
-        app = app.merge(hub.router());
+        app = app.merge(hub.router()).merge(community::router(hub));
     }
     if let Ok(dir) = std::env::var("OPENTRADER_STATIC_DIR") {
         let dir = std::path::Path::new(&dir);
