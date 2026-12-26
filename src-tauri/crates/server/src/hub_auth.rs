@@ -9,6 +9,7 @@
  *   GET  /hub-auth/session    who is signed in and the granted scopes (no token)
  *   POST /hub-auth/sign-out   revoked at the hub, session deleted, cookie cleared
  *   ANY  /hub/<path>          the hub's `<path>` with the session's token (401 without a session)
+ *   GET  /hub-stream/rt       the hub's real-time stream, authenticated here (hub_stream.rs, specs/hub-live-stream.md)
  *
  * Other routes of this server reach the hub for the visitor with `HubAuth::send(headers, build)` or read the token
  * with `HubAuth::bearer(headers)`.
@@ -53,6 +54,13 @@ pub struct WebSession {
     user: UserInfo,
     scope: Mutex<String>,
     used: Mutex<Instant>,
+}
+
+impl WebSession {
+    /// The hub granted the session `scope` (REQ-HSI-006), e.g. `stream:rt` for the real-time stream (hub_stream.rs).
+    pub fn has_scope(&self, scope: &str) -> bool {
+        hub_oauth::has_scope(&self.scope.locked(), scope)
+    }
 }
 
 /// Why a hub request for the visitor was not made or answered.
@@ -117,6 +125,7 @@ impl HubAuth {
             .route("/hub-auth/session", get(session_view))
             .route("/hub-auth/sign-out", post(sign_out))
             .route("/hub/{*path}", any(proxy))
+            .route("/hub-stream/rt", get(crate::hub_stream::stream))
             .with_state(self.clone())
     }
 
@@ -130,7 +139,7 @@ impl HubAuth {
         Ok(fresh)
     }
 
-    fn origin_ok(&self, headers: &HeaderMap) -> bool {
+    pub(crate) fn origin_ok(&self, headers: &HeaderMap) -> bool {
         let Some(list) = &self.origins else { return true };
         match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
             None => true,
@@ -382,6 +391,7 @@ mod tests {
         valid: Mutex<String>,
         scope: Mutex<String>,
         market_auth: Mutex<Vec<String>>,
+        stream_texts: Mutex<Vec<String>>,
     }
 
     async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
@@ -417,6 +427,25 @@ mod tests {
                         }
                     }
                     StatusCode::OK
+                }),
+            )
+            .route(
+                "/market/v1/stream/rt",
+                get(|State(s): State<Arc<Stub>>, ws: axum::extract::ws::WebSocketUpgrade| async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        use axum::extract::ws::Message;
+                        while let Some(Ok(Message::Text(t))) = socket.recv().await {
+                            s.stream_texts.locked().push(t.to_string());
+                            let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap_or_default();
+                            let reply = match v["op"].as_str() {
+                                Some("auth") => r#"[{"type":"status","status":"authenticated"}]"#.to_string(),
+                                _ => r#"[{"type":"subscribed","channel":"trade:NSE:RELIANCE"},{"type":"trade","ticker":"NSE:RELIANCE","p":101}]"#.to_string(),
+                            };
+                            if socket.send(Message::Text(reply.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    })
                 }),
             )
             .route(
@@ -583,5 +612,50 @@ mod tests {
         assert_eq!(r.status(), 200);
         assert_eq!(*stub.market_auth.locked(), ["Bearer mdh_live_access0", "Bearer mdh_live_access1"]);
         assert!(matches!(auth.send(&HeaderMap::new(), |t| reqwest::Client::new().get(&url).bearer_auth(t)).await, Err(SendError::NoSession)));
+    }
+
+    // specs/hub-live-stream.md REQ-HLS-001 (browser version): the page opens the stream through this server, which
+    // sends the session's token in the auth message; the page's own auth is dropped and no token reaches the page.
+    #[tokio::test]
+    async fn the_page_streams_through_the_server_which_authenticates() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+        let (hub, stub) = stub_hub("rest:read web stream:rt").await;
+        let (origin, _auth, b) = web(&hub).await;
+        let ws_url = format!("ws{}/hub-stream/rt", &origin[4..]);
+        // without a session: no stream
+        assert!(tokio_tungstenite::connect_async(&ws_url).await.is_err());
+        let cookie = sign_in(&origin, &b).await;
+        let mut req = ws_url.as_str().into_client_request().unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        let (mut page, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        page.send(Message::Text(r#"{"op":"auth","token":"forged"}"#.into())).await.unwrap();
+        page.send(Message::Text(r#"{"op":"subscribe","channels":["trade:NSE:RELIANCE"]}"#.into())).await.unwrap();
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            if let Some(Ok(Message::Text(t))) = page.next().await {
+                got.push(t);
+            }
+        }
+        assert!(got[0].contains("authenticated") && got[1].contains(r#""p":101"#), "{got:?}");
+        assert!(!got.iter().any(|t| t.contains("mdh_")), "no token reaches the page");
+        let texts = stub.stream_texts.locked().clone();
+        assert_eq!(texts, vec![r#"{"op":"auth","token":"mdh_live_access0"}"#.to_string(), r#"{"op":"subscribe","channels":["trade:NSE:RELIANCE"]}"#.to_string()]);
+    }
+
+    // REQ-HSI-006.A3 (browser version): without stream:rt, no stream is opened.
+    #[tokio::test]
+    async fn without_stream_rt_the_server_opens_no_stream() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (hub, stub) = stub_hub("rest:read web").await;
+        let (origin, _auth, b) = web(&hub).await;
+        let cookie = sign_in(&origin, &b).await;
+        let mut req = format!("ws{}/hub-stream/rt", &origin[4..]).into_client_request().unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+        assert!(stub.stream_texts.locked().is_empty());
     }
 }

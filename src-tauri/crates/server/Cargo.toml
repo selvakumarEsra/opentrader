@@ -20,3 +20,5 @@ serde_json = "1"
 futures-util = "0.3"
 # The hub calls made for a visitor (hub_auth.rs); features come with opentrader-core's.
 reqwest = { version = "0.12", default-features = false }
+# The visitor's hub stream (hub_stream.rs); features come with opentrader-core's.
+tokio-tungstenite = { version = "0.24", default-features = false }
