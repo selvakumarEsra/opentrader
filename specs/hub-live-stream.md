@@ -143,7 +143,9 @@ verifies:
 <!-- id: REQ-HLS-005 -->
 ## The title-bar badge MUST show the hub tier from the token's scopes when a window starts
 
-For a focused chart on a hub symbol, the badge (REQ-DATA-BADGE-001) reads "Real-time" when the hub's real-time session is up, and "Polled (not live)" when no hub stream runs. There is no delayed tier for hub symbols. The backend keeps the current hub tier: from the hub token's scopes (HSI-DOC), updated by the stream's refusals and `downgraded` status. Each window reads it at start and then follows the tier events. So a window opened after the session came up shows "Real-time" at once (upstream 6ca1a50c). While the first real-time session is being made, the badge shows no tier, for at most 20 s.
+For a focused chart on a hub symbol, the badge (REQ-DATA-BADGE-001) reads "Real-time" when the hub's real-time session is up, and "Polled (not live)" when no hub stream runs. There is no delayed tier for hub symbols. The backend keeps the current hub tier: from the hub token's scopes (HSI-DOC), updated by the stream's refusals and `downgraded` status. Each window reads it at start and then follows the tier events. So a window opened after the session came up shows "Real-time" at once (upstream 6ca1a50c). While the first real-time session is being made, the badge shows no tier, for at most 20 s. A hub symbol's session
+lists the hub's intervals, which does not make it a data plugin's: its chart shows the plugin badge only while a data
+plugin owns its exchange (fixed 27/12/2026, found in the GUI tests: it read "Plugin data").
 
 
 implementations:
@@ -152,6 +154,7 @@ implementations:
   - src-tauri/src/hub_live.rs:hub_live_tier
   - src/data/hub/live.ts:initHubTier
   - src/window/shell/data-source-badge.ts:dataBadge
+  - src/window/shell/data-source-badge.ts:chartFromPlugin
   - src/window/shell/TabPanelActions.tsx:TabPanelActions
 
 verifies:
@@ -160,6 +163,7 @@ verifies:
   - src/data/hub/__tests__/live.test.ts:is read when a window starts, without waiting for an event (A1), then follows the events (A3)
   - src/window/shell/__tests__/data-source-badge.test.ts:shows a hub symbol's tier: real-time, or polled, never delayed (REQ-HLS-005.A1, A2, A3)
   - src/window/shell/__tests__/data-source-badge.test.ts:keeps the app's own badge for a symbol that is not the hub's, whatever the hub tier (REQ-HLS-005.A4)
+  - src/window/shell/__tests__/data-source-badge.test.ts:shows the hub tier for a hub symbol whose exchange no plugin owns
 
 **Acceptance**
 <!-- id: REQ-HLS-005.A1 -->

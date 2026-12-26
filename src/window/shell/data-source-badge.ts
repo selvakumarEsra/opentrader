@@ -17,6 +17,14 @@ export function servedByPlugin(symbol: string | null | undefined): boolean {
   return !!symbol && !!cachedSymbolSessions(symbol)?.intervals.length;
 }
 
+/** Whether the focused chart's bars come from a data plugin. A hub symbol's session lists its intervals too (the hub
+ *  has no seconds bars), so for an Indian symbol while the hub is set (`hubSymbol`) a plugin serves it only when a
+ *  plugin owns its exchange now (`pluginOwnsExchange`); else the hub does and the badge shows the hub tier
+ *  (specs/hub-live-stream.md REQ-HLS-005; fixed 27/12/2026: it showed "Plugin data"). */
+export function chartFromPlugin(s: { sessionIntervals: boolean; hubSymbol: boolean; pluginOwnsExchange: boolean }): boolean {
+  return s.hubSymbol ? s.pluginOwnsExchange : s.sessionIntervals;
+}
+
 /** The badge's text and tooltip. `paid`: the paid tier is on (the badge opens the plan dialog). `hub`: the hub tier
  *  when the focused chart's symbol is the hub's (specs/hub-live-stream.md REQ-HLS-005); it has no delayed tier, and
  *  while its first real-time session is being made the badge shows none (empty label). */

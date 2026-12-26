@@ -6,7 +6,7 @@ vi.mock("../../../data/session/symbol-sessions", () => ({
   cachedSymbolSessions: (s: string) => (served.has(s) ? { intervals: served.get(s) } : null),
 }));
 
-import { dataBadge, servedByPlugin } from "../data-source-badge";
+import { chartFromPlugin, dataBadge, servedByPlugin } from "../data-source-badge";
 
 const base = { plugin: false, paid: false, realtimeActive: false, realtimeElsewhere: false };
 
@@ -52,5 +52,14 @@ describe("the data badge", () => {
     expect(dataBadge({ ...base, paid: true, realtimeActive: true, hub: null })).toMatchObject({ label: "Real-time", realtime: true });
     // a data plugin's symbol stays the plugin's
     expect(dataBadge({ ...base, plugin: true, hub: "realtime" }).label).toBe("Plugin data");
+  });
+
+  // specs/hub-live-stream.md REQ-HLS-005: a hub symbol's session lists its intervals, which is no plugin's.
+  it("shows the hub tier for a hub symbol whose exchange no plugin owns", () => {
+    expect(chartFromPlugin({ sessionIntervals: true, hubSymbol: true, pluginOwnsExchange: false })).toBe(false);
+    expect(chartFromPlugin({ sessionIntervals: true, hubSymbol: true, pluginOwnsExchange: true })).toBe(true);
+    expect(chartFromPlugin({ sessionIntervals: true, hubSymbol: false, pluginOwnsExchange: false })).toBe(true);
+    expect(chartFromPlugin({ sessionIntervals: false, hubSymbol: false, pluginOwnsExchange: false })).toBe(false);
+    expect(dataBadge({ ...base, hub: "polled" }).label).toBe("Polled (not live)");
   });
 });

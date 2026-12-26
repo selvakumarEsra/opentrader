@@ -17,7 +17,8 @@ import { track } from "../../data/analytics";
 import { isTauri, openNewWindow } from "./window-bridge";
 import { PAID_ENABLED, initPaid, realtimeActive, realtimeElsewhere } from "../../data/paid/plan";
 import { showPlanDialog } from "../paid/PlanDialog";
-import { dataBadge, servedByPlugin } from "./data-source-badge";
+import { chartFromPlugin, dataBadge, servedByPlugin } from "./data-source-badge";
+import { exchangeOwners } from "../../data/plugin-exchanges";
 import { hubTier, initHubTier, isHubSymbol } from "../../data/hub/live";
 import { maybeShowHubLiveNotice, showHubLiveNotice } from "../hub/hub-live-notice";
 
@@ -52,15 +53,20 @@ export function TabPanelActions(props: Props) {
   onMount(initPaid);
   onMount(initHubTier);
   // The focused chart's hub tier when its symbol is the hub's (specs/hub-live-stream.md REQ-HLS-005), else null.
+  const fromPlugin = () => {
+    const s = props.chartSymbol?.();
+    const exchange = s?.includes(":") ? s.slice(0, s.indexOf(":")).toUpperCase() : "";
+    return chartFromPlugin({ sessionIntervals: servedByPlugin(s), hubSymbol: isHubSymbol(s), pluginOwnsExchange: !!exchangeOwners()?.owner.has(exchange) });
+  };
   const hub = () => {
     const s = props.chartSymbol?.();
-    return isHubSymbol(s) && !servedByPlugin(s) ? hubTier() : null;
+    return isHubSymbol(s) && !fromPlugin() ? hubTier() : null;
   };
   const hubPolled = () => hub() === "polled";
   // A chart on a hub symbol without real-time: the hub admin notice, when due (REQ-HLS-006).
   createEffect(on(() => hub() !== null && props.chartSymbol?.(), (s) => { if (s) maybeShowHubLiveNotice(); }));
   const badge = () =>
-    dataBadge({ plugin: servedByPlugin(props.chartSymbol?.()), paid, realtimeActive: realtimeActive(), realtimeElsewhere: realtimeElsewhere(), hub: hub() });
+    dataBadge({ plugin: fromPlugin(), paid, realtimeActive: realtimeActive(), realtimeElsewhere: realtimeElsewhere(), hub: hub() });
 
   return (
     <div class="tab-panel-actions">
