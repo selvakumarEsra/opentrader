@@ -3,8 +3,8 @@ id: INHUB-DOC
 title: Indian market data from the owner's market data hub
 owner: "@selvakumar"
 priority: high
-version: 1
-depends_on: [FUND-VIEW-DOC, INDIA-DOC]
+version: 3
+depends_on: [FUND-VIEW-DOC, INDIA-DOC, SCREEN-MKT-DOC, DAILY-SERIES-DOC]
 ---
 
 <!-- id: INHUB-DOC -->
@@ -149,3 +149,173 @@ verifies:
 **Acceptance**
 <!-- id: REQ-INHUB-006.A1 -->
 - A 404 `{"code":"NOT_FOUND","error":"no such listing","ref":"ab12"}` reads `bars: no such listing (ref ab12)` and does not contain the token.
+
+<!-- id: REQ-INHUB-007 -->
+## The app's market clock MUST take the hub's time from its answers' X-Server-Time
+
+Added 26/12/2026 (merge of upstream 7333ed79, #67): upstream keeps one app clock set from its gateway's
+`X-Server-Time` (its `clock.rs`): it runs on the monotonic clock between readings, only moves forward, is set again
+after ten minutes, and takes a plugin's server time only when no server time came for ten minutes. Every hub answer
+under `/market/v1` carries `X-Server-Time` in Unix ms (market-data-hub REQ-MKT-007). The source of the time follows
+the symbol (owner decision, 26/12/2026; REQ-UPS-006): an Indian symbol's countdowns, session day in India time
+(REQ-INHUB-003), alerts and the India screener's session read the hub's time, with source `hub` shown in Diagnostics;
+a US symbol's, and everything not tied to an Indian symbol, read the gateway's. When the server a symbol reads has
+given no time, the other server's reading is used, then a plugin's, then the computer's clock. So a user who reads
+only Indian symbols from the hub still gets the hub's time. A missing, non-numeric or pre-2017 value is ignored, as
+upstream ignores one.
+
+**Acceptance**
+<!-- id: REQ-INHUB-007.A1 -->
+- With this computer's clock 5 minutes slow, a hub answer with `X-Server-Time` T makes the app clock read T (within the request's round trip), and Diagnostics names `hub` as the source.
+<!-- id: REQ-INHUB-007.A2 -->
+- A hub answer without the header, or with `abc` or `1700000` in it, leaves the clock unchanged.
+<!-- id: REQ-INHUB-007.A3 -->
+- A data plugin's server time is not taken while a hub or gateway time came less than ten minutes before.
+<!-- id: REQ-INHUB-007.A4 -->
+- With the gateway stamping T and the hub stamping T + 4 s, an `NSE:RELIANCE` bar countdown uses the hub's time and a `NASDAQ:AAPL` countdown the gateway's; neither takes the other server's time while its own server answers.
+
+<!-- id: REQ-INHUB-008 -->
+## A hub symbol's bid and ask MUST come from the hub's quote: chart lines, Buy / Sell spread and level 1
+
+Upstream draws the best bid and ask as chart lines (328fc9e2, #66), shows them with the spread on the chart's Buy /
+Sell buttons (11a3d824, #18) and in level 1 windows (643e6e87, `level1.rs`). For a hub symbol with no data plugin
+(REQ-INHUB-001) they come from the hub (market-data-hub REQ-MKT-010):
+- the snapshot poll's `quote` gives the chart's Bid and Ask lines and labels, refreshed at each poll (the hub has no
+  stream yet);
+- a level 1 window reads `GET <hub>/market/v1/quote/{T}` (`{"quote":{"t","bid","bidSize","ask","askSize",
+  "bidExchange","askExchange"}}`) when it opens and at each poll, as upstream's `level1.rs` reads its gateway's;
+- the Buy / Sell buttons show the hub's bid, ask and their spread when the connected broker gives none; a broker's
+  quote, when there is one, wins.
+A `quote` of `null`, a price that is not above 0, or a side without a price leaves that side empty: no line, no label
+and no spread (never a 0 spread from the last price).
+
+**Acceptance**
+<!-- id: REQ-INHUB-008.A1 -->
+- A snapshot of `NSE:RELIANCE` with `quote` bid 100.5 × 200 and ask 100.6 × 150 draws Bid at 100.5 and Ask at 100.6, and the Buy / Sell buttons show a spread of 0.1.
+<!-- id: REQ-INHUB-008.A2 -->
+- A level 1 window on `NSE:RELIANCE` asks `GET /market/v1/quote/NSE:RELIANCE` with the token and shows bid, ask, sizes and `XNSE`.
+<!-- id: REQ-INHUB-008.A3 -->
+- `{"quote":null}`, or an ask of 0, shows no Ask line and no spread; the Bid line stays when the bid is valid.
+<!-- id: REQ-INHUB-008.A4 -->
+- With a broker connected that quotes the symbol, the Buy / Sell buttons show the broker's bid and ask, not the hub's.
+
+<!-- id: REQ-INHUB-009 -->
+## Scripts MUST read a hub symbol's syminfo fields from the hub's ticker details
+
+Upstream d2559edb (#37) lets scripts read every `syminfo.*` field from the reference data, `na` where the symbol has
+none. For a hub symbol the details of REQ-INHUB-004 also read the hub's `isin`, `sector`, `industry`,
+`sharesOutstanding`, `listDate`, `root` and `expiration` (market-data-hub REQ-MKT-008): they give `syminfo.isin`,
+`syminfo.sector`, `syminfo.industry`, `syminfo.shares_outstanding_total`, `syminfo.root` and
+`syminfo.expiration_date`; `syminfo.country` is `IN`, `syminfo.currency` `INR` and `syminfo.timezone`
+`Asia/Kolkata`. A field the hub answers `null` (or leaves out) reads `na`; a script never stops on a hub symbol for a
+field of this list. `marketCap` is shown only when the hub gives it (owner token).
+
+**Acceptance**
+<!-- id: REQ-INHUB-009.A1 -->
+- A script on `NSE:RELIANCE` reads `syminfo.isin` `INE002A01018`, `syminfo.country` `IN` and `syminfo.timezone` `Asia/Kolkata`.
+<!-- id: REQ-INHUB-009.A2 -->
+- A script on an NFO NIFTY future reads `syminfo.root` `NIFTY` and its expiry as `syminfo.expiration_date`.
+<!-- id: REQ-INHUB-009.A3 -->
+- For a listing whose details answer `sector` `null`, `syminfo.sector` is `na` and the script runs on.
+<!-- id: REQ-INHUB-009.A4 -->
+- When the hub's ticker-details request fails (503 or no network), every field of the list reads `na` and the script does not stop with an error.
+
+<!-- id: REQ-INHUB-010 -->
+## A closed Indian listing of a reused symbol MUST be its own symbol in search and on charts
+
+Upstream 1a8e0693 (#183) shows a closed listing of a reused ticker as its own search line with a closed sign and its
+last session (`NASDAQ:DRAM~20170623`), daily bars only, with no live data. The hub addresses a closed Indian listing
+as `EXCHANGE:SYMBOL~YYYYMMDD` and lists it with `closed` (market-data-hub REQ-MKT-009). The fork:
+- routes a symbol with that suffix to the hub as its exchange is routed (REQ-INHUB-001);
+- shows each search row with `closed` after the active one, with the closed sign and the date;
+- charts it from the hub's daily bars only, never joined with the active listing's bars, and asks no snapshot poll,
+  quote or minute bars for it.
+
+**Acceptance**
+<!-- id: REQ-INHUB-010.A1 -->
+- The hub's rows `NSE:XYZ` (`closed` `null`) and `NSE:XYZ~20190315` (`closed` `2019-03-15`) give two search lines, the second with the closed sign and 15/03/2019.
+<!-- id: REQ-INHUB-010.A2 -->
+- `NSE:XYZ~20190315` routes to the hub; its chart asks only `tf=1d` bars, none after 2019-03-15, and no snapshot.
+<!-- id: REQ-INHUB-010.A3 -->
+- The chart of `NSE:XYZ` holds none of the closed listing's bars.
+
+<!-- id: REQ-INHUB-011 -->
+## Cached daily bars of a hub symbol MUST be read again when the hub's `corrected` changes
+
+Upstream 121e6e91 (#7) puts the gateway's `corrected` (splits answer) into the daily-bar cache's epoch, so a stock
+whose bars were corrected is read again. The hub's `GET /market/v1/splits?ticker=` answers `corrected` (RFC 3339, or
+`null`; market-data-hub REQ-MKT-011). Any cache that keeps a hub symbol's closed daily bars (the one file per stock
+of DAILY-SERIES-DOC, or a memo) is kept under that value, read at most once a day per symbol: when it changes, the
+cached bars are dropped and read from the hub again. `null` keeps the cache. A splits request that fails keeps the
+cache and does not hold the chart back.
+
+**Acceptance**
+<!-- id: REQ-INHUB-011.A1 -->
+- With cached daily bars of `NSE:RELIANCE` under `corrected` `null`, an answer of `2026-12-20T10:00:00Z` drops them and the next daily load asks the hub for the full range.
+<!-- id: REQ-INHUB-011.A2 -->
+- The same `corrected` on the next day keeps the cache and asks only the sessions after it.
+<!-- id: REQ-INHUB-011.A3 -->
+- A splits request answering 503 leaves the cached bars served.
+<!-- id: REQ-INHUB-011.A4 -->
+- A `corrected` of `null`, or a value equal to the one the cache is kept under, never drops the cached bars and causes no full-range request.
+
+<!-- id: REQ-INHUB-012 -->
+## The India screener MUST read its columns from the hub's India screener state
+
+When the hub is set, the India market of the Stock Screener (SCREEN-MKT-DOC) reads its daily columns from
+`GET <hub>/v1/screener/india/state` (market-data-hub REQ-ISR-004) as the US market reads its gateway's state: each
+state key is the field id the screener already uses, and the stepped values (`<id>|next`…, REQ-ISR-011) are stepped
+with the India row's live bar (the data plugin's quote, else the hub snapshot). This covers upstream #415's columns
+for India: price × average volume, change from open, New high / New low, Last trade time (the latest NSE session that
+opened at 09:15 India time, by the NSE calendar), Symbol type (`type`), Primary listing (`listing` `primary`), the
+technicals (REQ-ISR-010), VWAP (the session's typical price from the live bar) and, for the owner's token, the `f.`
+fundamentals (REQ-ISR-009). A field whose key the answer lacks is not offered for India, as upstream offers only held
+keys. Without the hub, India keeps REQ-SCREEN-MKT-004's columns from the plugin's bar store.
+
+**Acceptance**
+<!-- id: REQ-INHUB-012.A1 -->
+- With the hub set and the broker logged out, India lists `NSE:RELIANCE` with RSI, `AvgValue.Traded_30d` and `Aroon.Up` from the state, and the Primary listing filter leaves out `BSE:RELIANCE`.
+<!-- id: REQ-INHUB-012.A2 -->
+- At 09:10 India time on a trading day, Last trade time "Yes" matches the rows with `active_symbol` 1 of the previous session; from 09:15 a row matches only once it has traded today.
+<!-- id: REQ-INHUB-012.A3 -->
+- A non-owner token's state has no `f.revenue_ttm`, and the India filters offer no Revenue; the owner's offer it.
+<!-- id: REQ-INHUB-012.A4 -->
+- A row with `DonchCh20|h19` `null` shows no Donchian value during the session, not one from the live bar alone.
+
+<!-- id: REQ-INHUB-013 -->
+## The India screener state MUST download in the background and be checked with its ETag
+
+As upstream 03349998 (#45) does for the US state, the India state is fetched 30 s after launch and checked every
+15 minutes while no screener is open, and a screener opened during a download reads the copy that download writes.
+The app keeps the hub answer's `ETag` with its copy and sends it as `If-None-Match` (not upstream's quoted `asof`,
+which the hub does not answer): a 304 keeps the copy (market-data-hub REQ-ISR-012). 403 `market_not_allowed` means
+no India state for this token: India keeps its plugin columns and the check is not retried until the token changes.
+503 `not_ready` is retried after its `Retry-After`. Saving or forgetting the token drops the copy.
+
+**Acceptance**
+<!-- id: REQ-INHUB-013.A1 -->
+- The second check of an unchanged state sends the first answer's ETag, gets 304, and the screener opens without a download.
+<!-- id: REQ-INHUB-013.A2 -->
+- A 403 `market_not_allowed` stops the checks until the token is saved again; a 503 with `Retry-After: 60` is asked again 60 s later.
+<!-- id: REQ-INHUB-013.A3 -->
+- After the token changes, the next check sends no `If-None-Match`.
+
+<!-- id: REQ-INHUB-014 -->
+## Watchlist metric columns MUST read an Indian symbol's values by its full EXCHANGE:SYMBOL
+
+Upstream 5901f3ad (#76) adds the screener's metrics as watchlist columns (and the fork's Rel Vol column already reads
+one), looking rows up by bare ticker: `NSE:INFY` would show the US `INFY`'s values. A watchlist symbol on an Indian
+exchange is read from the India state by its full ticker (`NSE:INFY`), from the copy of REQ-INHUB-013 or, for a few
+symbols, from `?tickers=` (market-data-hub REQ-ISR-013); a US symbol or a bare ticker reads the US market as
+before. An Indian symbol the state does not hold, or any symbol while no India state is held, shows a dash, never a
+US value.
+
+**Acceptance**
+<!-- id: REQ-INHUB-014.A1 -->
+- A watchlist with `NSE:INFY` and the US `INFY` shows India's relative volume for the first and the US one for the second.
+<!-- id: REQ-INHUB-014.A2 -->
+- `BSE:RELIANCE` shows the `BSE:RELIANCE` row's values, not `NSE:RELIANCE`'s.
+<!-- id: REQ-INHUB-014.A3 -->
+- With the hub not set, `NSE:INFY`'s metric cells show a dash.
+<!-- id: REQ-INHUB-014.A4 -->
+- An Indian symbol the India state does not hold shows a dash in every metric cell, never the US row of the same bare ticker, and a `?tickers=` request that fails leaves the cells as dashes.
