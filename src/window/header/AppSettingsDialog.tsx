@@ -23,6 +23,8 @@ import { AgentsTab } from "./app-settings/AgentsTab";
 import { AlertsTab } from "./app-settings/AlertsTab";
 import { GeneralTab } from "./app-settings/GeneralTab";
 import { HubTab } from "./app-settings/HubTab";
+import { SyncTab } from "./app-settings/SyncTab";
+import { SYNC_AVAILABLE } from "../../data/cloud-sync/boot";
 import { LocalDataTab } from "./app-settings/LocalDataTab";
 import { NetworkTab } from "./app-settings/NetworkTab";
 import { PluginsTab } from "./app-settings/PluginsTab";
@@ -34,7 +36,7 @@ export { crosshairSyncSetting } from "./app-settings/store";
 export { ThemePicker } from "./app-settings/GeneralTab";
 
 export type AppSettingsTabId =
-  | "general" | "tabs" | "alerts" | "service" | "network" | "agents" | "plugins" | "local-data" | "hub" | "about";
+  | "general" | "tabs" | "alerts" | "sync" | "service" | "network" | "agents" | "plugins" | "local-data" | "hub" | "about";
 
 type Props = {
   onClose: () => void;
@@ -52,6 +54,8 @@ const TABS: { id: AppSettingsTabId; label: string; icon: string }[] = [
   { id: "general", label: "General", icon: "settings-general" },
   { id: "tabs", label: "Tabs", icon: "settings-tabs" },
   { id: "alerts", label: "Alerts", icon: "settings-alerts" },
+  // Account sync through the market data hub (specs/account-sync.md).
+  ...(SYNC_AVAILABLE ? [{ id: "sync" as const, label: "Sync", icon: "settings-sync" }] : []),
   { id: "service", label: "Service", icon: "settings-service" },
   // The desktop app's own connections (the browser has its own proxy settings).
   ...(isTauri() ? [{ id: "network" as const, label: "Network", icon: "settings-network" }] : []),
@@ -78,6 +82,7 @@ export function AppSettingsDialog(props: Props) {
       case "agents": return <AgentsTab />;
       case "plugins": return <PluginsTab />;
       case "local-data": return <LocalDataTab />;
+      case "sync": return <SyncTab />;
       case "hub": return <HubTab />;
       case "about": return <AboutTab />;
       default: return <GeneralTab themeSetting={props.themeSetting} onThemeChange={props.onThemeChange} />;

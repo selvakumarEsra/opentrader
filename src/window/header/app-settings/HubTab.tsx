@@ -10,7 +10,8 @@
 import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { commands, type HubStatus } from "../../../bindings";
 import { hubAddressOk } from "../../../data/company-page";
-import { cancelHubSignIn, HUB_CANCELLED, hubAccountView, hubSession, hubSignIn, hubSignOut, hubSigningIn, initHubSession, isHubWeb } from "../../../data/hub/session";
+import { cancelHubSignIn, HUB_CANCELLED, hubAccountView, hubSession, hubSignIn, hubSigningIn, initHubSession, isHubWeb } from "../../../data/hub/session";
+import { signOutFromHub } from "../../shell/hub-sign-out";
 import { translateWith } from "../../../i18n/translator";
 import { Section } from "./parts";
 import { settings, setSettings } from "./store";
@@ -58,7 +59,7 @@ export function HubAccount() {
             <>
               <span class="app-settings-hub-row" data-name="hub-account">
                 <span>{translateWith("Signed in as {0}", v().who)}</span>
-                <button type="button" class="app-settings-btn" data-name="hub-sign-out" onClick={() => void hubSignOut()}>Sign out</button>
+                <button type="button" class="app-settings-btn" data-name="hub-sign-out" onClick={() => void signOutFromHub()}>Sign out</button>
               </span>
               <Show when={v().untilClose}>
                 <span class="app-settings-note" data-name="hub-not-persisted">Signed in until the app closes</span>

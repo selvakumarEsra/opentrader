@@ -14,6 +14,7 @@ mod hub_live;
 mod hub_market;
 mod hub_screener;
 mod hub_session;
+mod hub_sync;
 mod network;
 mod plugins;
 mod short_data;
@@ -199,6 +200,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hub_session::hub_sign_out,
             hub_session::hub_auth_header,
             hub_session::hub_auth_retry,
+            hub_sync::hub_sync_call,
             plugins::fields::plugin_symbol_fields,
             plugins::broker::broker_set_symbol_map,
             plugins::broker::broker_refresh_state,

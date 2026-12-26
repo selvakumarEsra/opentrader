@@ -38,6 +38,22 @@ The app's account base address is the hub's app API base `<hub>/app/v1`, so sync
 
 In the web build, sync is off until the hub's sync module is live, through the feature switch of upstream `5ab3a3a5`.
 
+implementations:
+  - src/data/cloud-sync/hub.ts:hubTransport
+  - src-tauri/src/hub_sync.rs:hub_sync_call
+  - src/data/cloud-sync/index.ts:reconcile
+  - src/data/cloud-sync/boot.ts:accountOf
+  - src-tauri/crates/server/src/hub_auth.rs:proxy
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:calls <hub>/app/v1/sync with the hub sign-in's token, and nothing of the community
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:makes no request while signed out, and says so
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:stops on NOT_ENTITLED and tries again only after the next sign-in
+  - src/data/cloud-sync/__tests__/hub-sync-web.test.ts:calls the hub's sync through the web server, with no token of its own
+  - src-tauri/src/hub_sync.rs:only_the_sync_routes
+  - src-tauri/crates/server/src/hub_auth.rs:account_sync_goes_through_the_server
+  - src/data/cloud-sync/__tests__/real-hub.test.ts:syncs two computers of one account, combines a change made on both, refuses no-sync tokens and stops when the copy is deleted
+
 **Acceptance**
 <!-- id: REQ-ASYNC-001.A1 -->
 - When signed in to the hub, the desktop app's first sync request is `GET <hub>/app/v1/sync?since=…` with the hub token as a Bearer header. No request goes to `community.opentrader.markets` or to `<hub>/community`.
@@ -59,6 +75,21 @@ The synced set is upstream's `keys.ts` as of `43790be7`, plus `9385bdb9`:
 
 The fork's own saved keys, such as the hub address and the fundamentals view, are added to the set only when they hold no computer-specific value. The Market data hub token never syncs.
 
+implementations:
+  - src/data/cloud-sync/keys.ts:isSynced
+  - src/data/cloud-sync/keys.ts:toCloud
+  - src/data/cloud-sync/keys.ts:fromCloud
+  - src/data/cloud-sync/keys.ts:appliesAtStart
+  - src/data/kv.ts:applyFromSync
+
+verifies:
+  - src/data/cloud-sync/__tests__/keys.test.ts:has every saved key either synced or kept on its computer on purpose
+  - src/data/cloud-sync/__tests__/engine.test.ts:never sends what belongs to the computer
+  - src/data/cloud-sync/__tests__/engine.test.ts:keeps a plugin's lists, the shown list and list alerts on their computer
+  - src/data/cloud-sync/__tests__/keys.test.ts:leaves the downloads folder and the hub address, this computer's, out of the app settings
+  - src/data/cloud-sync/__tests__/keys.test.ts:puts a panel's size or view in place for the next start, a setting at once
+  - src/data/__tests__/kv-sync-at-start.test.ts:is saved without its owner re-reading it; a setting is re-read at once
+
 **Acceptance**
 <!-- id: REQ-ASYNC-002.A1 -->
 - Changing the theme, a watchlist, a drawing on `NSE:RELIANCE` or a script sends each key. Moving a floating toolbar or opening a new window sends nothing.
@@ -77,6 +108,17 @@ The first time a computer syncs with an account, it reads the account's whole co
 - If this computer has nothing the account lacks, or was just installed, the two are combined with no question.
 - Otherwise the user chooses: **combine** both, **take the account's**, **keep this computer's**, or **don't sync**. Every window reloads after the account's values are put in place.
 
+implementations:
+  - src/data/cloud-sync/engine.ts:firstSync
+  - src/data/cloud-sync/engine.ts:compareWithCloud
+  - src/data/cloud-sync/index.ts:finishFirstSync
+  - src/data/cloud-sync/index.ts:plainFirstSync
+  - src/window/shell/cloud-sync-prompts.tsx:installCloudSyncPrompts
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:asks before a first sync with an account that holds something else, and sends nothing before the answer
+  - src/data/cloud-sync/__tests__/engine.test.ts:offers the three ways of a first sync
+
 **Acceptance**
 <!-- id: REQ-ASYNC-003.A1 -->
 - A computer with its own watchlist, signing in to an account that has another, asks the question. No write request is made before the answer.
@@ -89,6 +131,17 @@ The first time a computer syncs with an account, it reads the account's whole co
 ## Changes MUST be sent a few seconds after they are made, in batches the hub accepts
 
 A change is sent 3 s after the last change, and never later than 15 s after the first unsent change. A send carries at most 200 keys and about 6 000 000 characters of JSON. A value above 2 000 000 UTF-8 bytes is not sent. It is listed in Settings > Sync as too large to sync. Each send carries the revision read up to and the epoch.
+
+implementations:
+  - src/data/cloud-sync/index.ts:changed
+  - src/data/cloud-sync/engine.ts:SyncEngine.push
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:sends three changes made 1 s apart in one write, 3 s after the last
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:sends a drawing dragged for 30 s at least twice, the first within 15 s
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:sends 450 changed keys as writes of 200, 200 and 50
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:leaves a 3 MB drawing out, lists it, and sends the rest
+  - src/data/cloud-sync/__tests__/engine.test.ts:counts a value's size in bytes, as the server does
 
 **Acceptance**
 <!-- id: REQ-ASYNC-004.A1 -->
@@ -110,6 +163,17 @@ The app reads the account's changes at these times:
 
 Reads continue page by page while the answer says `more`.
 
+implementations:
+  - src/data/cloud-sync/boot.ts:prepullCloudSync
+  - src/data/cloud-sync/index.ts:checkAccount
+  - src/data/cloud-sync/index.ts:onAccountRevision
+  - src/data/cloud-sync/engine.ts:SyncEngine.pull
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:reads another computer's change within a minute, and at once on focus
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:opens with the account's changes when the hub answers within 1.5 s, and on time when it does not
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:reads page after page while the answer says more, saving the revision after each
+
 **Acceptance**
 <!-- id: REQ-ASYNC-005.A1 -->
 - A watchlist changed on computer B appears on computer A within 75 s with no user action, and at once when A's window is focused.
@@ -127,6 +191,18 @@ When a key received from the account was also changed here since its base, the a
 - Watchlists add this computer's symbols to the same list.
 
 A removal on the account keeps this computer's changed value. When a write is refused as `behind` (409 with `behind: true`, REQ-SYNC-005), the app reads, combines and sends again, up to 3 times per cycle.
+
+implementations:
+  - src/data/cloud-sync/engine.ts:SyncEngine.sync
+  - src/data/cloud-sync/keys.ts:combine
+  - src/data/cloud-sync/keys.ts:combineRaw
+
+verifies:
+  - src/data/cloud-sync/__tests__/engine.test.ts:combines a change made on both computers before they synced
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:reads, combines and sends again when the write is refused as behind
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:follows a 409 behind refusal with a read and a write that succeeds
+  - src/data/cloud-sync/__tests__/engine.test.ts:keeps a change made after its own write was read back
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:shows an error after 3 refused attempts, and sends the keys at the next cycle
 
 **Acceptance**
 <!-- id: REQ-ASYNC-006.A1 -->
@@ -147,6 +223,19 @@ One window syncs:
 
 Values saved in any window reach the syncing window. Values put in place by sync reach the other windows like any saved change.
 
+implementations:
+  - src/data/cloud-sync/boot.ts:isSyncWindow
+  - src/data/cloud-sync/boot.ts:holdSyncTab
+  - src/data/cloud-sync/boot.ts:waitSyncTab
+  - src/data/kv.ts:onWrite
+  - src/data/kv.ts:followOtherTabs
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:syncs from the main window only: another window makes no request
+  - src/data/cloud-sync/__tests__/hub-sync-web.test.ts:is the tab holding the lock; another takes over when it closes
+  - src/data/__tests__/kv-windows.test.ts:takes every change of another window, even while its own newer one is on its way
+  - src/window/shell/__tests__/saved-layout-other-tab.test.ts:a layout an earlier version saved (or the account sync brought) from a tab this window has not opens whole
+
 **Acceptance**
 <!-- id: REQ-ASYNC-007.A1 -->
 - In the desktop app, a script saved in a second window is sent by the main window. The second window makes no sync request.
@@ -159,6 +248,16 @@ Values saved in any window reach the syncing window. Values put in place by sync
 ## Changes made offline or during a failed send MUST be sent later, not lost
 
 A failed send leaves its keys marked as changed. At start, the app compares every synced key with its base, so changes made while it was closed, offline, or signed out of the same account are found and sent. No separate queue is kept: the saved values and the bases are the queue.
+
+implementations:
+  - src/data/cloud-sync/engine.ts:SyncEngine.push
+  - src/data/cloud-sync/index.ts:refused
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:keeps changes made with the hub out of reach, says so, and sends them at the next cycle
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:sends at the next start a change made just before quitting
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:shows a 503 as an error and sends the same keys at the next cycle
+  - src/data/cloud-sync/__tests__/engine.test.ts:keeps what was not sent for the next time
 
 **Acceptance**
 <!-- id: REQ-ASYNC-008.A1 -->
@@ -177,6 +276,17 @@ Two cases apply to a tab showing a saved layout whose saved copy changed on anot
 
 This follows upstream `14898fd8` and `07b99908`.
 
+implementations:
+  - src/window/shell/saved-layouts.ts:createSavedLayouts
+  - src/window/shell/layout-step.ts:layoutAction
+  - src/window/shell/user-busy.ts:userBusy
+
+verifies:
+  - src/window/shell/__tests__/layout-autosave-elsewhere.test.ts:is taken when nothing was changed here, and nothing is written back
+  - src/window/shell/__tests__/layout-autosave-elsewhere.test.ts:asks once when the chart was changed here too; cancelled, neither is touched until a save by hand
+  - src/window/shell/__tests__/layout-autosave-elsewhere.test.ts:keeps the chart or takes the newer layout, as answered
+  - src/window/shell/__tests__/layout-autosave-elsewhere.test.ts:waits for the end of what the user is doing
+
 **Acceptance**
 <!-- id: REQ-ASYNC-009.A1 -->
 - Computer B saves layout "Swing" while computer A shows it untouched. A's tab shows B's charts within the read interval, and A's undo has no step back to the older charts.
@@ -189,6 +299,14 @@ This follows upstream `14898fd8` and `07b99908`.
 ## A saved layout opened in another tab MUST show its synced drawings
 
 A layout opened in a tab other than the one that saved it gets its "Sync in layout" drawings in the tab that opens it. Its charts take new ids when another tab already uses theirs. Re-assigned ids do not count as a change to the layout. This follows upstream `34565633`.
+
+implementations:
+  - src/window/shell/saved-layouts.ts:createSavedLayouts
+
+verifies:
+  - src/window/shell/__tests__/saved-layout-other-tab.test.ts:shows the layout's 'Sync in layout' drawings on the tab that opened it
+  - src/window/shell/__tests__/saved-layout-other-tab.test.ts:each tab keeps the drawings of its own charts
+  - src/window/shell/__tests__/saved-layout-other-tab.test.ts:saved from the second tab, it still reads as saved in the first and keeps the key format other versions read
 
 **Acceptance**
 <!-- id: REQ-ASYNC-010.A1 -->
@@ -207,6 +325,17 @@ The sync state records the account it belongs to and a fingerprint of the sign-i
 - **Reading at start:** this happens only when the saved token is the one the state was made with.
 - **Web build:** a browser's storage is shared by whoever signs in to it. So, after the user confirms, signing out removes the synced data stored in the browser (the synced keys and the sync state). They stay on the account (owner decision, 26/12/2026).
 
+implementations:
+  - src/data/cloud-sync/boot.ts:sessionMark
+  - src/data/cloud-sync/index.ts:reconcile
+  - src/data/cloud-sync/index.ts:signOutOfHub
+  - src/window/shell/hub-sign-out.ts:signOutFromHub
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:signing in to another account sends nothing of the first before the second's answer, and asks
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:reads nothing at start with another account's state, and drops it once the session is known
+  - src/data/cloud-sync/__tests__/hub-sync-web.test.ts:removes the synced data from the browser on sign-out only once the user confirmed
+
 **Acceptance**
 <!-- id: REQ-ASYNC-011.A1 -->
 - Signing out of A and into B on the same computer sends nothing of A's to B before B's first-sync answer, and asks B's first-sync question.
@@ -222,6 +351,17 @@ The sync state records the account it belongs to and a fingerprint of the sign-i
 
 Settings > Sync can delete the account's copy (`DELETE <base>/sync`). Sync then turns off on this computer. Another computer stops when it sees the new epoch, either in a read or state answer, or in a 409 write refusal without `behind`. It forgets its sync state and tells the user.
 
+implementations:
+  - src/data/cloud-sync/index.ts:deleteAccountCopy
+  - src/data/cloud-sync/index.ts:stopWiped
+  - src/data/cloud-sync/hub.ts:hubTransport
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:stops when another computer deleted the account's copy, tells the user, and keeps the values
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:deletes the account's copy with DELETE <hub>/app/v1/sync and turns sync off here
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:stops on a 409 with only the new epoch, and does not try again
+  - src/data/cloud-sync/__tests__/engine.test.ts:stops when the account's copy was deleted
+
 **Acceptance**
 <!-- id: REQ-ASYNC-012.A1 -->
 - After computer A deletes the account's copy, computer B's next state check shows a new epoch. B stops syncing, shows the "copy was deleted" notice, and keeps its own saved values.
@@ -232,6 +372,16 @@ Settings > Sync can delete the account's copy (`DELETE <base>/sync`). Sync then 
 ## An alert MUST fire on the one computer that runs it
 
 With sync on, each alert runs on the computer it was made on until the user moves it to another. The computers of the account are listed in the synced device registry (`ot:sync:devices`). Before an alert fires, the app reads the account, waiting at most 2 s, so an alert another computer took over does not fire on both. Alerts made before sync was turned on run on this computer.
+
+implementations:
+  - src/data/alert-store.ts:runsHere
+  - src/data/cloud-sync/device.ts:readAccountBeforeFire
+  - src/data/cloud-sync/device.ts:registerDevice
+
+verifies:
+  - src/data/cloud-sync/__tests__/alert-owner.test.ts:is checked only on the computer it runs on, and moved by Run on this computer
+  - src/data/cloud-sync/__tests__/alert-owner.test.ts:reads the account before firing: a rule moved to another computer fires there only
+  - src/data/cloud-sync/__tests__/device.test.ts:waits 2 seconds at most, and fires when the account cannot be read
 
 **Acceptance**
 <!-- id: REQ-ASYNC-013.A1 -->
@@ -251,6 +401,18 @@ Settings > Sync shows one of these states: off, signed out, starting, choosing, 
 - **413 `TOO_LARGE` for a full account:** the app shows the hub's message and retries no faster than once a minute.
 - **429 `RATE_LIMITED`:** the app waits for `Retry-After`.
 - **503:** the app retries at the next cycle.
+
+implementations:
+  - src/data/cloud-sync/hub.ts:HubSyncError
+  - src/data/cloud-sync/index.ts:refused
+  - src/window/header/app-settings/SyncTab.tsx:SyncTab
+
+verifies:
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:makes no write for the Retry-After of a 429, and shows the hub's message
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:stops on 401 with the sign-in prompt, and resumes from the saved revision after signing in again
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:keeps changes made with the hub out of reach, says so, and sends them at the next cycle
+  - src/data/cloud-sync/__tests__/hub-sync.test.ts:waits a minute after a full account's 413
+  - src-tauri/src/hub_sync.rs:the_answer_keeps_status_body_and_wait
 
 **Acceptance**
 <!-- id: REQ-ASYNC-014.A1 -->
