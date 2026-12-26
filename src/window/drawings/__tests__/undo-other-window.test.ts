@@ -19,11 +19,6 @@ vi.mock("../../../components/Dialogs", () => ({ showConfirm: vi.fn() }));
 vi.mock("../../../data/alert-store", () => ({ alertStore: { rules: () => [], remove: () => {} } }));
 
 const kv = await import("../../../data/kv");
-/** Another window (or computer) saves `value` under `key`: stored, and heard here. */
-const otherWindow = (key: string, value: string) => {
-  stored.set(key, value);
-  kv.applyOtherWindowChange(key, value);
-};
 const { createUndoHistory } = await import("../../shell/undo-history");
 const { createChartEdits } = await import("../../shell/chart-edits");
 const { createDrawingStore } = await import("../drawing-store");
@@ -47,7 +42,7 @@ function setup() {
   const list = () => store.drawingsFor(view);
   const ids = () => list().map((d) => d.id);
   const savedIds = () => (JSON.parse(stored.get(`ot:drawings:${SYMBOL}`) ?? "[]") as Drawing[]).map((d) => d.id);
-  const external = (change: (l: Drawing[]) => Drawing[]) => otherWindow(`ot:drawings:${SYMBOL}`, JSON.stringify(change(JSON.parse(JSON.stringify(list())))));
+  const external = (change: (l: Drawing[]) => Drawing[]) => kv.applyFromSync(`ot:drawings:${SYMBOL}`, JSON.stringify(change(JSON.parse(JSON.stringify(list())))));
   const theirs = (id: string) => ({ ...line(120), id, style: {} }) as Drawing;
   const price = (id: string) => (list().find((d) => d.id === id)!.points[0] as { price: number }).price;
   const moveTo = (id: string, p: number) => store.updateDrawingForSymbol(view, { ...list().find((d) => d.id === id)!, points: [{ time: 1_700_000_000, price: p }] } as Drawing);

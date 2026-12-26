@@ -31,6 +31,10 @@ pub struct Stub {
     pub token_status: Mutex<u16>,
     /// (Authorization header, body) of each `POST /v1/app-events`.
     pub app_events: Mutex<Vec<(String, String)>>,
+    /// Texts the page's stream sent to `/market/v1/stream/rt`.
+    pub stream_texts: Mutex<Vec<String>>,
+    /// `<method> <Authorization> <body>` of each `/app/v1/sync` call.
+    pub sync_calls: Mutex<Vec<String>>,
 }
 
 fn hub_error(status: StatusCode, code: &str) -> axum::response::Response {
@@ -101,6 +105,38 @@ pub async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
                 } else {
                     hub_error(StatusCode::UNAUTHORIZED, "token_revoked")
                 }
+            }),
+        )
+        .route(
+            "/market/v1/stream/rt",
+            get(|State(s): State<Arc<Stub>>, ws: axum::extract::ws::WebSocketUpgrade| async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    use axum::extract::ws::Message;
+                    while let Some(Ok(Message::Text(t))) = socket.recv().await {
+                        s.stream_texts.locked().push(t.to_string());
+                        let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap_or_default();
+                        let reply = match v["op"].as_str() {
+                            Some("auth") => r#"[{"type":"status","status":"authenticated"}]"#.to_string(),
+                            _ => r#"[{"type":"subscribed","channel":"trade:NSE:RELIANCE"},{"type":"trade","ticker":"NSE:RELIANCE","p":101}]"#.to_string(),
+                        };
+                        if socket.send(Message::Text(reply.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                })
+            }),
+        )
+        .route(
+            "/app/v1/sync",
+            axum::routing::any(|State(s): State<Arc<Stub>>, method: axum::http::Method, headers: HeaderMap, body: String| async move {
+                let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                s.sync_calls.locked().push(format!("{method} {auth} {body}"));
+                if method == axum::http::Method::POST {
+                    let mut r = (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({"code": "RATE_LIMITED", "error": "Daily writes used up.", "ref": "r"}))).into_response();
+                    r.headers_mut().insert(axum::http::header::RETRY_AFTER, axum::http::HeaderValue::from_static("3600"));
+                    return r;
+                }
+                Json(serde_json::json!({"rev": 0, "epoch": 0})).into_response()
             }),
         )
         .route(

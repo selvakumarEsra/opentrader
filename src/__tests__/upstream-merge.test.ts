@@ -41,7 +41,7 @@ function lowered(manifest: Manifest): string[] {
 
 /** What `after` asks lower than `before` did: one line per library, empty when none. */
 function loweredFrom(before: Manifest, after: Manifest): string[] {
-  const ask = (m: Manifest) => ({ ...m.devDependencies, ...m.dependencies, drawingRef: m.config?.drawingRef });
+  const ask = (m: Manifest): Record<string, string | undefined> => ({ ...m.devDependencies, ...m.dependencies, drawingRef: m.config?.drawingRef });
   const [a, b] = [ask(before), ask(after)];
   return (["oakscriptjs", "lightweight-charts-indicators", "drawingRef"] as const)
     .filter((name) => a[name] && (!b[name] || compareVersions(b[name]!, a[name]!) < 0))

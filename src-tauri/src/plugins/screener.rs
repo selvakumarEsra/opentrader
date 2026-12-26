@@ -9,6 +9,10 @@
  * data uses (`shares`, `f.eps_dil_ttm`, `f.book_ps_fq`). Fields the plugin does not give are unavailable.
  *
  * A market's key is `<plugin>:<market>` (`zerodha:IN`).
+ *
+ * With the owner's market data hub set, India's columns are the hub's India screener state (hub_screener.rs,
+ * specs/india-hub-market.md REQ-INHUB-012): the plugin's rows then give each listing's live bar only, and with no data
+ * plugin serving India the hub's market (`hub:IN`) lists the state's last bars.
  */
 use super::Plugins;
 use chrono::NaiveDate;
@@ -175,14 +179,104 @@ pub fn catalog_of(t: &Table) -> Vec<FieldInfo> {
         .collect()
 }
 
+/// India from the hub's state, each listing's live bar the plugin's row of it (REQ-INHUB-012).
+fn india_table(version: u32, state: Arc<StateFile>, a: &Answer) -> Table {
+    let live: HashMap<String, MarketRow> = a
+        .rows
+        .iter()
+        .filter(|r| r.live && r.time > 0.0)
+        .map(|r| {
+            (r.ticker.to_ascii_uppercase(), MarketRow {
+                ticker: r.ticker.clone(),
+                last: r.price,
+                change: r.change,
+                change_percent: r.change_percent,
+                open: r.open,
+                high: r.high,
+                low: r.low,
+                volume: r.volume,
+                prev_close: r.prev_close,
+                live: true,
+                updated_ms: r.time,
+                ext: Default::default(),
+            })
+        })
+        .collect();
+    opentrader_core::screener::india::build(version, state, &live, opentrader_core::clock::utc_for(opentrader_core::clock::Market::India))
+}
+
+/// The hub's India market alone: the state's last bars (no data plugin gives live ones).
+fn hub_table() -> Arc<Table> {
+    match crate::hub_screener::held() {
+        Some((state, version)) => Arc::new(opentrader_core::screener::india::build(
+            version,
+            state,
+            &HashMap::new(),
+            opentrader_core::clock::utc_for(opentrader_core::clock::Market::India),
+        )),
+        None => Arc::new(Table::empty()),
+    }
+}
+
 impl PluginMarkets {
     fn table(&self, key: &str) -> Arc<Table> {
+        if key == crate::hub_screener::MARKET_KEY {
+            return hub_table();
+        }
         self.shown.locked().get(key).map(|s| s.table.clone()).unwrap_or_else(|| Arc::new(Table::empty()))
     }
 
     fn served(&self, key: &str) -> Option<PluginMarket> {
         self.markets.locked().iter().find(|m| m.key == key).cloned()
     }
+}
+
+/// The hub's India market, listed while the hub is set and allows India, and no data plugin serves India.
+fn hub_market(app: &AppHandle, plugin_markets: &[PluginMarket]) -> Option<PluginMarket> {
+    let served = plugin_markets.iter().any(|m| m.market == "IN");
+    let set = crate::hub_market::configured_hub(app).is_some_and(|(_, t)| !t.is_empty());
+    (!served && set && !crate::hub_screener::blocked()).then(|| PluginMarket {
+        key: crate::hub_screener::MARKET_KEY.into(),
+        plugin: "hub".into(),
+        plugin_name: "Market data hub".into(),
+        market: "IN".into(),
+    })
+}
+
+/// The hub's India state changed (a new copy, a refusal, a new token): the panels showing India scan again and the
+/// market list is read again.
+pub fn india_state_changed(app: &AppHandle) {
+    let Some(pm) = app.try_state::<PluginMarkets>() else { return };
+    let keys: Vec<String> = pm.markets.locked().iter().filter(|m| m.market == "IN").map(|m| m.key.clone()).collect();
+    let version = crate::hub_screener::held().map_or(0, |(_, v)| v);
+    for key in keys.into_iter().chain([crate::hub_screener::MARKET_KEY.to_string()]) {
+        let _ = PluginScreenerUpdate { key, version }.emit(app);
+    }
+    let _ = super::PluginsChanged.emit(app);
+}
+
+/// The field catalog of a market: a field of the hub's India state, `f.` fundamentals included, is offered only when
+/// the state holds its key (a non-owner token's state has no fundamentals, REQ-INHUB-012.A3).
+fn catalog_for(key: &str, t: &Table) -> Vec<FieldInfo> {
+    let hub_built = t.session.is_some() && t.state.as_ref().is_some_and(|s| s.text.contains_key("listing"));
+    if !hub_built || !(key == crate::hub_screener::MARKET_KEY || key.ends_with(":IN")) {
+        return catalog_of(t);
+    }
+    let held = |k: &str| t.state.as_ref().is_some_and(|s| s.num.contains_key(k) || s.text.contains_key(k));
+    fields::catalog(t)
+        .into_iter()
+        .map(|mut f| {
+            if f.source == "state" {
+                f.available = match f.id.as_str() {
+                    "market_cap_basic" => held("shares") || held("market_cap"),
+                    "f.pe" => held("f.eps_dil_ttm"),
+                    "f.pb" => held("f.book_ps_fq"),
+                    id => held(id),
+                };
+            }
+            f
+        })
+        .collect()
 }
 
 fn markets(app: &AppHandle) -> tauri::State<'_, PluginMarkets> {
@@ -228,7 +322,10 @@ async fn poll(app: AppHandle, market: PluginMarket) {
             match asked.map_err(|e| e.to_string()).and_then(|v| serde_json::from_value::<Answer>(v).map_err(|e| format!("{}: {e}", market.plugin_name))) {
                 Ok(a) => {
                     let today = opentrader_core::clock::utc().date_naive();
-                    s.table = Arc::new(table_of(version, &a, today));
+                    s.table = Arc::new(match (market.market.as_str(), crate::hub_screener::held()) {
+                        ("IN", Some((state, _))) => india_table(version, state, &a),
+                        _ => table_of(version, &a, today),
+                    });
                     s.status = PluginMarketStatus {
                         key: market.key.clone(),
                         rows: a.rows.len() as u32,
@@ -254,7 +351,9 @@ async fn poll(app: AppHandle, market: PluginMarket) {
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_screener_markets(app: AppHandle) -> Vec<PluginMarket> {
-    markets(&app).markets.locked().clone()
+    let mut list = markets(&app).markets.locked().clone();
+    list.extend(hub_market(&app, &list));
+    list
 }
 
 /// Start showing `key` for `owner` ("<window label>:screener").
@@ -262,6 +361,10 @@ pub fn plugin_screener_markets(app: AppHandle) -> Vec<PluginMarket> {
 #[specta::specta]
 pub fn plugin_screener_open(app: AppHandle, key: String, owner: String) -> Result<PluginMarketStatus, String> {
     let pm = markets(&app);
+    if key == crate::hub_screener::MARKET_KEY {
+        // The hub's India market: the state held, no plugin to ask.
+        return Ok(hub_status());
+    }
     let market = pm.served(&key).ok_or_else(|| format!("No enabled plugin serves the screener market {key}"))?;
     let start = {
         let mut shown = pm.shown.locked();
@@ -289,16 +392,46 @@ pub fn plugin_screener_close(app: AppHandle, key: String, owner: String) {
     }
 }
 
+/// The hub's India market's status: the state's rows and session.
+fn hub_status() -> PluginMarketStatus {
+    let held = crate::hub_screener::held();
+    PluginMarketStatus {
+        key: crate::hub_screener::MARKET_KEY.into(),
+        rows: held.as_ref().map_or(0, |(s, _)| s.tickers.len() as u32),
+        currency: "INR".into(),
+        updated_ms: held.map(|(s, _)| opentrader_core::screener::india::ist_midnight_ms(s.asof) + 15.5 * 3_600_000.0),
+        status: None,
+        error: None,
+        error_ms: None,
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
-pub fn plugin_screener_scan(app: AppHandle, key: String, req: ScanRequest) -> Result<ScanResult, String> {
+pub async fn plugin_screener_scan(app: AppHandle, key: String, req: ScanRequest) -> Result<ScanResult, String> {
+    if key == crate::hub_screener::MARKET_KEY {
+        // A screener opening during a download reads the copy it writes (REQ-INHUB-013).
+        crate::hub_screener::settled().await;
+        if crate::hub_screener::held().is_none() {
+            // No copy yet: a watchlist's few symbols are read by full ticker (REQ-INHUB-014); a failure gives no rows.
+            let tickers = req.tickers.clone().unwrap_or_default();
+            let Some((address, token)) = crate::hub_market::configured_hub(&app).filter(|_| !tickers.is_empty()) else {
+                return scan::run(&Table::empty(), &req).map_err(|e| e.to_string());
+            };
+            let table = match crate::hub_screener::subset(&address, &token, &tickers).await {
+                Ok(state) => opentrader_core::screener::india::build(0, Arc::new(state), &HashMap::new(), opentrader_core::clock::utc_for(opentrader_core::clock::Market::India)),
+                Err(_) => Table::empty(),
+            };
+            return scan::run(&table, &req).map_err(|e| e.to_string());
+        }
+    }
     scan::run(&markets(&app).table(&key), &req).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_screener_fields(app: AppHandle, key: String) -> Vec<FieldInfo> {
-    catalog_of(&markets(&app).table(&key))
+    catalog_for(&key, &markets(&app).table(&key))
 }
 
 #[tauri::command]
@@ -310,6 +443,9 @@ pub fn plugin_screener_values(app: AppHandle, key: String, field: String) -> Res
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_screener_status(app: AppHandle, key: String) -> PluginMarketStatus {
+    if key == crate::hub_screener::MARKET_KEY {
+        return hub_status();
+    }
     status_of(&markets(&app), &key)
 }
 
@@ -399,5 +535,39 @@ mod tests {
         let sorted = |order: &str| signed_of(&scan(&t, json!({"columns": ["blbr.signed"], "filter": [], "range": [0, 50], "sort": {"sortBy": "blbr.signed", "sortOrder": order}})));
         assert_eq!(sorted("desc"), [Some(12.0), Some(1.0), Some(-1.0), Some(-8.0), None]);
         assert_eq!(sorted("asc"), [Some(-8.0), Some(-1.0), Some(1.0), Some(12.0), None]);
+    }
+
+    fn hub_state(owner: bool) -> Arc<StateFile> {
+        let mut num = serde_json::json!({"close": [1550.2], "bar.time": [1766514600000.0], "RSI": [55.1], "AvgValue.Traded_30d": [1.5e10]});
+        if owner {
+            num["f.revenue_ttm"] = json!([9.6e12]);
+            num["shares"] = json!([1.35e10]);
+        }
+        Arc::new(serde_json::from_value(json!({"version": 1, "asof": "2026-12-24", "tickers": ["NSE:RELIANCE"], "num": num,
+            "text": {"name": ["RELIANCE INDUSTRIES LTD"], "listing": ["primary"], "type": ["stock"]}})).unwrap())
+    }
+
+    /// specs/india-hub-market.md REQ-INHUB-012.A3: a non-owner token's state has no Revenue to offer; the owner's has.
+    #[test]
+    fn hub_fields_follow_the_state_held() {
+        let avail = |owner: bool, id: &str| {
+            let t = opentrader_core::screener::india::build(1, hub_state(owner), &HashMap::new(), chrono::Utc::now());
+            catalog_for(crate::hub_screener::MARKET_KEY, &t).into_iter().find(|f| f.id == id).map(|f| f.available)
+        };
+        assert_eq!(avail(false, "f.revenue_ttm"), None, "not offered");
+        assert_eq!(avail(true, "f.revenue_ttm"), Some(true));
+        assert_eq!((avail(false, "RSI"), avail(false, "AvgValue.Traded_30d"), avail(false, "SMA200")), (Some(true), Some(true), Some(false)));
+        assert_eq!((avail(false, "market_cap_basic"), avail(true, "market_cap_basic")), (Some(false), Some(true)));
+    }
+
+    /// REQ-INHUB-012: with the plugin serving India, the hub's state gives the columns and the plugin's row the live bar.
+    #[test]
+    fn india_joins_the_hub_state_with_the_plugins_live_bar() {
+        let a: Answer = serde_json::from_value(json!({"currency": "INR", "rows": [
+            {"ticker": "NSE:RELIANCE", "name": "Reliance", "exchange": "NSE", "type": "stock", "time": 1766640600000.0, "live": true,
+             "price": 1560.0, "change": 9.8, "changePercent": 0.63, "open": 1552.0, "high": 1561.0, "low": 1550.0, "volume": 2e5, "values": {}}]})).unwrap();
+        let t = india_table(1, hub_state(false), &a);
+        let r = scan::run(&t, &serde_json::from_value(json!({"columns": ["close", "RSI"], "filter": [], "range": [0, 10]})).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&r.rows[0]).unwrap()["d"][0], json!(1560.0), "the live price");
     }
 }

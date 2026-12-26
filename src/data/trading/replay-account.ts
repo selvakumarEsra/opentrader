@@ -9,12 +9,17 @@
  *     checked along the path of each later update (open, nearer extreme, other
  *     extreme, close; a gap fills at the open), as strategy orders on a bar;
  *   - a stop-limit order becomes a limit order once an update reaches its stop
- *     price; the limit works from the next update;
+ *     price; the limit works on the rest of that update's path;
  *   - the brackets of an order go to the position when it fills; the position
  *     brackets close the whole position (one-cancels-other);
- *   - exit levels (#330): each level is a strategy exit of its own quantity
- *     with its take profit and stop loss; the levels of an order go to the
- *     position when it fills; a level that fills is gone, the others stay;
+ *   - exit levels (#330): each level closes its own quantity at its take profit
+ *     or its stop loss; the levels of an order go to the position when it fills;
+ *     a level that fills is gone, the others stay; together they close at most
+ *     the position;
+ *   - the exits are plain orders sized to the position, sent again after every
+ *     fill, also inside an update: a strategy exit belongs to the trades it was
+ *     set on, so it would close its quantity once per fill of the position,
+ *     attach to the trade a reversal opens, or be used up by an older trade;
  *   - commissions are the strategy ones (percent of the value, per contract,
  *     per order); no slippage, no margin.
  *
@@ -22,12 +27,15 @@
  * (capital, commission) rebuild the account from the same orders.
  */
 import { Broker } from "../../backtester/broker";
+import type { IntrabarPoint } from "../../backtester/broker/path";
+import { EPS, type EntryOrder } from "../../backtester/broker/types";
 import { backtestReport } from "../../backtester/run";
 import {
   DEFAULT_PROPERTIES,
   type BacktestReport,
   type Bar,
   type FilledOrder,
+  type OrderType as FillType,
   type StrategyProperties,
   type SymbolInfo,
 } from "../../backtester/types";
@@ -104,17 +112,41 @@ type Working = {
 type Level = { id: string; qty: number; tp: number | null; sl: number | null };
 
 const POSITION_ID = "position";
-/** Broker ids: placed orders, their brackets, the position brackets, closes. */
+/** Broker ids: placed orders ("O"), the position's exits ("P:<leg>", a level's "P:<leg>:<level>"), closes. */
 const orderKey = (id: string) => `O${id}`;
-const bracketKey = (id: string) => `B${id}`;
-const POS_KEY = "P";
-/** The strategy exit of a level of an order / of the position. */
-const levelKey = (id: string, level: string) => `B${id}#${level}`;
-const posLevelKey = (level: string) => `P#${level}`;
+const exitKey = (leg: "tp" | "sl", level: string | null) => (level === null ? `P:${leg}` : `P:${leg}:${level}`);
+
+/** The strategy broker, telling the account of each fill before the next order is looked at, and of each point of
+ *  the path (open, extremes, close) once its orders are filled. */
+class ReplayBroker extends Broker {
+  constructor(bars: Bar[], props: StrategyProperties, sym: SymbolInfo, private readonly onFill: (f: FilledOrder) => void, private readonly onPoint: (price: number) => void) {
+    super(bars, props, sym);
+  }
+
+  protected override recordFill(id: string, comment: string, buy: boolean, entry: boolean | null, price: number, qty: number, type: FillType): void {
+    super.recordFill(id, comment, buy, entry, price, qty, type);
+    this.onFill(this.filledOrders[this.filledOrders.length - 1]);
+  }
+
+  /** The account's quantities are on the step already (see ReplayAccount.qty): the strategies' plain floor would take
+   *  one step off some of them (0.29 / 0.01 is 28.999999999999996). */
+  protected override floorQty(q: number): number {
+    return q;
+  }
+
+  /** What the binary value of an order leaves over the position it closes (0.1 + 0.2 against 0.3) opens no trade. */
+  protected override openTrade(o: EntryOrder, price: number): void {
+    if (o.qty > EPS) super.openTrade(o, price);
+  }
+
+  protected override intrabarTick(p: number, point: IntrabarPoint): void {
+    if (point !== "fill") this.onPoint(p);
+  }
+}
 
 export class ReplayAccount {
   readonly bars: Bar[];
-  private broker!: Broker;
+  private broker!: ReplayBroker;
   private equity: number[] = [];
   private log: { at: number; cmd: Cmd }[] = [];
   private working = new Map<string, Working>();
@@ -124,11 +156,9 @@ export class ReplayAccount {
   private posSl: number | null = null;
   /** The position's exit levels (null: none). */
   private posLevels: Level[] | null = null;
-  /** The strategy exits of levels sent to the broker, to cancel the ones no longer wanted. */
-  private levelKeys = new Set<string>();
+  /** The position's exits sent to the broker, to cancel the ones no longer wanted. */
+  private exitKeys = new Set<string>();
   private levelSeq = 0;
-  /** filledOrders already turned into executions / events. */
-  private seen = 0;
   /** Sign of the position the brackets belong to. */
   private posSide = 0;
   private quiet = false;
@@ -170,7 +200,7 @@ export class ReplayAccount {
   }
 
   private reset() {
-    this.broker = new Broker(this.bars, this.props(), this.sym);
+    this.broker = new ReplayBroker(this.bars, this.props(), this.sym, (f) => this.onFill(f), (p) => this.triggerStopLimits(p));
     this.equity = new Array(this.bars.length).fill(this.settingsValue.initialCapital);
     this.working.clear();
     this.seq = 0;
@@ -178,10 +208,9 @@ export class ReplayAccount {
     this.posTp = null;
     this.posSl = null;
     this.posLevels = null;
-    this.levelKeys.clear();
+    this.exitKeys.clear();
     this.levelSeq = 0;
     this.posSide = 0;
-    this.seen = 0;
   }
 
   /** New settings: the same orders again from the first update. */
@@ -444,7 +473,6 @@ export class ReplayAccount {
       if (this.working.has(id)) {
         this.working.delete(id);
         this.broker.cancel(orderKey(id));
-        this.broker.cancel(bracketKey(id));
         this.emit({ kind: "rejected", label: ORDER_LABEL.market, side: w.side, qty, price: null });
         return null;
       }
@@ -488,7 +516,6 @@ export class ReplayAccount {
       if (!w || !l) return;
       const rest = w.levels!.filter((x) => x !== l);
       w.levels = rest.length ? rest : null;
-      this.submitBrackets(w);
       this.emitLevel(l, w.side === "buy" ? "sell" : "buy", "cancelled");
       return;
     }
@@ -502,7 +529,6 @@ export class ReplayAccount {
       const price = leg === "tp" ? w.tp : w.sl;
       if (leg === "tp") w.tp = null;
       else w.sl = null;
-      this.submitBrackets(w);
       if (price !== null) this.emit({ kind: "cancelled", label: leg === "tp" ? "Take Profit" : "Stop Loss", side: w.side === "buy" ? "sell" : "buy", qty: w.qty, price });
       return;
     }
@@ -510,8 +536,6 @@ export class ReplayAccount {
     if (!w) return;
     this.working.delete(id);
     this.broker.cancel(orderKey(id));
-    this.broker.cancel(bracketKey(id));
-    this.submitLevels(id, null);
     this.emit({ kind: "cancelled", label: ORDER_LABEL[w.type], side: w.side, qty: w.qty, price: this.orderPrice(w) });
     this.emitBrackets(w, "cancelled");
   }
@@ -522,7 +546,7 @@ export class ReplayAccount {
     const all = Math.abs(pos);
     const q = qty === null ? all : Math.min(this.qty(qty), all);
     if (q <= 0) return;
-    const partial = q < all;
+    const partial = q < all - EPS;
     const side: Side = pos > 0 ? "sell" : "buy";
     this.emit({ kind: "placed", label: ORDER_LABEL.market, side, qty: q, price: null });
     this.broker.order(`C${++this.closeSeq}`, side === "buy" ? "long" : "short", {
@@ -556,12 +580,8 @@ export class ReplayAccount {
     ];
     this.posTp = next.tp;
     this.posSl = next.sl;
-    // One take profit / stop loss in place of the levels.
-    if (this.posLevels && (next.tp !== null || next.sl !== null)) {
-      for (const l of this.posLevels) this.emitLevel(l, side, "cancelled");
-      this.posLevels = null;
-    }
-    this.submitPositionBrackets();
+    if (next.tp !== null || next.sl !== null) this.dropLevels();
+    this.submitExits();
     for (const [leg, before, after] of legs) {
       const label = leg === "tp" ? "Take Profit" : "Stop Loss";
       if (before === null && after !== null) this.emit({ kind: "placed", label, side, qty, price: after });
@@ -584,11 +604,17 @@ export class ReplayAccount {
       this.posSl = null;
     }
     this.posLevels = next;
-    this.submitPositionBrackets();
+    this.submitExits();
     // Toasts: a level as it was is not told again; one that went is cancelled, a new or changed one placed.
     const same = (a: Level, b: Level) => a.qty === b.qty && a.tp === b.tp && a.sl === b.sl;
     for (const l of before) if (!next?.some((n) => same(n, l))) this.emitLevel(l, side, "cancelled");
     for (const l of next ?? []) if (!before.some((b) => same(b, l))) this.emitLevel(l, side, "placed");
+  }
+
+  /** One take profit / stop loss comes in place of the position's levels. */
+  private dropLevels() {
+    for (const l of this.posLevels ?? []) this.emitLevel(l, this.posSide > 0 ? "sell" : "buy", "cancelled");
+    this.posLevels = null;
   }
 
   /** Levels of a request, with new ids; none: null. Prices on the tick, quantities on the step. */
@@ -614,15 +640,9 @@ export class ReplayAccount {
   private pushBar(bar: Bar) {
     this.bars.push(bar);
     const i = this.bars.length - 1;
-    const later = this.planStopLimits(bar);
+    this.planStopLimits(bar);
     this.broker.processBar(i);
     this.equity.push(this.broker.equity);
-    this.settle();
-    for (const w of later) {
-      if (!this.working.has(w.id)) continue;
-      w.triggered = true;
-      this.submit(w);
-    }
     // A stop-limit sent as a stop and not filled (no funds): a limit order again.
     for (const w of this.working.values()) {
       if (!w.asStop) continue;
@@ -637,122 +657,80 @@ export class ReplayAccount {
    * allows it). Buy (sell mirrored): an open at or beyond the stop starts the
    * limit order at the open; a stop reached on the way with the limit at or
    * beyond it fills at the stop (sent as a stop order); with the limit before
-   * the stop, the limit works from the trigger: sent now when the rest of the
-   * path (after the stop) reaches it (it fills at its price either way), else
-   * after this update. Returns the orders to send after the update.
+   * the stop, see triggerStopLimits.
    */
-  private planStopLimits(bar: Bar): Working[] {
-    const later: Working[] = [];
-    const upFirst = Math.abs(bar.high - bar.open) < Math.abs(bar.low - bar.open);
+  private planStopLimits(bar: Bar) {
     for (const w of this.working.values()) {
       if (w.type !== "stopLimit" || w.triggered || w.stop === null || w.limit === null) continue;
       const buy = w.side === "buy";
-      const stop = w.stop;
-      const limit = w.limit;
-      const gapped = buy ? bar.open >= stop : bar.open <= stop;
-      const reached = buy ? bar.high >= stop : bar.low <= stop;
-      if (!reached) continue;
-      if (gapped) {
-        w.triggered = true;
-        this.submit(w);
-        continue;
-      }
-      if (buy ? limit >= stop : limit <= stop) {
-        w.triggered = true;
-        w.asStop = true;
-        this.submit(w);
-        continue;
-      }
-      // After the stop: the other extreme when the stop's extreme comes first, then the close.
-      const stopFirst = buy ? upFirst : !upFirst;
-      const after = stopFirst ? (buy ? bar.low : bar.high) : bar.close;
-      if (buy ? after <= limit : after >= limit) {
-        w.triggered = true;
-        this.submit(w);
-      } else later.push(w);
+      const gapped = buy ? bar.open >= w.stop : bar.open <= w.stop;
+      const reached = buy ? bar.high >= w.stop : bar.low <= w.stop;
+      if (!gapped && !(reached && (buy ? w.limit >= w.stop : w.limit <= w.stop))) continue;
+      w.triggered = true;
+      w.asStop = !gapped;
+      this.submit(w);
     }
-    return later;
+  }
+
+  /** The path has reached `price`: the stop-limit orders whose stop it reaches become limit orders. Their limit is
+   *  before the stop (see planStopLimits), so it is not reached between the stop and that point: it works on the
+   *  rest of the path. */
+  private triggerStopLimits(price: number) {
+    for (const w of this.working.values()) {
+      if (w.type !== "stopLimit" || w.triggered || w.stop === null) continue;
+      if (w.side === "buy" ? price < w.stop : price > w.stop) continue;
+      w.triggered = true;
+      this.submit(w);
+    }
   }
 
   /** Fill the market orders just given at the last price. */
   private fillNow() {
     this.broker.processClose(this.bars.length - 1);
     this.equity[this.equity.length - 1] = this.broker.equity;
-    this.settle();
   }
 
-  /** Turn the new fills into executions, events and bracket moves. */
-  private settle() {
-    const fills = this.broker.filledOrders;
-    let moved = false;
-    for (; this.seen < fills.length; this.seen++) {
-      const f = fills[this.seen];
-      moved = true;
-      this.onFill(f);
-    }
-    if (!moved) return;
-    const pos = this.broker.positionSize;
-    if (pos === 0 || this.posSide !== Math.sign(pos)) {
-      // Flat or reversed: the position brackets go.
-      this.posLevels = null;
-      if (this.posTp !== null || this.posSl !== null) {
-        const side: Side = this.posSide > 0 ? "sell" : "buy";
-        if (pos !== 0) {
-          if (this.posTp !== null) this.emit({ kind: "cancelled", label: "Take Profit", side, qty: Math.abs(pos), price: this.posTp });
-          if (this.posSl !== null) this.emit({ kind: "cancelled", label: "Stop Loss", side, qty: Math.abs(pos), price: this.posSl });
-        }
-        this.posTp = null;
-        this.posSl = null;
-      }
-    }
-    this.posSide = Math.sign(pos);
-    this.submitPositionBrackets();
-  }
-
+  /** A fill at the broker: its events, the bracket moves, and the exits sent again for the position it leaves. */
   private onFill(f: FilledOrder) {
     const side: Side = f.buy ? "buy" : "sell";
-    if (f.id.startsWith("O")) {
-      const w = this.working.get(f.id.slice(1));
-      if (!w) return;
+    const w = f.id.startsWith("O") ? this.working.get(f.id.slice(1)) : undefined;
+    if (w) {
       this.working.delete(w.id);
-      this.broker.cancel(bracketKey(w.id));
-      const levels = w.levels;
-      this.submitLevels(w.id, null);
       this.emit({ kind: "executed", label: ORDER_LABEL[w.type], side, qty: f.qty, price: w.type === "market" ? null : this.orderPrice(w) });
-      // Its brackets (or levels) go to the position.
-      if (w.tp !== null || w.sl !== null || levels) {
-        const pos = this.broker.positionSize;
-        if (pos !== 0 && Math.sign(pos) === (w.side === "buy" ? 1 : -1)) {
-          if (levels) {
-            this.posLevels = levels;
-            this.posTp = null;
-            this.posSl = null;
-          }
-          if (w.tp !== null) this.posTp = w.tp;
-          if (w.sl !== null) this.posSl = w.sl;
-          this.posSide = Math.sign(pos);
-        }
-      }
-      return;
+    } else if (f.id.startsWith("P:")) {
+      const level = f.id.split(":")[2];
+      this.emit({ kind: "executed", label: f.type === "LIMIT" ? "Take Profit" : "Stop Loss", side, qty: f.qty, price: f.price });
+      // A level filled: that level is done, the others stay.
+      if (level) this.posLevels = this.posLevels?.filter((l) => l.id !== level) ?? null;
+      else this.posTp = this.posSl = null;
+    } else {
+      // Close / reverse orders: market.
+      this.emit({ kind: "executed", label: "Market", side, qty: f.qty, price: null });
     }
-    if (f.id === POS_KEY || f.id.startsWith("B") || f.id.startsWith("P#")) {
-      const tp = f.type === "LIMIT";
-      this.emit({ kind: "executed", label: tp ? "Take Profit" : "Stop Loss", side, qty: f.qty, price: f.price });
-      if (f.id === POS_KEY) {
+    const pos = this.broker.positionSize;
+    if (Math.sign(pos) !== this.posSide) {
+      // Flat or reversed: the position brackets go.
+      if (pos !== 0) {
+        const exitSide: Side = this.posSide > 0 ? "sell" : "buy";
+        if (this.posTp !== null) this.emit({ kind: "cancelled", label: "Take Profit", side: exitSide, qty: Math.abs(pos), price: this.posTp });
+        if (this.posSl !== null) this.emit({ kind: "cancelled", label: "Stop Loss", side: exitSide, qty: Math.abs(pos), price: this.posSl });
+      }
+      this.posTp = null;
+      this.posSl = null;
+      this.posLevels = null;
+      this.posSide = Math.sign(pos);
+    }
+    // The brackets (or levels) of an order go to the position it opened or added to.
+    if (w && this.posSide === (w.side === "buy" ? 1 : -1)) {
+      if (w.levels) {
+        this.posLevels = w.levels;
         this.posTp = null;
         this.posSl = null;
-      }
-      // A position level filled: that level is done, the others stay.
-      if (f.id.startsWith("P#") && this.posLevels) {
-        const id = f.id.slice(2);
-        this.levelKeys.delete(f.id);
-        const rest = this.posLevels.filter((l) => l.id !== id);
-        this.posLevels = rest.length ? rest : null;
-      }
-      return;
+      } else if (w.tp !== null || w.sl !== null) this.dropLevels();
+      if (w.tp !== null) this.posTp = w.tp;
+      if (w.sl !== null) this.posSl = w.sl;
     }
-    // Close / reverse orders: market.
-    this.emit({ kind: "executed", label: "Market", side, qty: f.qty, price: null });
+    this.submitExits();
   }
 
   private submit(w: Working) {
@@ -766,59 +744,34 @@ export class ReplayAccount {
       const stop = w.type === "stop" || w.asStop ? w.stop ?? undefined : undefined;
       this.broker.order(orderKey(w.id), dir, { qty: w.qty, limit, stop, comment });
     }
-    this.submitBrackets(w);
   }
 
-  private submitBrackets(w: Working) {
-    this.submitLevels(w.id, w.levels, orderKey(w.id));
-    if (w.tp === null && w.sl === null) {
-      this.broker.cancel(bracketKey(w.id));
-      return;
+  /** Send the position's exits for the quantity it has now: a limit and a stop order for the take profit / stop loss
+   *  of the whole position, or for each level's part (the first levels first; a level with nothing left goes). */
+  private submitExits() {
+    let left = Math.abs(this.broker.positionSize);
+    const dir = this.broker.positionSize > 0 ? "short" : "long";
+    const sent = new Set<string>();
+    const send = (leg: "tp" | "sl", level: string | null, qty: number, price: number | null) => {
+      if (price === null || qty <= 0) return;
+      const key = exitKey(leg, level);
+      this.broker.order(key, dir, leg === "tp" ? { qty, limit: price, comment: TP_COMMENT } : { qty, stop: price, comment: SL_COMMENT });
+      sent.add(key);
+    };
+    send("tp", null, left, this.posTp);
+    send("sl", null, left, this.posSl);
+    const levels: Level[] = [];
+    for (const l of this.posLevels ?? []) {
+      const qty = Math.min(l.qty, left);
+      if (qty < this.sym.qtyStep / 2) continue;
+      left -= qty;
+      levels.push({ ...l, qty });
+      send("tp", l.id, qty, l.tp);
+      send("sl", l.id, qty, l.sl);
     }
-    this.broker.exit(bracketKey(w.id), {
-      fromEntry: orderKey(w.id),
-      limit: w.tp ?? undefined,
-      stop: w.sl ?? undefined,
-      commentProfit: TP_COMMENT,
-      commentLoss: SL_COMMENT,
-    });
-  }
-
-  /** The strategy exits of `levels` of an order (`fromEntry` its order key) or of the position (`parent` POSITION_ID):
-   *  sent again whole, so their quantities are reserved in the levels' order; the ones no longer wanted cancelled. */
-  private submitLevels(parent: string, levels: Level[] | null, fromEntry?: string) {
-    const prefix = parent === POSITION_ID ? "P#" : `B${parent}#`;
-    for (const k of [...this.levelKeys]) {
-      if (!k.startsWith(prefix)) continue;
-      this.broker.cancel(k);
-      this.levelKeys.delete(k);
-    }
-    for (const l of levels ?? []) {
-      const k = parent === POSITION_ID ? posLevelKey(l.id) : levelKey(parent, l.id);
-      this.broker.exit(k, {
-        ...(fromEntry ? { fromEntry } : {}),
-        qty: l.qty,
-        limit: l.tp ?? undefined,
-        stop: l.sl ?? undefined,
-        commentProfit: TP_COMMENT,
-        commentLoss: SL_COMMENT,
-      });
-      this.levelKeys.add(k);
-    }
-  }
-
-  private submitPositionBrackets() {
-    this.submitLevels(POSITION_ID, this.broker.positionSize === 0 ? null : this.posLevels);
-    if (this.broker.positionSize === 0 || (this.posTp === null && this.posSl === null)) {
-      this.broker.cancel(POS_KEY);
-      return;
-    }
-    this.broker.exit(POS_KEY, {
-      limit: this.posTp ?? undefined,
-      stop: this.posSl ?? undefined,
-      commentProfit: TP_COMMENT,
-      commentLoss: SL_COMMENT,
-    });
+    this.posLevels = levels.length ? levels : null;
+    for (const key of this.exitKeys) if (!sent.has(key)) this.broker.cancel(key);
+    this.exitKeys = sent;
   }
 
   private emitBrackets(w: Working, kind: "placed" | "cancelled") {

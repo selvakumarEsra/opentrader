@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 // Community links are read in a build with community on (VITE_COMMUNITY_ENABLED=1); off is the last case.
-vi.hoisted(() => vi.stubEnv("VITE_COMMUNITY_ENABLED", "1"));
+vi.hoisted(() => {
+  vi.stubEnv("VITE_COMMUNITY_ENABLED", "1");
+  vi.stubEnv("VITE_COMMUNITY_URL", "https://hub.example/community");
+});
 
 import { linkedPost, openedLink, postOfLink } from "../deep-link";
 
@@ -17,13 +20,15 @@ describe("opentrader:// links", () => {
 });
 
 describe("links the main menu opens from the clipboard", () => {
-  const site = "https://community.opentrader.markets";
+  const site = "https://hub.example/community";
   it("reads an app link or a post's page", () => {
     expect(postOfLink("opentrader://post/tkjs1al6fa", site)).toBe("tkjs1al6fa");
-    expect(postOfLink(" https://community.opentrader.markets/p/TKJS1AL6FA/?x=1 ", site)).toBe("tkjs1al6fa");
+    expect(postOfLink(" https://hub.example/community/p/TKJS1AL6FA/?x=1 ", site)).toBe("tkjs1al6fa");
+    expect(postOfLink("https://hub.example/community/t/NSE:RELIANCE/comments/tkjs1al6fa/breakout_on_1m", site)).toBe("tkjs1al6fa");
+    expect(postOfLink("https://hub.example/community/c/general/comments/tkjs1al6fa/?x=1#c", site)).toBe("tkjs1al6fa");
   });
   it("ignores anything else", () => {
-    for (const u of ["", "hello", "https://community.opentrader.markets/", "https://community.opentrader.markets/p/", "https://example.com/p/abc123", "https://community.opentrader.markets/p/abc123/extra"])
+    for (const u of ["", "hello", "https://hub.example/community/", "https://hub.example/community/p/", "https://example.com/p/abc123", "https://hub.example/community/p/abc123/extra", "https://hub.example/community/t/NSE:RELIANCE", "https://hub.example/community/t/NSE:RELIANCE/comments/"])
       expect(postOfLink(u, site)).toBeNull();
   });
 });

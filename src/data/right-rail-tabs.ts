@@ -35,7 +35,7 @@ export const TOP_TABS: Tab[] = [
     "iconName": "rr-object_tree"
   },
   {
-    // Discussion communities per ticker and per theme (deploy/community).
+    // Discussion communities per ticker and per theme (the hub's community, specs/hub-community.md).
     "id": "community",
     "label": "Community",
     "iconName": "rr-community"

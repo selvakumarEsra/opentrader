@@ -10,6 +10,7 @@
  *   GET  /hub-auth/session    who is signed in and the granted scopes (no token)
  *   POST /hub-auth/sign-out   revoked at the hub, session deleted, cookie cleared
  *   ANY  /hub/<path>          the hub's `<path>` with the session's token (401 without a session)
+ *   GET  /hub-stream/rt       the hub's real-time stream, authenticated here (hub_stream.rs, specs/hub-live-stream.md)
  *
  * Every other route of the server is behind the sign-in gate (main.rs `gate`, `HubAuth::authenticate`): a page
  * navigation without a session starts sign-in, a call answers 401.
@@ -103,7 +104,8 @@ impl WebSession {
         self.ended.subscribe()
     }
 
-    /// Whether the grant holds `scope` (e.g. `stream:rt`, REQ-WEBB-020.A3).
+    /// The hub granted the session `scope` (REQ-HSI-006), e.g. `stream:rt` for the real-time stream (hub_stream.rs,
+    /// REQ-WEBB-020.A3).
     pub fn has_scope(&self, scope: &str) -> bool {
         hub_oauth::has_scope(&self.scope.locked(), scope)
     }
@@ -137,6 +139,8 @@ pub struct HubAuth {
 #[serde(rename_all = "camelCase")]
 struct View {
     signed_in: bool,
+    /// The hub's id of the user (`sub`), for account sync's state (ASYNC-DOC).
+    user_id: Option<String>,
     email: Option<String>,
     name: Option<String>,
     scopes: Vec<String>,
@@ -211,6 +215,7 @@ impl HubAuth {
             .route("/hub-auth/session", get(session_view))
             .route("/hub-auth/sign-out", post(sign_out))
             .route("/hub/{*path}", any(proxy))
+            .route("/hub-stream/rt", get(crate::hub_stream::stream))
             .with_state(self.clone())
     }
 
@@ -224,7 +229,7 @@ impl HubAuth {
         Ok(fresh)
     }
 
-    fn origin_ok(&self, headers: &HeaderMap) -> bool {
+    pub(crate) fn origin_ok(&self, headers: &HeaderMap) -> bool {
         let Some(list) = &self.origins else { return true };
         match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
             None => true,
@@ -488,6 +493,7 @@ fn view_of(s: Option<&WebSession>) -> View {
         None => View::default(),
         Some(s) => View {
             signed_in: true,
+            user_id: Some(s.user.sub.clone()).filter(|u| !u.is_empty()),
             email: Some(s.user.email.clone()).filter(|e| !e.is_empty()),
             name: Some(s.user.name.clone()).filter(|n| !n.is_empty()),
             scopes: s.scope.locked().split_whitespace().map(str::to_string).collect(),
@@ -553,7 +559,8 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
     };
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let ct = resp.headers().get(header::CONTENT_TYPE).cloned();
-    let retry = resp.headers().get(header::RETRY_AFTER).cloned();
+    // A hub refusal's wait (429, 503): account sync waits for it (ASYNC-DOC REQ-ASYNC-014).
+    let retry_after = resp.headers().get(header::RETRY_AFTER).cloned();
     let bytes = match resp.bytes().await {
         Ok(b) => b,
         Err(_) => return hub_error(StatusCode::BAD_GATEWAY, "unreachable", "hub not reachable"),
@@ -563,9 +570,10 @@ async fn proxy(State(h): State<Arc<HubAuth>>, Path(path): Path<String>, method: 
     if let Some(ct) = ct {
         r.headers_mut().insert(header::CONTENT_TYPE, ct);
     }
-    // The hub's 429 says when to send again (usage events, REQ-USEC-006.A3).
-    if let Some(v) = retry {
-        r.headers_mut().insert(header::RETRY_AFTER, v);
+    // A hub refusal's wait (429, 503): account sync waits for it (ASYNC-DOC REQ-ASYNC-014), and so do the usage
+    // events (REQ-USEC-006.A3).
+    if let Some(ra) = retry_after {
+        r.headers_mut().insert(header::RETRY_AFTER, ra);
     }
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
@@ -724,5 +732,70 @@ mod tests {
         assert_eq!(r.status(), 200);
         assert_eq!(*stub.market_auth.locked(), ["Bearer mdh_live_access0", "Bearer mdh_live_access1"]);
         assert!(matches!(auth.send(&HeaderMap::new(), |t| reqwest::Client::new().get(&url).bearer_auth(t)).await, Err(SendError::NoSession)));
+    }
+
+    // specs/hub-live-stream.md REQ-HLS-001 (browser version): the page opens the stream through this server, which
+    // sends the session's token in the auth message; the page's own auth is dropped and no token reaches the page.
+    #[tokio::test]
+    async fn the_page_streams_through_the_server_which_authenticates() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+        let (hub, stub) = stub_hub("rest:read web stream:rt").await;
+        let (origin, _auth, b) = web(&hub).await;
+        let ws_url = format!("ws{}/hub-stream/rt", &origin[4..]);
+        // without a session: no stream
+        assert!(tokio_tungstenite::connect_async(&ws_url).await.is_err());
+        let cookie = sign_in(&origin, &b).await;
+        let mut req = ws_url.as_str().into_client_request().unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        let (mut page, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        page.send(Message::Text(r#"{"op":"auth","token":"forged"}"#.into())).await.unwrap();
+        page.send(Message::Text(r#"{"op":"subscribe","channels":["trade:NSE:RELIANCE"]}"#.into())).await.unwrap();
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            if let Some(Ok(Message::Text(t))) = page.next().await {
+                got.push(t);
+            }
+        }
+        assert!(got[0].contains("authenticated") && got[1].contains(r#""p":101"#), "{got:?}");
+        assert!(!got.iter().any(|t| t.contains("mdh_")), "no token reaches the page");
+        let texts = stub.stream_texts.locked().clone();
+        assert_eq!(texts, vec![r#"{"op":"auth","token":"mdh_live_access0"}"#.to_string(), r#"{"op":"subscribe","channels":["trade:NSE:RELIANCE"]}"#.to_string()]);
+    }
+
+    // REQ-HSI-006.A3 (browser version): without stream:rt, no stream is opened.
+    #[tokio::test]
+    async fn without_stream_rt_the_server_opens_no_stream() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (hub, stub) = stub_hub("rest:read web").await;
+        let (origin, _auth, b) = web(&hub).await;
+        let cookie = sign_in(&origin, &b).await;
+        let mut req = format!("ws{}/hub-stream/rt", &origin[4..]).into_client_request().unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+        assert!(stub.stream_texts.locked().is_empty());
+    }
+
+    // specs/account-sync.md REQ-ASYNC-001 (web build: sync through this server), REQ-ASYNC-014.A1 (Retry-After kept)
+    #[tokio::test]
+    async fn account_sync_goes_through_the_server() {
+        let (hub, stub) = stub_hub("rest:read sync:rw web").await;
+        let (origin, _auth, b) = web(&hub).await;
+        let cookie = sign_in(&origin, &b).await;
+        let v = b.get(format!("{origin}/hub-auth/session")).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+        assert!(v.contains("\"userId\":\"7\""), "{v}");
+        let r = b.post(format!("{origin}/hub/app/v1/sync")).header("cookie", &cookie).header("content-type", "application/json")
+            .body(r#"{"since":0,"epoch":0,"changes":[]}"#).send().await.unwrap();
+        assert_eq!(r.status(), 429);
+        assert_eq!(r.headers()["retry-after"], "3600");
+        let r = b.delete(format!("{origin}/hub/app/v1/sync")).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(*stub.sync_calls.locked(), [
+            r#"POST Bearer mdh_live_access0 {"since":0,"epoch":0,"changes":[]}"#.to_string(),
+            "DELETE Bearer mdh_live_access0 ".to_string(),
+        ]);
     }
 }

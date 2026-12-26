@@ -2,17 +2,15 @@
  * Moderation queue: reported posts and comments of the communities the user
  * moderates, oldest first. Remove (with a reason shown to the author),
  * dismiss the reports, or open the post. Authors' appeals against a removal
- * come here too (restore settles them). Administrators also read the
- * messages of the website's contact form and decide the community
- * proposals (#209).
+ * come here too (restore settles them). The hub's admins are the moderators
+ * of every community (no contact form, REQ-COMC-003).
  */
 import { For, Show, createResource, createSignal } from "solid-js";
 import { Icon } from "../../../components/Icon";
 import { IconButton } from "../../../components/IconButton";
-import { api, type ContactMessage, type QueueItem } from "../../../data/community/api";
-import { me } from "../../../data/community/session";
+import { api, type QueueItem } from "../../../data/community/api";
 import { Age, Author, ErrorBanner, ReasonForm, errorText } from "../../../community-shared/parts";
-import { translatePlural, translateWith } from "../../../i18n/translator";
+import { translatePlural } from "../../../i18n/translator";
 
 const REASON_LABELS: Record<string, string> = {
   spam: "Spam",
@@ -23,31 +21,10 @@ const REASON_LABELS: Record<string, string> = {
   appeal: "Appeal by the author",
 };
 
-const MESSAGE_LABELS: Record<string, string> = {
-  illegal: "Illegal content",
-  appeal: "Appeal",
-  authority: "Authority request",
-  other: "Other",
-};
-
 export function ModQueue(props: { onBack: () => void; onOpenPost: (id: string) => void }) {
   const [queue, { refetch }] = createResource(() => api.queue());
   const [removing, setRemoving] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
-  const isAdmin = () => me()?.moderates === "all";
-  const [inbox, { refetch: refetchInbox }] = createResource(
-    () => (isAdmin() ? "admin" : null),
-    () => api.messages().then((r) => r.messages).catch(() => [] as ContactMessage[]),
-  );
-  const handled = async (m: ContactMessage) => {
-    try {
-      await api.messageDone(m.id);
-      await refetchInbox();
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-
   const act = async (item: QueueItem, action: string, reason = "") => {
     try {
       await api.modAction(action, item.target_type, item.target_id, reason);
@@ -66,27 +43,6 @@ export function ModQueue(props: { onBack: () => void; onOpenPost: (id: string) =
       </div>
       <div class="cm-scroll">
         <ErrorBanner text={error()} onClose={() => setError(null)} />
-        <Show when={isAdmin() && (inbox() ?? []).length}>
-          <div class="cm-picker-section">Contact messages</div>
-          <For each={inbox()}>
-            {(m) => (
-              <div class="cm-queue-item">
-                <div class="cm-meta">
-                  <span class="cm-badge">{MESSAGE_LABELS[m.kind] ?? m.kind}</span>
-                  <Age at={m.created_at} />
-                  <Show when={m.user_name}><span class="cm-dot">·</span><Author name={m.user_name} /></Show>
-                </div>
-                <div class="cm-queue-body">{m.body}</div>
-                <Show when={m.url}><div class="cm-meta">{translateWith("Link: {0}", m.url ?? "")}</div></Show>
-                <Show when={m.email}><div class="cm-meta">{translateWith("Reply to: {0}", m.email ?? "")}</div></Show>
-                <div class="cm-actions">
-                  <button type="button" class="cm-action" onClick={() => handled(m)}>Mark handled</button>
-                </div>
-              </div>
-            )}
-          </For>
-          <div class="cm-picker-section">Reports</div>
-        </Show>
         <Show when={!queue.error} fallback={<div class="ot-empty-state">{errorText(queue.error)}</div>}>
           <Show when={queue()} fallback={<div class="ot-empty-state">Loading…</div>}>
             <For each={queue()!.items} fallback={<div class="ot-empty-state">Nothing to review.</div>}>

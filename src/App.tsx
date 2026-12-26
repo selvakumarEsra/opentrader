@@ -76,6 +76,7 @@ import { displayTimeZone } from "./data/session";
 import { tradeJournal } from "./data/trade-journal";
 import { chartFrame } from "./data/trade-journal-calc";
 import { LayoutNameDialog } from "./window/header/LayoutNameDialog";
+import { installCloudSyncPrompts } from "./window/shell/cloud-sync-prompts";
 import { DialogHost, showNotice } from "./components/Dialogs";
 import { onListFull } from "./data/watchlist-limit";
 import { warnListFull } from "./window/right-rail/watchlist/list-full";
@@ -285,6 +286,7 @@ function App() {
   onCleanup(() => disposeStorageCleanup());
 
   onCleanup(installDialogDrag());
+  installCloudSyncPrompts();
   // A watchlist change past the list size limit is refused with this warning (#358).
   onListFull(warnListFull);
 

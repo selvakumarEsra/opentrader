@@ -38,7 +38,7 @@ pub async fn get_daily_history(
     }
     // An Indian symbol of the owner's hub, when no plugin serves it (specs/india-hub-market.md), here and below.
     if let Some(h) = hub::route(&app, &symbol) {
-        return Ok(History { bars: hub::recent(&h, Interval::day(), days).await?, partial: false });
+        return Ok(History { bars: hub::daily(&h, days).await?, partial: false });
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(history::get_daily_history(&provider, symbol, days, adjusted).await?)

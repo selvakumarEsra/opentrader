@@ -7,7 +7,7 @@
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import { me, signOut } from "../data/community/session";
 import { unread } from "../data/community/notifications";
-import { go, navigate, route } from "./router";
+import { go, siteHref, navigate, route } from "./router";
 import { SEARCH_ICON, initials, signInPath } from "./ui";
 import icon from "../../docs/assets/site/icon-64.png";
 import { IconSvg } from "../components/Icon";
@@ -16,7 +16,7 @@ export const RULES_URL = "https://opentrader.markets/community-rules.html";
 
 export function Brand() {
   return (
-    <a class="cs-brand" href="/" onClick={go("/")}>
+    <a class="cs-brand" href={siteHref("/")} onClick={go("/")}>
       <img src={icon} width="30" height="30" alt="" />
       <span class="cs-word">Open<span class="cs-word-accent">Trader</span></span>
       <span class="cs-brand-sub">Community</span>
@@ -28,6 +28,8 @@ const NAV = [
   { id: "home", label: "Home", href: "/" },
   { id: "tickers", label: "Tickers", href: "/tickers" },
   { id: "search", label: "Search", href: "/search" },
+  { id: "backtests", label: "Backtests", href: "/backtests" },
+  { id: "announcements", label: "Announcements", href: "/announcements" },
   { id: "suggestions", label: "Suggestions", href: "/suggestions" },
 ];
 
@@ -38,6 +40,7 @@ export function TopBar() {
     const p = route().page;
     if (p === "ticker" || p === "general" || p === "tickers" || p === "about") return "tickers";
     if (p === "search") return "search";
+    if (p === "backtests" || p === "announcements") return p;
     if (p === "suggestions" || p === "suggest") return "suggestions";
     return p === "home" ? "home" : "";
   };
@@ -74,7 +77,7 @@ export function TopBar() {
       <nav class="cs-nav" aria-label="Sections">
         <For each={NAV}>
           {(n) => (
-            <a href={n.href} onClick={go(n.href)} class={current() === n.id ? "is-on" : ""} aria-current={current() === n.id ? "page" : undefined}>
+            <a href={siteHref(n.href)} onClick={go(n.href)} class={current() === n.id ? "is-on" : ""} aria-current={current() === n.id ? "page" : undefined}>
               {n.label}
             </a>
           )}
@@ -87,13 +90,13 @@ export function TopBar() {
           <input placeholder="Search posts, tickers, people" aria-label="Search posts, tickers, people" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
         </form>
       </Show>
-      <a class="cs-btn is-primary" href={newPost()} onClick={go(newPost())}>
+      <a class="cs-btn is-primary" href={siteHref(newPost())} onClick={go(newPost())}>
         <IconSvg name="ui-plus-16-b" />
         New post
       </a>
       <Show
         when={me()}
-        fallback={<a class="cs-btn" href={signInPath()} onClick={go(signInPath())}>Sign in</a>}
+        fallback={<a class="cs-btn" href={siteHref(signInPath())} onClick={go(signInPath())}>Sign in</a>}
       >
         <div class="cs-account" ref={menuRef}>
           <button type="button" class="cs-me" aria-haspopup="menu" aria-expanded={menuOpen()} onClick={() => setMenuOpen((o) => !o)} title={me()!.user.name}
@@ -104,10 +107,10 @@ export function TopBar() {
           <Show when={menuOpen()}>
             <div class="cs-account-menu" role="menu">
               <div class="cs-account-name">{me()!.user.name}</div>
-              <a role="menuitem" href={`/u/${encodeURIComponent(me()!.user.name)}`} onClick={item(`/u/${encodeURIComponent(me()!.user.name)}`)}>Profile</a>
-              <a role="menuitem" href="/notifications" onClick={item("/notifications")}>Notifications<Show when={unread() > 0}> ({unread()})</Show></a>
-              <a role="menuitem" href="/account" onClick={item("/account")}>Account</a>
-              <Show when={isMod()}><a role="menuitem" href="/mod" onClick={item("/mod")}>Moderation queue</a></Show>
+              <a role="menuitem" href={siteHref(`/u/${encodeURIComponent(me()!.user.name)}`)} onClick={item(`/u/${encodeURIComponent(me()!.user.name)}`)}>Profile</a>
+              <a role="menuitem" href={siteHref("/notifications")} onClick={item("/notifications")}>Notifications<Show when={unread() > 0}> ({unread()})</Show></a>
+              <a role="menuitem" href={siteHref("/account")} onClick={item("/account")}>Account</a>
+              <Show when={isMod()}><a role="menuitem" href={siteHref("/mod")} onClick={item("/mod")}>Moderation queue</a></Show>
               <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void signOut(); }}>Sign out</button>
             </div>
           </Show>

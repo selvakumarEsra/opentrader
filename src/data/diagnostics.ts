@@ -58,6 +58,8 @@ export type Diagnostics = {
   network?: { proxy: string; update: string };
   /** The server clock (#422): how far this computer's clock is behind it, and where its time came from. */
   clock?: { offsetMs: number; source: string | null };
+  /** The Indian symbols' clock: the hub's time (specs/india-hub-market.md REQ-INHUB-007). */
+  indiaClock?: { offsetMs: number; source: string | null };
   errors: LoggedError[];
   at: number;
 };
@@ -143,6 +145,7 @@ export async function collectDiagnostics(): Promise<Diagnostics> {
     tabs: { count: host?.tabs.tabs().length ?? 0, layout: tab?.layout ?? "", charts: tab?.panes.length ?? 0 },
     charts,
     clock: { offsetMs: serverClockOffset(), source: reading?.source ?? null },
+    indiaClock: { offsetMs: serverClockOffset("NSE:"), source: reading?.india?.source ?? null },
     replay: on ? { on, timing: TIMING_NAMES[replayTiming()] ?? replayTiming(), update: replayUpdateInterval() } : { on },
     plugins: plugins.map((p) => ({
       name: p.manifest.name,
@@ -210,6 +213,7 @@ export function formatDiagnostics(d: Diagnostics): string {
     );
   }
   if (d.clock) lines.push(`- Clock: ${clockLine(d.clock)}`);
+  if (d.indiaClock) lines.push(`- Clock of Indian symbols: ${clockLine(d.indiaClock)}`);
   if (d.network) lines.push(`- Proxy: ${d.network.proxy}; app update: ${d.network.update.replace(/\n/g, " ")}`);
   if (d.errors.length) {
     lines.push(`- Recent errors (oldest first):`);

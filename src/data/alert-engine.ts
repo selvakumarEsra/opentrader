@@ -147,7 +147,8 @@ function conditionValues(c: AlertRule, ctx: EvalContext, timeSec: number, ref: n
 function onTick(t: TradeTick): void {
   const symbol = t.symbol.toUpperCase();
   lastTicks.set(symbol, t);
-  const now = serverNow();
+  // The symbol's server time: an Indian symbol's the hub's (specs/india-hub-market.md REQ-INHUB-007).
+  const now = serverNow(symbol);
   const bar = minuteBarOf(t);
   // Every quote moves the range, read or not.
   const range = ranges.take(symbol, bar, now / 1000);

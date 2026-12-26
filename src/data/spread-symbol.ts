@@ -94,6 +94,13 @@ const ONE_LISTING = /^(?:(?:LOCAL|ECONOMICS):[A-Z0-9._-]+|[A-Z0-9_]+:[A-Z0-9]+(?
  *  REQ-UPS-018. */
 const FORK_LISTING = /^(?:NSE|BSE|NFO|BFO|MCX|CDS|BCD|NCO):[A-Z0-9_&]+(?:[-.&][A-Z0-9_&]+)*$/i;
 
+/** The stock a fork-only view of the chart symbol reads (the Stock panel, Blbr): the symbol in upper case, or "" for a
+ *  formula, which is no single stock (specs/upstream-sync.md REQ-UPS-018.A3). */
+export function singleStock(symbol: string | null | undefined): string {
+  const s = symbol?.trim().toUpperCase() ?? "";
+  return isSpreadSymbol(s) ? "" : s;
+}
+
 /** True for a formula: a symbol or a number combined by an operator with another. Read like the reference: an
  *  operator inside a name needs quotes, but a stored full name of one listing ({@link ONE_LISTING}) stays one. */
 export function isSpreadSymbol(symbol: string | null | undefined): boolean {

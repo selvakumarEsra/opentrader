@@ -33,10 +33,12 @@ const other = (value: string | null) => deliver({ key: KEY, value, from: "other"
 
 describe("a window hearing its own changes back", () => {
   const reread: (string | null)[] = [];
+  const account: (string | null)[] = [];
   beforeAll(async () => {
     vi.useFakeTimers();
     await kv.hydrateKv();
     kv.onExternalChange(KEY, (raw) => reread.push(raw));
+    kv.onWrite((_k, v) => account.push(v));
     return () => vi.useRealTimers();
   });
   /** Writes `value` and lets it be saved and sent; its event is not delivered yet. */
@@ -47,15 +49,17 @@ describe("a window hearing its own changes back", () => {
   };
   beforeEach(async () => {
     deliver(await write("start"));
-    reread.length = 0;
+    reread.length = account.length = 0;
   });
 
   it("does not put an older value of its own back over a newer one", async () => {
     const first = await write("A");
     kv.setItem(KEY, "AB");
+    account.length = 0;
     deliver(first);
     expect(kv.getItem(KEY)).toBe("AB");
     expect(reread).toEqual([]);
+    expect(account).toEqual([]);
     // The newer one already sent, not heard yet: the same.
     await vi.advanceTimersByTimeAsync(200);
     deliver(first);
@@ -63,17 +67,25 @@ describe("a window hearing its own changes back", () => {
     expect(tauri.disk.get(KEY)).toBe("AB");
   });
 
-  it("nor over a removal", async () => {
+  it("nor over a removal, nor over a value the account sync put", async () => {
     const first = await write("A");
     kv.removeItem(KEY);
     deliver(first);
     expect(kv.getItem(KEY)).toBeNull();
+    const second = await write("B");
+    kv.applyFromSync(KEY, "account");
+    account.length = 0;
+    deliver(second);
+    expect(kv.getItem(KEY)).toBe("account");
+    // Not sent back to the account as a change.
+    expect(account).toEqual([]);
   });
 
   it("takes every change of another window, even while its own newer one is on its way", async () => {
     other("other");
     expect(kv.getItem(KEY)).toBe("other");
     expect(reread).toEqual(["other"]);
+    expect(account).toEqual(["other"]);
     kv.setItem(KEY, "mine");
     other("other again");
     expect(kv.getItem(KEY)).toBe("other again");

@@ -40,6 +40,18 @@ ticker-community mapping, the private-idea store, the live room's join/leave/aut
 forwarding. One end-to-end run against a hub
 community in `pgtest`: sign in, post, reply live, thumbs, bell, removal (evidence: unit, e2e).
 
+**Notes from the implementation (26/12/2026).** Where this document and the hub's behaviour differ, the client follows the hub:
+- The website signs in through the hub's `/login?next=<path under /community>` door: signed out, it goes to the portal's
+  sign-in (and password change) and then loads the path in full; signed in, it goes straight there. A refused request
+  or a room closed with 4401 shows the site's sign-in prompt, whose button takes that door.
+- The website's live rooms are the hub's, opened on its own origin and signed in at the handshake by the portal's
+  cookie: the page sends nothing. The app and the browser version's server send the token message; the server passes
+  the hub's close code and reason on to the page, so a 4401 shows the sign-in prompt there too, without reconnecting.
+- With the Community off, the desktop keeps its right-rail tab, named "Private ideas", for REQ-COMC-006.A5. The
+  browser version shows no tab, as REQ-HSI-010.A1 says.
+- `.github/workflows/web-image.yml` (WEBB-DOC) still runs `wrangler` for the web build. No workflow deploys a community
+  Worker any more (REQ-COMC-008.A1).
+
 <!-- id: REQ-COMC-001 -->
 ## The client MUST address the hub's community base and no upstream address
 
@@ -49,6 +61,19 @@ member's token and shows them from memory, not through a plain address. The link
 panel's website link (`WEBSITE`), the website's app and download links, and the rules and terms pages. The website
 link becomes the community base. The others become addresses that the fork's build sets, and a link whose address is
 not set is not shown. A release with the Community enabled and no `VITE_COMMUNITY_URL` fails to build (REQ-HSI-010).
+
+implementations:
+  - src/data/community/api.ts:send
+  - src/data/community/api.ts:request
+  - src/data/community/api.ts:fetchImage
+  - src/community-shared/AuthImage.tsx:AuthImage
+  - src/community-shared/parts.tsx:SignInBox
+
+verifies:
+  - src/data/community/__tests__/community-off.test.ts:sends the feed and a picture to <hub>/community with the member's token
+  - src/data/community/__tests__/community-off.test.ts:sends nothing without the member's token, and never to the hub origin's root
+  - src/data/community/__tests__/community-off.test.ts:the website link is the community base
+  - src/release/__tests__/upstream-hosts.test.ts:names no *.opentrader.markets host but api.opentrader.markets outside the gated spots
 
 **Acceptance**
 <!-- id: REQ-COMC-001.A1 -->
@@ -73,6 +98,23 @@ In the browser version (WEBB-DOC), the server session is the only sign-in (owner
 token: it sends its community calls, picture and file loads and live rooms to its own server under
 `/api/community/…`, which forwards them to `<hub origin>/community/…` and attaches the user's token server-side. The
 server refreshes that token, and a signed-out server session answers the page 401.
+
+implementations:
+  - src/data/community/session.ts:access
+  - src/data/community/session.ts:refreshMe
+  - src/data/community/session.ts:initSession
+  - src/data/community/session.ts:signOut
+  - src/data/community/api.ts:send
+  - src-tauri/crates/server/src/community.rs:forward
+
+verifies:
+  - src/data/community/__tests__/community-off.test.ts:signed in with community:rw, the member is GET /me, with no second sign-in
+  - src/data/community/__tests__/community-off.test.ts:a session without the Community is told to ask the hub admin, and asks the hub nothing
+  - src/data/community/__tests__/community-off.test.ts:an expired token is refreshed once and the request repeated
+  - src/data/community/__tests__/community-off.test.ts:a failed refresh shows the member as signed out, with the hub's message
+  - src/data/community/__tests__/community-off.test.ts:signing out in the Community signs the app out of the hub
+  - src/data/community/__tests__/community-off.test.ts:the browser version's page sends its calls to /api/community with no token
+  - src-tauri/crates/server/src/community.rs:the_page_reaches_the_community_through_the_server
 
 **Acceptance**
 <!-- id: REQ-COMC-002.A1 -->
@@ -99,6 +141,16 @@ The client must not show the following, because COM-DOC does not serve them:
 
 No request goes to the routes behind them.
 
+implementations:
+  - src/data/community/api.ts:api
+  - src/community-site/router.ts:parseRoute
+  - src/window/right-rail/community/MoreViews.tsx
+
+verifies:
+  - src/data/community/__tests__/community-off.test.ts:has no account deletion, e-mail alerts, contact, bot check, providers or moderator appointment
+  - src/data/community/__tests__/community-off.test.ts:a first post is sent straight to POST /communities/{id}/posts
+  - src/community-site/__tests__/site.test.ts:has no contact page
+
 **Acceptance**
 <!-- id: REQ-COMC-003.A1 -->
 - The Account view has no "Delete account" button and no e-mail alerts form, even for an admin.
@@ -116,6 +168,23 @@ from it. As in the browser version (owner decision 12), its pages hold no hub to
 portal's own web sign-in on the hub origin, with a return page under the base, and its requests carry the portal's
 session cookie, which the hub checks server-side (REQ-COM-002). Owner decision 26/12/2026: the site reuses the portal's
 sign-in cookie; there is no separate community sign-in.
+
+implementations:
+  - src/community-site/router.ts:siteHref
+  - src/community-site/router.ts:sitePath
+  - src/community-site/router.ts:parseRoute
+  - src/data/community/session.ts:portalSignInUrl
+  - src/data/community/session.ts:signIn
+  - src/community-site/main.tsx:Site
+  - vite.config.ts
+
+verifies:
+  - src/community-site/__tests__/site.test.ts:reads a page's address without the base, and writes every link with it
+  - src/community-site/__tests__/site.test.ts:goes to the portal's sign-in page, coming back to the page it was on
+  - src/community-site/__tests__/site.test.ts:sends its calls with the cookie, and no Authorization header
+  - src/community-site/__tests__/site.test.ts:a 403 answer means the account has no Community
+  - src/community-site/__tests__/site.test.ts:the sign-in button sends the browser to the hub's /login with the page it was on
+  - src/community-site/__tests__/site.test.ts:a 401 answer shows the sign-in prompt
 
 **Acceptance**
 <!-- id: REQ-COMC-004.A1 -->
@@ -140,6 +209,18 @@ an exchange maps to no public community and can hold only private ideas (REQ-COM
 imported series, formulas, economic series and a data plugin's own symbols. The site's ticker pages, the watchlist's
 "my tickers" (`PUT /me/tickers`) and the post composer all use this mapping.
 
+implementations:
+  - src/data/community/api.ts:tickerCommunityId
+  - src/data/community/api.ts:myTickers
+  - src/window/right-rail/community/CommunityPanel.tsx:publicSymbol
+  - src/agent/community-tools.ts
+
+verifies:
+  - src/data/community/__tests__/community-off.test.ts:maps EXCHANGE:SYMBOL to t:EXCHANGE:SYMBOL, and a symbol without an exchange to none
+  - src/data/community/__tests__/community-off.test.ts:a watchlist's tickers are its listings with a community
+  - src/data/community/__tests__/community-off.test.ts:shows the hub's message when it refuses a ticker
+  - src/data/__tests__/trade-journal-share.test.ts:opens one trade as a post-mortem in its ticker, with the chart, and nothing written
+
 **Acceptance**
 <!-- id: REQ-COMC-005.A1 -->
 - `NSE:RELIANCE`, `nse:nifty_50` and `NASDAQ:AAPL` map to `t:NSE:RELIANCE`, `t:NSE:NIFTY_50` and `t:NASDAQ:AAPL`. `AAPL` and a formula map to none.
@@ -157,6 +238,18 @@ symbol and never sent to the hub. It is settled by the shared idea rules (`src/c
 the symbol's daily bars, in its exchange's time zone. A rescaled series rescales its levels with it. "My private
 ideas" lists them across symbols with their state and R. Private ideas keep working while the Community is switched
 off (`VITE_COMMUNITY_ENABLED=0`), locally and without an account (owner decision 30, 26/12/2026).
+
+implementations:
+  - src/data/community/private-ideas.ts:createPrivateIdea
+  - src/data/community/private-ideas.ts:settlePrivateIdeas
+  - src/data/community/private-ideas.ts:updatePrivateIdea
+  - src/window/right-rail/community/CommunityPanel.tsx:CommunityPanel
+
+verifies:
+  - src/data/community/__tests__/private-ideas.test.ts:is saved and listed again after a restart, with no request to the hub
+  - src/data/community/__tests__/private-ideas.test.ts:settles on the symbol's own days and session close
+  - src/data/community/__tests__/private-ideas.test.ts:changes the levels while pending only, starting again from now
+  - src/data/community/__tests__/community-off.test.ts:does not read nor send a saved session token, and calls no server
 
 **Acceptance**
 <!-- id: REQ-COMC-006.A1 -->
@@ -180,6 +273,26 @@ server (`/api/community/posts/{id}/live`), which sends that message with the use
 lost connection comes back after 2 s, doubling up to 60 s.
 A reply that arrives both live and in the answer to the reader's own send is counted once.
 
+implementations:
+  - src/community-shared/post-thread.ts:createPostThread
+  - src/data/community/api.ts:liveRoom
+  - src-tauri/crates/server/src/community.rs:live
+  - src-tauri/crates/server/src/community.rs:relay
+  - src/data/community/api.ts:roomSignedOut
+
+verifies:
+  - src/community-shared/__tests__/post-thread.test.ts:the room's first message is the auth message with the access token
+  - src/community-shared/__tests__/post-thread.test.ts:going from A to B closes A's room
+  - src/community-shared/__tests__/post-thread.test.ts:the website's room sends nothing, and a 4401 close signs the reader out without coming back
+  - src/community-site/__tests__/site.test.ts:opens the hub's room on its own origin and sends no token
+  - src/community-shared/__tests__/post-thread.test.ts:a lost connection comes back to the post shown
+  - src/data/community/__tests__/community-off.test.ts:the desktop's room is the hub's, signed in with the session's token
+  - src/data/community/__tests__/community-off.test.ts:the browser version's room is on its own server, which signs in
+  - src-tauri/crates/server/src/community.rs:the_live_room_is_signed_in_by_the_server
+  - src-tauri/crates/server/src/community.rs:the_hubs_close_code_reaches_the_page
+  - src/data/community/__tests__/community-off.test.ts:the browser version's room refused with 4401 signs the member out
+  - src/community-shared/__tests__/replies.test.ts:counts once when the live update comes before the answer, and keeps the answer's copy
+
 **Acceptance**
 <!-- id: REQ-COMC-007.A1 -->
 - Going from post A to post B, a reply posted to A afterwards does not appear in B's thread, and A's socket is closed.
@@ -197,6 +310,15 @@ because it builds the website for the hub. The posting script (upstream `deploy/
 `scripts/community-post.mjs`. It calls the posting API at `COMMUNITY_URL` (REQ-COM-038) with the author's own hub
 token taken from the environment, and it has no `--as` option. A backtest's file uploads are retried after a failed
 attempt (`1131a3ac`).
+
+implementations:
+  - scripts/community-post.mjs
+  - package.json
+
+verifies:
+  - src/data/community/__tests__/retired-worker.test.ts:has no deploy/community and no community deploy workflow
+  - src/data/community/__tests__/retired-worker.test.ts:uploads every file after a 503, exits 0, and prints no token
+  - src/data/community/__tests__/retired-worker.test.ts:refuses --as and an address that is not a community base
 
 **Acceptance**
 <!-- id: REQ-COMC-008.A1 -->
@@ -216,6 +338,18 @@ Cherry-picks of `40335421` and `bf126541`. Each reply has a thumbs-up and a thum
 thumbs around its score and a replies button that opens the reply box. "Copy link" on a post copies its address, and
 on a reply copies the post's address with `#comment-<id>`.
 
+implementations:
+  - src/community-shared/post-thread.ts:createPostThread
+  - src/community-shared/rules.ts:thumbOn
+  - src/community-shared/post-path.ts:postUrl
+  - src/community-site/PostPage.tsx:CopyLink
+
+verifies:
+  - src/community-shared/__tests__/post-thread.test.ts:a thumb down on a reply the reader thumbed up shows the server's counts
+  - src/data/community/__tests__/community-off.test.ts:a reply's thumb down sends its reason and takes the server's counts
+  - src/community-site/__tests__/site.test.ts:copies the post's address on the hub, and a reply's with its place
+  - src/community-shared/__tests__/rules.test.ts:the reader's own reply shows no active thumbs
+
 **Acceptance**
 <!-- id: REQ-COMC-009.A1 -->
 - Clicking thumbs-down on a reply that has thumbs-up from the reader shows `useful_count` minus 1 and `flag_count` plus 1, as the server answers.
@@ -231,6 +365,15 @@ Cherry-picks of `4dbb634b` and `437fe0aa`. The app and the site link to posts wi
 address `/t/{T}/comments/{id}/{slug}` (REQ-COM-026), or `/p/{id}` when the title or community is not at hand. The
 site's post page then shows the post's own address. A link without its title or community opens the post once and
 does not reload in a loop.
+
+implementations:
+  - src/community-shared/post-path.ts:postHref
+  - src/community-shared/post-path.ts:postIdOf
+  - src/community-site/PostPage.tsx:PostPage
+
+verifies:
+  - src/community-shared/__tests__/post-href.test.ts:gives the post's address when its title and community are known
+  - src/community-shared/__tests__/post-href.test.ts:falls back to /p/<id> without them
 
 **Acceptance**
 <!-- id: REQ-COMC-010.A1 -->
@@ -248,6 +391,17 @@ Cherry-picks of `4dbb634b`, `25bcf100` and `4865ca92`:
 - An ordered list keeps its numbers across blank lines and starts from its first number.
 - A code block that declares a script has buttons, numbered per block, to copy it, open it in the editor and, for its
   author, update the post.
+
+implementations:
+  - src/data/community/markdown.ts:renderMarkdown
+  - src/data/community/markdown.ts:codeBlocks
+  - src/community-shared/parts.tsx:MarkdownBody
+
+verifies:
+  - src/data/community/__tests__/markdown.test.ts:keeps a list's numbers across blank lines
+  - src/data/community/__tests__/post-scripts.test.ts:gives each rendered block its own code, whatever is fenced elsewhere
+  - src/data/community/__tests__/post-scripts.test.ts:knows an OakScript indicator or strategy, not Pine or other code
+  - src/data/community/__tests__/post-scripts.test.ts:never offers the author their own post's code
 
 **Acceptance**
 <!-- id: REQ-COMC-011.A1 -->
@@ -267,6 +421,18 @@ text can be changed, and the chart can be replaced (with a snapshot or the curre
 (`PATCH /posts/{id}`, REQ-COM-027). An idea's or a backtest's chart cannot be changed, and its editor does not offer
 it.
 
+implementations:
+  - src/data/community/api.ts:api
+  - src/community-shared/rules.ts:chartEditable
+  - src/community-shared/rules.ts:notAuthorText
+  - src/community-site/EditPost.tsx
+  - src/window/right-rail/community/PostEditor.tsx
+
+verifies:
+  - src/data/community/__tests__/community-off.test.ts:edits a post's text and chart
+  - src/community-shared/__tests__/rules.test.ts:an idea's (or a backtest's) editor has no chart controls; an analysis's has
+  - src/community-shared/__tests__/rules.test.ts:the edit page says only the author can edit, to anyone else
+
 **Acceptance**
 <!-- id: REQ-COMC-012.A1 -->
 - Replacing an analysis's chart with a snapshot shows the new picture after saving, not a cached old one.
@@ -283,6 +449,16 @@ as a script tied to the post. Pine source (`//@version=`) is not opened. A reade
 has changed the code in the post. The author's tied script can put its new code into the post. Share and Export use
 the editor's latest text.
 
+implementations:
+  - src/data/community/post-scripts.ts:openPostScript
+  - src/data/community/post-scripts.ts:newerCode
+  - src/data/community/post-scripts.ts:scriptTitle
+
+verifies:
+  - src/data/community/__tests__/post-scripts.test.ts:opens as a script named after it, tied to the post; a second one of that name is numbered
+  - src/data/community/__tests__/post-scripts.test.ts:offers a reader the author's new code once, until taken or skipped
+  - src/data/community/__tests__/post-scripts.test.ts:a Pine block is not opened
+
 **Acceptance**
 <!-- id: REQ-COMC-013.A1 -->
 - "Open in editor" on a block declaring `indicator("RSI band")` opens a script named "RSI band" tied to the post. A second open of it is named "RSI band 2".
@@ -297,6 +473,14 @@ the editor's latest text.
 Cherry-pick of `8fe53704` without its e-mail part. A ticker, General, Backtests and Announcements each have a bell
 (`POST`/`DELETE /communities/{id}/bell`, REQ-COM-033). A new post there arrives as a `post` notification in the app's
 pop-ups and in the site's notifications, showing the community's title.
+
+implementations:
+  - src/data/community/api.ts:api
+  - src/community-site/Bell.tsx:BellButton
+  - src/data/community/notifications.ts:startNotifications
+
+verifies:
+  - src/data/community/__tests__/community-off.test.ts:rings a community's bell, and a refusal carries the hub's message
 
 **Acceptance**
 <!-- id: REQ-COMC-014.A1 -->
@@ -315,6 +499,17 @@ Stocks, Trades), and the headline figures instead of text. A backtest's page sho
 the highlighted rules and a stock browser that reads the backtest's files (`/backtests/{id}/…`, REQ-COM-031). Its
 text can be selected.
 
+implementations:
+  - src/community-site/Backtest.tsx:BacktestTags
+  - src/community-site/Backtest.tsx:StockDetail
+  - src/community-shared/rules.ts:backtestTags
+  - src/community-shared/rules.ts:stockMissing
+
+verifies:
+  - src/community-shared/__tests__/rules.test.ts:a backtest card's tags say what each value is
+  - src/data/community/__tests__/community-off.test.ts:loads a stock of a backtest with the files' version
+  - src/community-shared/__tests__/rules.test.ts:a stock file the hub doesn't have is a stock with no data
+
 **Acceptance**
 <!-- id: REQ-COMC-015.A1 -->
 - A backtest card shows the tags `Timeframe`, `Period`, `Stocks` and `Trades` with their values, and no body text.
@@ -330,6 +525,16 @@ Cherry-picks of `719c5275`, `2b995690` and `a4c8744e`. Announcements have a sect
 A post may show a picture, which has no snapshot caption when it carries no chart. Only admins see "New
 announcement".
 
+implementations:
+  - src/community-site/Announcements.tsx:AnnouncementsPage
+  - src/community-site/Announcements.tsx:canAnnounce
+  - src/community-site/ui.tsx:Snapshot
+  - src/community-shared/rules.ts:snapshotCaption
+
+verifies:
+  - src/community-shared/__tests__/rules.test.ts:a picture with no chart has no snapshot caption
+  - src/community-site/__tests__/site.test.ts:only an admin gets the New announcement button
+
 **Acceptance**
 <!-- id: REQ-COMC-016.A1 -->
 - An announcement with a picture and no chart shows the picture without a snapshot caption.
@@ -341,6 +546,14 @@ announcement".
 
 Cherry-pick of `97e4db88`. While a site page's data is loading, its counts and lists show placeholders. "No posts
 yet", "0 replies" and the like appear only once the server has answered.
+
+implementations:
+  - src/community-shared/rules.ts:emptyState
+  - src/community-site/TickerPage.tsx:Discussion
+  - src/community-site/Home.tsx:Home
+
+verifies:
+  - src/community-shared/__tests__/rules.test.ts:no 'nothing yet' while the answer is held back; the empty text once it came with nothing
 
 **Acceptance**
 <!-- id: REQ-COMC-017.A1 -->
@@ -355,6 +568,14 @@ Suggestions keep upstream's page and panel views (`/suggestions`, `/suggestions/
 status, note and issue link come from the hub (REQ-COM-035, REQ-COM-036), and the client builds no issue address
 itself. Admins can set the status, promote a suggestion and import an issue. When the hub answers 501 with
 `new_issue_url`, that page opens.
+
+implementations:
+  - src/community-site/SuggestionsPage.tsx:SuggestionsPage
+  - src/community-site/PostPage.tsx:PostPage
+  - src/data/community/api.ts:api
+
+verifies:
+  - src/data/community/__tests__/community-off.test.ts:a Promote that the hub answers 501 carries the new issue's page
 
 **Acceptance**
 <!-- id: REQ-COMC-018.A1 -->

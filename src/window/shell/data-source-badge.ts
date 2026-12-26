@@ -1,11 +1,13 @@
 /*
  * The title bar's data badge (specs/data-source-badge.md REQ-DATA-BADGE-001): the app's own data's delay or plan,
  * or, for a focused chart whose symbol a data plugin serves, that plugin as the source. The app cannot know a
- * plugin's delay (the plugin protocol does not say), so it shows none.
+ * plugin's delay (the plugin protocol does not say), so it shows none. For a hub symbol, the hub tier
+ * (specs/hub-live-stream.md REQ-HLS-005).
  *
  * Kept apart from TabPanelActions so upstream's badge stays as it is there.
  */
 import { cachedSymbolSessions } from "../../data/session/symbol-sessions";
+import type { HubTier } from "../../bindings";
 
 export type DataBadge = { label: string; tip: string; realtime: boolean };
 
@@ -15,8 +17,19 @@ export function servedByPlugin(symbol: string | null | undefined): boolean {
   return !!symbol && !!cachedSymbolSessions(symbol)?.intervals.length;
 }
 
-/** The badge's text and tooltip. `paid`: the paid tier is on (the badge opens the plan dialog). */
-export function dataBadge(s: { plugin: boolean; paid: boolean; realtimeActive: boolean; realtimeElsewhere: boolean }): DataBadge {
+/** The badge's text and tooltip. `paid`: the paid tier is on (the badge opens the plan dialog). `hub`: the hub tier
+ *  when the focused chart's symbol is the hub's (specs/hub-live-stream.md REQ-HLS-005); it has no delayed tier, and
+ *  while its first real-time session is being made the badge shows none (empty label). */
+export function dataBadge(s: { plugin: boolean; paid: boolean; realtimeActive: boolean; realtimeElsewhere: boolean; hub?: HubTier | null }): DataBadge {
+  if (!s.plugin && s.hub) {
+    if (s.hub === "realtime") return { label: "Real-time", tip: "Indian market data is real-time from the market data hub.", realtime: true };
+    if (s.hub === "connecting") return { label: "", tip: "", realtime: false };
+    return {
+      label: "Polled (not live)",
+      tip: "Indian market data is read from the market data hub every few seconds, not live. Click to see how to get real-time data.",
+      realtime: false,
+    };
+  }
   if (s.plugin) {
     return {
       label: "Plugin data",

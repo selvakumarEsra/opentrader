@@ -50,6 +50,11 @@ export class BacktestClient {
   /** Bars and drawn outputs of the live runs, by channel. */
   private live = new SentRuns();
 
+  /** The live run of `channel` is gone: what was sent and received for it is dropped (used again, it starts whole). */
+  forgetLive(channel: string): void {
+    this.live.forget(channel);
+  }
+
   private ensureWorker(): AppWorker {
     if (this.worker) return this.worker;
     const onmessage = (e: MessageEvent<BacktestResponse>) => {
@@ -138,6 +143,12 @@ export class BacktestClient {
 }
 
 let shared: BacktestClient | null = null;
+
+/** The live runs of `channels` are gone: their last sent bars and received results are dropped, if the client was made. */
+export function forgetBacktestRuns(channels: readonly string[]): void {
+  for (const c of channels) shared?.forgetLive(c);
+}
+
 export function getBacktestClient(): BacktestClient {
   return (shared ??= new BacktestClient());
 }

@@ -37,14 +37,17 @@ export function takeLevel1(symbol: string, q: Level1): void {
   const key = symbol.toUpperCase();
   const kept = quotes[key];
   if (kept && q.time > 0 && kept.time > q.time) return;
+  // A side sent as 0 or less is empty (the hub's quote, specs/india-hub-market.md REQ-INHUB-008): it shows nothing,
+  // not its last value.
+  const empty = { bid: q.bid != null && q.bid <= 0, ask: q.ask != null && q.ask <= 0 };
   setQuotes(key, {
     time: q.time,
-    bid: q.bid ?? kept?.bid ?? null,
-    ask: q.ask ?? kept?.ask ?? null,
-    bidSize: q.bid == null ? (kept?.bidSize ?? null) : q.bidSize,
-    askSize: q.ask == null ? (kept?.askSize ?? null) : q.askSize,
-    bidExchange: q.bid == null ? (kept?.bidExchange ?? null) : (q.bidExchange ?? (kept?.bid === q.bid ? kept?.bidExchange : null) ?? null),
-    askExchange: q.ask == null ? (kept?.askExchange ?? null) : (q.askExchange ?? (kept?.ask === q.ask ? kept?.askExchange : null) ?? null),
+    bid: empty.bid ? null : (q.bid ?? kept?.bid ?? null),
+    ask: empty.ask ? null : (q.ask ?? kept?.ask ?? null),
+    bidSize: empty.bid ? null : q.bid == null ? (kept?.bidSize ?? null) : q.bidSize,
+    askSize: empty.ask ? null : q.ask == null ? (kept?.askSize ?? null) : q.askSize,
+    bidExchange: empty.bid ? null : q.bid == null ? (kept?.bidExchange ?? null) : (q.bidExchange ?? (kept?.bid === q.bid ? kept?.bidExchange : null) ?? null),
+    askExchange: empty.ask ? null : q.ask == null ? (kept?.askExchange ?? null) : (q.askExchange ?? (kept?.ask === q.ask ? kept?.askExchange : null) ?? null),
   });
 }
 

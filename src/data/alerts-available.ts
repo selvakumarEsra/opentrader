@@ -13,5 +13,6 @@ export const webFeature = (value: string | undefined, web = WEB): boolean => !we
  *  alert lines and the alert engine): `VITE_ALERTS_ENABLED=1`, with the hub's live stream (HUB-2). */
 export const ALERTS_AVAILABLE = webFeature(import.meta.env.VITE_ALERTS_ENABLED as string | undefined);
 
-/** Account sync: `VITE_SYNC_ENABLED=1`, once the hub's sync module serves it (HUB-5). */
-export const SYNC_AVAILABLE = webFeature(import.meta.env.VITE_SYNC_ENABLED as string | undefined);
+
+// Account sync has its own switch now that the hub's sync module serves it: SYNC_AVAILABLE in
+// src/data/cloud-sync/boot.ts (`VITE_HUB_SYNC=0` leaves it out), on in the web build too, through the server's /hub/.

@@ -4,13 +4,16 @@
  * chart snapshot; and (data/community/format.ts) how figures read.
  */
 import { For, Show } from "solid-js";
-import { GENERAL, SUGGESTIONS, imageUrl, type Post, type PostType, type SuggestionStatus } from "../data/community/api";
+import { ANNOUNCEMENTS, BACKTESTS, GENERAL, SUGGESTIONS, imageUrl, type Post, type PostType, type SuggestionStatus } from "../data/community/api";
 import { STATUS_LABEL, TYPE_LABEL } from "../data/community/format";
 import { longIntervalLabel, shortIntervalLabel } from "../window/chart/interval-favorites";
-import { go } from "./router";
+import { go, siteHref } from "./router";
+import { postHref, segment } from "../community-shared/post-path";
 import { IconSvg } from "../components/Icon";
+import { snapshotCaption } from "../community-shared/rules";
 
 export * from "../data/community/format";
+export { postHref };
 
 export function TypeTag(props: { type: PostType }) {
   return <span class={`cs-type is-${props.type}`}>{TYPE_LABEL[props.type]}</span>;
@@ -34,22 +37,26 @@ export function DirTag(props: { dir: "long" | "short" }) {
   return <span class="cs-type is-dir">{props.dir === "long" ? "Long" : "Short"}</span>;
 }
 
-/** "NVDA" for `t:NVDA`, "General" for General, "Suggestions". */
+/** "NVDA" for `t:NVDA`, "General" for General, "Suggestions", "Backtests", "Announcements". */
 export function tickerName(communityId: string): string {
   if (communityId === SUGGESTIONS) return "Suggestions";
+  if (communityId === BACKTESTS) return "Backtests";
+  if (communityId === ANNOUNCEMENTS) return "Announcements";
   return communityId === GENERAL ? "General" : communityId.replace(/^t:/, "").replace(/^\$/, "");
 }
 
 export function communityHref(communityId: string): string {
   if (communityId === SUGGESTIONS) return "/suggestions";
-  return communityId === GENERAL ? "/c/general" : `/t/${encodeURIComponent(tickerName(communityId))}`;
+  if (communityId === BACKTESTS) return "/backtests";
+  if (communityId === ANNOUNCEMENTS) return "/announcements";
+  return communityId === GENERAL ? "/c/general" : `/t/${segment(tickerName(communityId))}`;
 }
 
 /** The ticker as a price-axis label (blue, notched on the left); a link to its page. */
 export function TickerTag(props: { id: string; size?: "big" | "mid" }) {
   const href = () => communityHref(props.id);
   return (
-    <a class={"cs-tk" + (props.size ? ` is-${props.size}` : "")} href={href()} onClick={go(href())}>
+    <a class={"cs-tk" + (props.size ? ` is-${props.size}` : "")} href={siteHref(href())} onClick={go(href())}>
       {tickerName(props.id)}
     </a>
   );
@@ -74,7 +81,7 @@ export function Avatar(props: { name: string | null; size?: number }) {
 export function UserLink(props: { name: string | null }) {
   return (
     <Show when={props.name} fallback={<span class="cs-user is-gone">[deleted]</span>}>
-      <a class="cs-user" href={`/u/${encodeURIComponent(props.name!)}`} onClick={go(`/u/${encodeURIComponent(props.name!)}`)}>{props.name}</a>
+      <a class="cs-user" href={siteHref(`/u/${encodeURIComponent(props.name!)}`)} onClick={go(`/u/${encodeURIComponent(props.name!)}`)}>{props.name}</a>
     </Show>
   );
 }
@@ -103,10 +110,11 @@ export const tfLong = (interval: string) => longIntervalLabel(interval);
 export function Snapshot(props: { post: Post; caption?: boolean }) {
   return (
     <Show when={props.post.image_url}>
-      <a class="cs-snap" href={`/p/${props.post.id}`} onClick={go(`/p/${props.post.id}`)}>
-        <img src={imageUrl(props.post.image_url!)} alt={`Chart shared with "${props.post.title}"`} loading="lazy" />
+      <a class="cs-snap" href={siteHref(postHref(props.post))} onClick={go(postHref(props.post))}>
+        <img src={imageUrl(props.post.image_url!)} alt={props.post.chart ? `Chart shared with "${props.post.title}"` : props.post.title} loading="lazy" />
       </a>
-      <Show when={props.caption !== false}>
+      {/* A shared chart's picture says what it shows; a picture alone (a post of the project's) has no caption. */}
+      <Show when={snapshotCaption(props.post, props.caption !== false)}>
         <div class="cs-snap-cap">
           {tickerName(props.post.community.id)}
           <Show when={props.post.chart}> · {tfShort(props.post.chart!.interval)}</Show> · OpenTrader snapshot

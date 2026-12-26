@@ -1,6 +1,8 @@
 /*
- * CommunityPanel — right-rail "community" tab: posts per ticker (US stocks
- * and ETFs) and in General, served by deploy/community. The website
+ * CommunityPanel — right-rail "community" tab: posts per ticker (NSE:RELIANCE,
+ * NASDAQ:AAPL) and in General, served by the owner's market data hub under
+ * `<hub>/community` (specs/hub-community.md). With the Community off, it holds
+ * the private ideas alone (REQ-COMC-006). The website
  * (src/community-site) is the full design of the same content; the panel
  * keeps a compact one.
  *
@@ -20,29 +22,31 @@ import { Icon } from "../../../components/Icon";
 import { IconButton } from "../../../components/IconButton";
 import { PanelHeader } from "../../../components/PanelHeader";
 import { SegmentedControl } from "../../../components/SegmentedControl";
-import { tickerOf } from "../../../data/symbol-name";
 import * as kv from "../../../data/kv";
 import { plainText } from "../../../data/community/markdown";
-import { GENERAL, api, imageUrl, tickerCommunityId, type Post, type PostType, type Sort } from "../../../data/community/api";
+import { COMMUNITY_ENABLED, COMMUNITY_URL, GENERAL, api, myTickers, tickerCommunityId, type Post, type PostType, type Sort } from "../../../data/community/api";
+import { AuthImage } from "../../../community-shared/AuthImage";
+import { communityPrefix } from "../../../community-shared/post-path";
 import { TYPE_LABEL, TYPES } from "../../../data/community/format";
 import { blobToBase64, chartBridge, type ChartCapture } from "../../../data/community/chart-share";
 import { shortIntervalLabel } from "../../chart/interval-favorites";
 import { initSession, me, ready, refreshMe, signOut } from "../../../data/community/session";
 import { watchlistStore, listItems, isSectionId } from "../../../data/watchlist-store";
 import { PostView } from "./PostView";
+import { PostEditor } from "./PostEditor";
 import { AboutView, AccountView, NotificationsView } from "./MoreViews";
 import { openPost, startNotifications, unread } from "../../../data/community/notifications";
-import { withPostingCheck } from "../../../data/community/posting-check";
-import { shareRequest, takeShare } from "../../../data/community/share";
+import { postUpdateRequest, shareRequest, takePostUpdate, takeShare } from "../../../data/community/share";
+import { bodyWithScript, tieSharedPost } from "../../../data/community/post-scripts";
+import { loadScript } from "../../../data/oakscript-store";
 import { ModQueue } from "./ModQueue";
 import { LevelsForm, PrivateBadge, PrivateIdeaRow, PrivateIdeaView, createLevels } from "./PrivateIdeas";
 import { createPrivateIdea, privateIdeas, settlePrivateIdeas } from "../../../data/community/private-ideas";
 import { isEconomicSymbol } from "../../../data/datafeed";
 import { isLocalSymbol } from "../../../data/local-series";
 import { isSpreadSymbol } from "../../../data/spread-symbol";
-import { exchangeOwners, sourceOf } from "../../../data/plugin-exchanges";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Age, Author, AuthorRecord, BotBadge, CONTACT_URL, ErrorBanner, ExternalLink, MarkdownBody, PostState, PostingCheckPrompt, RULES_URL, SignInBox, TypeBadges, errorText } from "../../../community-shared/parts";
+import { Age, Author, AuthorRecord, BotBadge, ErrorBanner, ExternalLink, MarkdownBody, PostState, RULES_URL, SignInBox, TypeBadges, errorText } from "../../../community-shared/parts";
 import { translate, translatePlural, translateWith } from "../../../i18n/translator";
 import { SelectControl } from "../../../components/form";
 
@@ -51,6 +55,8 @@ type Source = string;
 type View =
   | { kind: "list" }
   | { kind: "post"; id: string; openChart?: boolean }
+  /** `body`: the text to start from (the editor's script code put in); `script`: the script tied to the post then. */
+  | { kind: "edit"; post: Post; body?: string; script?: string }
   | { kind: "private"; id: string }
   | { kind: "compose" }
   | { kind: "signin" }
@@ -61,7 +67,8 @@ type View =
 
 const SOURCE_KEY = "ot:community:source";
 const SORT_KEY = "ot:community:sort";
-const WEBSITE = "https://community.opentrader.markets";
+/** The website: the hub's community base (REQ-COMC-001.A3). */
+const WEBSITE = COMMUNITY_URL;
 
 const SORTS = [
   { id: "new" as const, label: "Newest" },
@@ -70,28 +77,30 @@ const SORTS = [
 
 const disclaimerText = "Posts are members' opinions, not financial advice.";
 
-/** A symbol the Community can hold public posts on: not an imported series, a formula, an economic series or a data
- *  plugin's symbol (the server still refuses a ticker it doesn't list). */
+/** A symbol the Community can hold public posts on (REQ-COMC-005): an `EXCHANGE:SYMBOL` listing, not an imported
+ *  series, a formula or an economic series (the hub still refuses a ticker it doesn't serve, with its message). */
 function publicSymbol(symbol: string | undefined): boolean {
-  if (!symbol || isLocalSymbol(symbol) || isSpreadSymbol(symbol) || isEconomicSymbol(symbol)) return false;
-  const owners = exchangeOwners();
-  return !owners || sourceOf(owners, symbol) === "";
+  if (!COMMUNITY_ENABLED || !symbol || isLocalSymbol(symbol) || isSpreadSymbol(symbol) || isEconomicSymbol(symbol)) return false;
+  return tickerCommunityId(symbol) !== null;
 }
 
 const sameSymbol = (a: string, b: string | undefined) => !!b && a.toUpperCase() === b.toUpperCase();
 
-/** The active watchlist's stock tickers (the server keeps the US stocks and ETFs). */
+/** The active watchlist's listings that have a community (REQ-COMC-005.A3): `EXCHANGE:SYMBOL` only. */
 function watchlistTickers(): string[] {
   const l = watchlistStore.active();
   if (!l) return [];
-  return [...new Set(listItems(l).filter((id) => !isSectionId(id)).map((s) => tickerOf(s)).filter((t) => /^[A-Z][A-Z0-9.\-]{0,9}$/.test(t)))];
+  return myTickers(listItems(l).filter((id) => !isSectionId(id)));
 }
 
 type Props = { symbol?: string };
 
 export function CommunityPanel(props: Props) {
   const saved = kv.getItem(SOURCE_KEY);
-  const [source, setSource] = createSignal<Source>(saved && (saved === "chart" || saved === "following" || saved === "all" || saved === "private" || saved === GENERAL || saved.startsWith("t:")) ? saved : "chart");
+  // Community off (REQ-COMC-006.A5): the panel holds the private ideas only.
+  const [source, setSource] = createSignal<Source>(
+    !COMMUNITY_ENABLED ? "private" : saved && (saved === "chart" || saved === "following" || saved === "all" || saved === "private" || saved === GENERAL || saved.startsWith("t:")) ? saved : "chart",
+  );
   const savedSort = kv.getItem(SORT_KEY);
   const [sort, setSort] = createSignal<Sort>(savedSort === "useful" ? "useful" : "new");
   const [view, setView] = createSignal<View>({ kind: "list" });
@@ -140,9 +149,37 @@ export function CommunityPanel(props: Props) {
   }));
   // A notification's pop-up asked for its post.
   createEffect(on(openPost, (o) => o && setView({ kind: "post", id: o.id, openChart: o.openChart })));
+  // The script editor's "Update post on Community": the post in the editor, its code block holding the script's code.
+  createEffect(on(postUpdateRequest, (r) => {
+    if (!r) return;
+    takePostUpdate();
+    setError(null);
+    if (!me()) {
+      afterSignIn = { kind: "post", id: r.postId };
+      setView({ kind: "signin" });
+      return;
+    }
+    void api.post(r.postId).then(
+      ({ post }) => {
+        const script = loadScript(r.scriptId);
+        const body = script && post.own && !post.deleted && !post.removed ? bodyWithScript(post, script) : null;
+        // The list shows why (the post view has no room for it).
+        if (body === null) {
+          setView({ kind: "list" });
+          setError(translateWith("This post no longer holds the code of \"{0}\".", script?.name ?? ""));
+          return;
+        }
+        setView({ kind: "edit", post, body, script: r.scriptId });
+      },
+      (e) => {
+        setView({ kind: "list" });
+        setError(errorText(e));
+      },
+    );
+  }));
 
   // A symbol the Community holds no posts on (an imported series, a plugin's...) has no community: only its private ideas.
-  const chartCommunity = () => (props.symbol && publicSymbol(props.symbol) ? tickerCommunityId(tickerOf(props.symbol)) : null);
+  const chartCommunity = () => (props.symbol && publicSymbol(props.symbol) ? tickerCommunityId(props.symbol) : null);
   /** The single community shown, or null for a feed. */
   const communityId = createMemo(() => {
     const s = source();
@@ -151,10 +188,9 @@ export function CommunityPanel(props: Props) {
     return s;
   });
 
-  const [providers] = createResource(() => api.providers().then((r) => r.providers).catch(() => [] as string[]));
   const [info, { mutate: setInfo, refetch: refetchInfo }] = createResource(
     () => [communityId(), me()?.user.name ?? ""] as const,
-    ([id]) => (id ? api.community(id).then((r) => r.community).catch(() => null) : Promise.resolve(null)),
+    ([id]) => (id && me() ? api.community(id).then((r) => r.community).catch(() => null) : Promise.resolve(null)),
   );
 
   // ── The list ──────────────────────────────────────────────────────────
@@ -177,7 +213,8 @@ export function CommunityPanel(props: Props) {
     setLoading(true);
     setError(null);
     try {
-      if ((source() === "following" && !me()) || source() === "private") {
+      // Anonymous reads are off on the hub: nothing is asked while signed out.
+      if (!me() || source() === "private") {
         setPosts([]);
         setNextOffset(null);
         return;
@@ -237,16 +274,29 @@ export function CommunityPanel(props: Props) {
     }
   };
 
+  /** The bell: a notification for each new post in this community. */
+  const toggleBell = async () => {
+    const c = info();
+    if (!c) return;
+    if (!me()) return needSignIn();
+    try {
+      await api.bell(c.id, !c.belled);
+      setInfo({ ...c, belled: !c.belled });
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
   /** The member's tickers become the active watchlist's. */
   const syncTickers = async () => {
     setError(null);
     const list = watchlistTickers();
-    if (!list.length) return setError("The active watchlist has no stock symbols.");
+    if (!list.length) return setError("The active watchlist has no listings with a community.");
     try {
       const r = await api.setTickers(list);
       await refreshMe();
       const n = r.follows.filter((f) => f.kind === "ticker").length;
-      setNotice(`Your tickers are the ${n} US stocks and ETFs of the watchlist "${watchlistStore.active()?.name ?? ""}".`);
+      setNotice(translateWith("Your tickers are the {0} tickers of the watchlist \"{1}\".", n, watchlistStore.active()?.name ?? ""));
     } catch (e) {
       setError(errorText(e));
     }
@@ -290,6 +340,7 @@ export function CommunityPanel(props: Props) {
 
   const Picker = () => (
     <div class="ot-popover cm-picker" role="menu">
+      <Show when={COMMUNITY_ENABLED} fallback={<button type="button" class="ot-menu-item" onClick={() => choose("private")}><span class="ot-menu-item__label">My private ideas</span></button>}>
       <button type="button" class="ot-menu-item" onClick={() => choose("chart")}>
         <span class="ot-menu-item__label">{chartCommunity() ? label(chartCommunity()!) : "Chart symbol"}<span class="cm-muted"> · this chart</span></span>
       </button>
@@ -309,12 +360,13 @@ export function CommunityPanel(props: Props) {
       <div class="cm-picker-input">
         <input
           class="cm-input"
-          placeholder="Ticker, e.g. MSFT"
+          placeholder="Listing, e.g. NSE:RELIANCE"
           value={tickerInput()}
           onInput={(e) => setTickerInput(e.currentTarget.value.toUpperCase())}
           onKeyDown={(e) => e.key === "Enter" && goTicker()}
         />
       </div>
+      </Show>
     </div>
   );
 
@@ -324,12 +376,12 @@ export function CommunityPanel(props: Props) {
 
   const Menu = () => (
     <div class="ot-popover cm-menu" role="menu">
-      <Show when={me()} fallback={item("Sign in", needSignIn)}>
+      <Show when={me()} fallback={<Show when={COMMUNITY_ENABLED}>{item("Sign in", needSignIn)}</Show>}>
         <div class="cm-menu-user">Signed in as <strong>{me()!.user.name}</strong></div>
         <button type="button" class="ot-menu-item" onClick={() => { setMenuOpen(false); setView({ kind: "notifications" }); }}>
           <span class="ot-menu-item__label">Notifications<Show when={unread() > 0}><span class="cm-count">{unread()}</span></Show></span>
         </button>
-        {item("My profile and record", () => void openUrl(`${WEBSITE}/u/${encodeURIComponent(me()!.user.name)}`))}
+        <Show when={WEBSITE}>{item("My profile and record", () => void openUrl(`${WEBSITE}/u/${encodeURIComponent(me()!.user.name)}`))}</Show>
         {item("Account", () => setView({ kind: "account" }))}
         <Show when={chartBridge()}>{item("Send snapshot to Community", () => void sendSnapshot())}</Show>
         {item("Sync my tickers with the watchlist", () => void syncTickers())}
@@ -337,10 +389,11 @@ export function CommunityPanel(props: Props) {
         {item("Sign out", () => void signOut())}
       </Show>
       <div class="ot-popover-separator cm-menu-separator" />
-      {item("Open the Community website", () => void openUrl(WEBSITE))}
-      {item("Suggest a feature", () => void openUrl(`${WEBSITE}/suggestions`))}
-      {item("Community guidelines", () => void openUrl(RULES_URL))}
-      {item("Contact and reports", () => void openUrl(CONTACT_URL))}
+      <Show when={WEBSITE}>
+        {item("Open the Community website", () => void openUrl(WEBSITE))}
+        {item("Suggest a feature", () => void openUrl(`${WEBSITE}/suggestions`))}
+      </Show>
+      <Show when={RULES_URL}>{item("Community guidelines", () => void openUrl(RULES_URL!))}</Show>
     </div>
   );
 
@@ -371,7 +424,7 @@ export function CommunityPanel(props: Props) {
         </div>
       </div>
       <Show when={p.post.image_url}>
-        <img class="cm-thumb" src={imageUrl(p.post.image_url!)} alt="" loading="lazy" />
+        <AuthImage class="cm-thumb" path={p.post.image_url!} alt="" />
       </Show>
     </div>
   );
@@ -407,17 +460,27 @@ export function CommunityPanel(props: Props) {
           <div class="cm-info">
             <div class="cm-info-row">
               <div class="cm-info-title">{label(info()!.id)}</div>
-              <Show when={info()!.kind === "ticker"}>
-                <button type="button" class={"cm-btn is-small" + (info()!.followed ? "" : " is-primary")} onClick={toggleFollow}>
-                  {info()!.followed ? "In my tickers" : "Add to my tickers"}
-                </button>
-              </Show>
+              <div class="cm-info-actions">
+                <IconButton
+                  aria-pressed={info()!.belled}
+                  aria-label={info()!.belled ? "Stop notifying me of new posts" : "Notify me of new posts"}
+                  title={info()!.belled ? "Stop notifying me of new posts" : "Notify me of new posts"}
+                  onClick={() => void toggleBell()}
+                >
+                  <Icon name={info()!.belled ? "community-bell-on" : "community-bell"} size={18} />
+                </IconButton>
+                <Show when={info()!.kind === "ticker"}>
+                  <button type="button" class={"cm-btn is-small" + (info()!.followed ? "" : " is-primary")} onClick={toggleFollow}>
+                    {info()!.followed ? "In my tickers" : "Add to my tickers"}
+                  </button>
+                </Show>
+              </div>
             </div>
             <Show when={info()!.description}><div class="cm-muted">{info()!.description}</div></Show>
             <div class="cm-muted">
               {translatePlural(info()!.post_count, { one: "{0} post", other: "{0} posts" }, info()!.post_count)}
               {" · "}
-              <ExternalLink href={`${WEBSITE}${info()!.id === GENERAL ? "/c/general" : `/t/${encodeURIComponent(info()!.id.slice(2))}`}`}>Open ideas and record on the website</ExternalLink>
+              <ExternalLink href={`${WEBSITE}${communityPrefix(info()!.id)}`}>Open ideas and record on the website</ExternalLink>
               <Show when={info()!.post_count > 0}>
                 {" · "}
                 <button type="button" class="cm-community-link is-small" onClick={() => setView({ kind: "about" })}>Moderators and log</button>
@@ -430,8 +493,9 @@ export function CommunityPanel(props: Props) {
           <div class="cm-notice" role="status"><span>{notice()}</span><button type="button" class="cm-error-close" aria-label="Close" onClick={() => setNotice(null)}>×</button></div>
         </Show>
         <Switch>
-          <Match when={source() === "following" && !me()}>
-            <div class="ot-empty-state">Sign in to see the posts on your tickers.</div>
+          <Match when={source() !== "private" && !me() && ready()}>
+            <PrivateList />
+            <SignInBox error={null} onError={setError} onSignedIn={() => void reload()} />
           </Match>
           <Match when={source() === "private"}>
             <Show when={shownPrivate().length} fallback={<div class="ot-empty-state">No private ideas yet. Write one with New post: it stays on this computer.</div>}>
@@ -518,7 +582,7 @@ export function CommunityPanel(props: Props) {
         setAttached(c);
         setPreview(URL.createObjectURL(c.image));
         // A post about the chart goes to its ticker by default.
-        const ticker = tickerCommunityId(tickerOf(c.chart.symbol));
+        const ticker = tickerCommunityId(c.chart.symbol);
         if (ticker && !seed?.to && targets().some((t) => t.id === ticker)) setTarget(ticker);
       } catch (e) {
         setErr(errorText(e));
@@ -555,17 +619,17 @@ export function CommunityPanel(props: Props) {
         const a = attached();
         const attachment = a ? { chart: a.chart, image: await blobToBase64(a.image), imageType: a.image.type || "image/png" } : null;
         const l = f.value();
-        const r = await withPostingCheck(() =>
-          api.createPost(target(), {
+        const r = await (api.createPost(target(), {
             type: type(),
             title: title(),
             body: journal ? `${trades()}\n\n${body()}`.trim() : body(),
             idea: isIdea() ? l : undefined,
             attach: attachment,
             origin: journal ? "journal" : undefined,
-          }),
-        );
+          }));
         if (source() !== "chart" || target() !== chartCommunity()) setSource(target());
+        // Shared from the script editor: the script can update this post later.
+        if (seed?.script) tieSharedPost(seed.script, r.post);
         void reload();
         setView({ kind: "post", id: r.post.id });
       } catch (e) {
@@ -583,12 +647,15 @@ export function CommunityPanel(props: Props) {
         </div>
         <div class="cm-scroll cm-composer">
           <Show when={!journal}>
+            {/* Public needs a member and a symbol with a community (REQ-COMC-005.A2); community off, Private only. */}
             <Show
-              when={me()}
+              when={me() && (seed || chartCommunity())}
               fallback={
                 <div class="cm-muted cm-hint">
                   <PrivateBadge /> <span>An idea kept on this computer only.</span>{" "}
-                  <button type="button" class="cm-community-link is-small" onClick={needSignIn}>Sign in to post publicly</button>
+                  <Show when={COMMUNITY_ENABLED && !me()}>
+                    <button type="button" class="cm-community-link is-small" onClick={needSignIn}>Sign in to post publicly</button>
+                  </Show>
                 </div>
               }
             >
@@ -667,7 +734,14 @@ export function CommunityPanel(props: Props) {
             <button type="button" class="cm-btn" onClick={() => setView({ kind: "list" })}>Cancel</button>
             <button type="button" class="cm-btn is-primary" data-i18n-sense="action" disabled={busy() || !ready()} onClick={submit}>{privately() ? "Save private idea" : isIdea() ? "Post idea" : "Post"}</button>
           </div>
-          <div class="cm-disclaimer"><span>{disclaimerText}</span> Promotion, coordinated buying and undisclosed positions are removed: read the <ExternalLink href={RULES_URL}>community guidelines</ExternalLink>.</div>
+          <Show when={!privately()}>
+            <div class="cm-disclaimer">
+              <span>{disclaimerText}</span>{" "}
+              <Show when={RULES_URL} fallback="Promotion, coordinated buying and undisclosed positions are removed.">
+                Promotion, coordinated buying and undisclosed positions are removed: read the <ExternalLink href={RULES_URL!}>community guidelines</ExternalLink>.
+              </Show>
+            </div>
+          </Show>
         </div>
       </div>
     );
@@ -697,7 +771,6 @@ export function CommunityPanel(props: Props) {
         <Show when={pickerOpen()}><Picker /></Show>
         <Show when={menuOpen()}><Menu /></Show>
       </div>
-      <PostingCheckPrompt />
       <Switch>
         <Match when={view().kind === "list"}><ListView /></Match>
         <Match when={view().kind === "post" && (view() as { id: string }).id}>
@@ -709,6 +782,23 @@ export function CommunityPanel(props: Props) {
               onOpenCommunity={choose}
               onNeedSignIn={needSignIn}
               onChanged={() => { void reload(); void refetchInfo(); }}
+              onEdit={(post) => setView({ kind: "edit", post })}
+            />
+          )}
+        </Match>
+        <Match when={view().kind === "edit" ? (view() as Extract<View, { kind: "edit" }>) : null}>
+          {(v) => (
+            <PostEditor
+              post={v().post}
+              body={v().body}
+              script={v().script ? loadScript(v().script!)?.name : undefined}
+              onDone={(saved) => {
+                const script = v().script;
+                setView({ kind: "post", id: v().post.id });
+                if (!saved) return;
+                if (script) tieSharedPost(script, saved);
+                void reload();
+              }}
             />
           )}
         </Match>
@@ -734,7 +824,6 @@ export function CommunityPanel(props: Props) {
             </div>
             <div class="cm-scroll">
               <SignInBox
-                providers={providers() ?? null}
                 error={error()}
                 onError={setError}
                 onSignedIn={() => {

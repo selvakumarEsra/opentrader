@@ -69,9 +69,9 @@ export function createCommunityTools(): AgentTool[] {
           return { total: r.total, posts: r.results.map(postView) };
         }
         if (typeof args.symbol === "string" && args.symbol.trim()) {
-          const ticker = args.symbol.trim().toUpperCase().split(":").pop()!;
-          const id = tickerCommunityId(ticker);
-          if (!id) throw new AgentError(`"${args.symbol}" is not a ticker.`);
+          const id = tickerCommunityId(args.symbol);
+          if (!id) throw new AgentError(`"${args.symbol}" is not a listing (EXCHANGE:SYMBOL, e.g. NSE:RELIANCE).`);
+          const ticker = id.slice(2);
           const [view, posts] = await Promise.all([api.ticker(ticker), api.posts(id, sort, 0, type)]);
           return {
             community: view.community.title,

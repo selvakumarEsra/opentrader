@@ -221,12 +221,18 @@ implementations:
   - src-tauri/src/hub_session.rs:has_scope
   - src/data/hub/session.ts:hasScope
   - src/window/header/app-settings/HubTab.tsx:HubAccount
+  - src-tauri/src/hub_live.rs:config_of
+  - src-tauri/crates/server/src/hub_stream.rs:stream
 
 verifies:
   - src-tauri/crates/core/src/hub_oauth.rs:the_authorize_url_carries_the_pkce_values_and_scopes
   - src-tauri/src/hub_session.rs:signs_in_through_the_loopback_address
   - src/data/hub/__tests__/session.test.ts:shows the account and which features were granted
   - src/data/hub/__tests__/session.test.ts:follows the session across windows and tells what changed
+  - src-tauri/src/hub_live.rs:the_stream_follows_the_session_scopes
+  - src-tauri/crates/core/src/data/market_stream/hub.rs:without_stream_rt_no_stream_opens_and_snapshots_are_polled
+  - src-tauri/crates/core/src/data/market_stream/hub.rs:a_stream_rt_token_opens_the_real_time_route_with_the_auth_message_first
+  - src-tauri/crates/server/src/hub_auth.rs:without_stream_rt_the_server_opens_no_stream
 
 **Acceptance**
 <!-- id: REQ-HSI-006.A1 -->

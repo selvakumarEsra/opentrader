@@ -37,7 +37,7 @@ export type HubSessionChange = "signed-in" | "signed-out" | "account-switched" |
 /** The rejection of a sign-in the user gave up or started again: show nothing. */
 export const HUB_CANCELLED = "cancelled";
 
-const SIGNED_OUT: HubSession = { signedIn: false, address: null, email: null, name: null, scopes: [], persisted: true, message: null };
+const SIGNED_OUT: HubSession = { signedIn: false, address: null, userId: null, email: null, name: null, scopes: [], persisted: true, message: null };
 
 /** The browser version (`--mode web`): the web server holds the session. */
 export const isHubWeb = (): boolean => import.meta.env.MODE === "web";
@@ -57,7 +57,7 @@ export function onHubSessionChange(fn: (change: HubSessionChange, session: HubSe
 function changeOf(prev: HubSession, next: HubSession): HubSessionChange | null {
   if (!prev.signedIn && next.signedIn) return "signed-in";
   if (prev.signedIn && !next.signedIn) return "signed-out";
-  if (prev.signedIn && (prev.address !== next.address || prev.email !== next.email)) return "account-switched";
+  if (prev.signedIn && (prev.address !== next.address || prev.userId !== next.userId || prev.email !== next.email)) return "account-switched";
   if (prev.scopes.join(" ") !== next.scopes.join(" ") || prev.persisted !== next.persisted || prev.message !== next.message) return "updated";
   return null;
 }
@@ -113,7 +113,7 @@ async function readWebSession(): Promise<void> {
     const r = await fetch("/hub-auth/session", { credentials: "same-origin" });
     if (!r.ok) return apply(SIGNED_OUT);
     const v = (await r.json()) as Partial<HubSession>;
-    apply({ ...SIGNED_OUT, signedIn: !!v.signedIn, email: v.email ?? null, name: v.name ?? null, scopes: v.scopes ?? [], address: location.origin });
+    apply({ ...SIGNED_OUT, signedIn: !!v.signedIn, userId: v.userId ?? null, email: v.email ?? null, name: v.name ?? null, scopes: v.scopes ?? [], address: location.origin });
   } catch {
     apply(SIGNED_OUT);
   }

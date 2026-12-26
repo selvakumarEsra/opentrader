@@ -1,18 +1,17 @@
 /*
  * Community panel views opened from its menu and its community header:
  *   - NotificationsView (#208): replies and decisions, newest first;
- *   - AboutView (#209): a community's description, moderators, public
- *     moderation log; its moderators see the banned members (unban),
- *     administrators appoint or remove moderators;
- *   - AccountView: the user name, the profile line, sign-out, account deletion.
+ *   - AboutView (#209): a community's description, public moderation log; its moderators (the hub's admins) see the
+ *     banned members (unban);
+ *   - AccountView: the user name, the profile line, sign-out. Accounts are the hub's: deleted by a hub admin, so
+ *     there is no deletion here, and no e-mail alerts (REQ-COMC-003).
  */
-import { For, Show, createResource, createSignal, onMount } from "solid-js";
+import { For, Show, createEffect, createResource, createSignal, on, onMount } from "solid-js";
 import { Icon } from "../../../components/Icon";
 import { IconButton } from "../../../components/IconButton";
 import { api, type Community, type LogEntry, type Notice } from "../../../data/community/api";
 import { markAllRead, refreshNotifications } from "../../../data/community/notifications";
-import { deleteAccount, me, refreshMe, signOut } from "../../../data/community/session";
-import { showConfirm } from "../../../components/Dialogs";
+import { me, refreshMe, signOut } from "../../../data/community/session";
 import { noticeTitle } from "./CommunityNotifier";
 import { Age, ErrorBanner, errorText } from "../../../community-shared/parts";
 import { date } from "../../../community-shared/dates";
@@ -71,14 +70,11 @@ const ACTION_LABELS: Record<string, string> = {
 
 export function AboutView(props: { community: Community; onBack: () => void; onOpenPost: (id: string) => void }) {
   const id = () => props.community.id;
-  const [mods, { refetch: refetchMods }] = createResource(id, (c) => api.moderators(c).then((r) => r.moderators));
   const [log] = createResource(id, (c) => api.communityLog(c).then((r) => r.actions));
   const [bans, { refetch: refetchBans }] = createResource(
     () => (props.community.is_mod ? id() : null),
     (c) => api.bans(c).then((r) => r.bans),
   );
-  const isAdmin = () => me()?.moderates === "all";
-  const [modName, setModName] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const act = async (fn: () => Promise<unknown>, then: () => unknown) => {
     setError(null);
@@ -95,31 +91,7 @@ export function AboutView(props: { community: Community; onBack: () => void; onO
         <Show when={props.community.description}><p>{props.community.description}</p></Show>
         <ErrorBanner text={error()} onClose={() => setError(null)} />
         <div class="cm-picker-section">Moderators</div>
-        <div class="cm-about-block">
-          <For each={mods() ?? []} fallback={<span class="cm-muted">The administrators moderate this community.</span>}>
-            {(name) => (
-              <div class="cm-about-row">
-                <span class="cm-author">{name}</span>
-                <Show when={isAdmin()}>
-                  <button type="button" class="cm-action" onClick={() => act(() => api.setModerator(id(), name, false), refetchMods)}>Remove</button>
-                </Show>
-              </div>
-            )}
-          </For>
-          <Show when={isAdmin()}>
-            <div class="cm-about-row">
-              <input class="cm-input" placeholder="User name" maxLength={20} value={modName()} onInput={(e) => setModName(e.currentTarget.value)} />
-              <button
-                type="button"
-                class="cm-btn is-small is-primary"
-                disabled={!modName().trim()}
-                onClick={() => act(() => api.setModerator(id(), modName().trim(), true), () => { setModName(""); void refetchMods(); })}
-              >
-                Appoint
-              </button>
-            </div>
-          </Show>
-        </div>
+        <div class="cm-about-block"><span class="cm-muted">The hub's administrators moderate every community.</span></div>
         <Show when={props.community.is_mod}>
           <div class="cm-picker-section">Banned members</div>
           <div class="cm-about-block">
@@ -188,22 +160,11 @@ export function AccountView(props: { onBack: () => void }) {
       setErr(errorText(e));
     }
   };
-  const remove = () =>
-    showConfirm({
-      title: "Delete account",
-      text: "Delete your Community account? Your posts and replies are emptied, your ratings, snapshots and tickers removed. This can't be undone.",
-      mainText: "Delete account",
-      cancelText: "Cancel",
-      intent: "danger",
-      onConfirm: async () => {
-        try {
-          await deleteAccount();
-          props.onBack();
-        } catch (e) {
-          setErr(errorText(e));
-        }
-      },
-    });
+  // The page can open before the account is read (the website's /account): the fields take it when it comes.
+  createEffect(on(() => me()?.user.id, () => {
+    setName(me()?.user.name ?? "");
+    setBio(me()?.user.bio ?? "");
+  }, { defer: true }));
   return (
     <Frame title="Account" onBack={props.onBack}>
       <div class="cm-composer">
@@ -228,7 +189,6 @@ export function AccountView(props: { onBack: () => void }) {
           <div class="cm-muted cm-hint">Member since <Age at={me()!.user.created_at} />.</div>
           <div class="cm-form-actions is-spread">
             <button type="button" class="cm-btn" onClick={() => { void signOut(); props.onBack(); }}>Sign out</button>
-            <button type="button" class="cm-btn is-danger" onClick={remove}>Delete account</button>
           </div>
         </Show>
       </div>

@@ -34,7 +34,7 @@ describe("REQ-WEBB-019 the web build's switches", () => {
     const files = { appTsx, headerToolbar, railTabs, rail, settings, menus, alertLayer, popups, watchlistUi, shortcuts, screenerTopbar };
     for (const [name, text] of Object.entries(files)) expect(text, name).toContain("ALERTS_AVAILABLE");
     // The community stays behind its own switch, off unless set (REQ-HSI-010).
-    expect(communityApi).toMatch(/COMMUNITY_ENABLED = import\.meta\.env\.VITE_COMMUNITY_ENABLED === "1"/);
+    expect(communityApi).toMatch(/import\.meta\.env\.VITE_COMMUNITY_ENABLED === "1"/);
   });
 
   it("A1: the web build's switches are off in the image build", () => {

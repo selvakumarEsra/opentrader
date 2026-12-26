@@ -11,6 +11,8 @@
  *                               whose WebSocket cannot open (see poll.rs).
  *   GET  /api/ticker-icon/<url> ticker logos (the token stays here).
  *   GET  /api/health            200 only when the server can serve (no session needed)
+ *   /api/community/…           the Community, forwarded to the hub with the
+ *                               visitor's token (community.rs, specs/hub-community.md)
  *   /hub-auth/…, /auth/callback, /hub/…  the visitor's sign-in to the owner's
  *                               market data hub and the hub calls made with
  *                               it (hub_auth.rs)
@@ -50,9 +52,11 @@
  *   OPENTRADER_OPEN_ACCESS     `1`: no sign-in gate (development on this computer only)
  */
 mod clients;
+mod community;
 mod history_room;
 mod hub_auth;
 mod hub_market;
+mod hub_stream;
 mod invoke;
 mod limits;
 mod metrics;
@@ -315,7 +319,7 @@ fn app(state: Shared, cors: CorsLayer, static_dir: Option<std::path::PathBuf>) -
     let mut app = api(state.clone()).layer(cors);
     // Same-origin only: the page's hub sign-in and its hub calls, with the session cookie.
     if let Some(hub) = &state.hub {
-        app = app.merge(hub.router());
+        app = app.merge(hub.router()).merge(community::router(hub));
     }
     if let Some(dir) = static_dir {
         // Hashed build assets never change under their name: cached for good.
@@ -362,7 +366,7 @@ async fn gate(State(state): State<Shared>, mut req: Request, next: Next) -> Resp
         return next.run(req).await;
     }
     state.metrics.refused("no_session");
-    let call = path.starts_with("/api/") || path.starts_with("/hub/") || path.starts_with("/hub-auth/");
+    let call = path.starts_with("/api/") || path.starts_with("/hub/") || path.starts_with("/hub-auth/") || path.starts_with("/hub-stream/");
     let navigation = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD) && !call;
     let mut res = if navigation {
         let target = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());

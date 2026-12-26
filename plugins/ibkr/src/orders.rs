@@ -287,6 +287,69 @@ pub fn bracket(t: &OrderTicket, account: &str, mut next_id: impl FnMut() -> i32)
     legs
 }
 
+/// The broker's quantity (the whole order, its filled part included) of a modified order that has `filled` of `had`.
+/// `qty` is the whole quantity too when the app says what it had seen filled (`app_filled`). An older app sends what was
+/// left to fill: the order keeps its quantity when that is what is left here; otherwise it filled on the way or the user
+/// changed the quantity, and nothing tells which, so it is refused.
+pub fn modified_total(qty: f64, app_filled: Option<f64>, had: f64, filled: f64) -> Result<f64, String> {
+    let total = if app_filled.is_some() || filled <= 0.0 {
+        qty
+    } else if (qty - (had - filled)).abs() < 1e-9 {
+        had
+    } else {
+        return Err(format!("{filled} of this order is filled: this version of OpenTrader cannot change its quantity. Update OpenTrader, or cancel the order and place a new one"));
+    };
+    if total <= filled {
+        return Err(format!("{filled} of this order is already filled: its quantity must be above that"));
+    }
+    Ok(total)
+}
+
+/// The broker's quantity of an exit order that is to have `left` working: what it filled counts in it. A partly filled
+/// one never grows: the position may not show that fill yet, and the exit would close more than is held.
+pub fn exit_total(left: f64, had: f64, filled: f64) -> f64 {
+    if filled > 0.0 {
+        (filled + left).min(had)
+    } else {
+        left
+    }
+}
+
+/// A market order that closes the whole of a position of `held` (signed), and may open one the other way.
+pub fn turns_over(t: &OrderTicket, held: f64) -> bool {
+    let other_way = if held > 0.0 { t.side == Side::Sell } else { t.side == Side::Buy };
+    t.order_type == OrderType::Market && held != 0.0 && other_way && t.qty >= held.abs()
+}
+
+/// How a notice names the exits a position lacks; none: None.
+pub fn missing_exits(take_profit: bool, stop_loss: bool) -> Option<&'static str> {
+    match (take_profit, stop_loss) {
+        (true, true) => Some("no stop loss and no take profit"),
+        (false, true) => Some("no stop loss"),
+        (true, false) => Some("no take profit"),
+        (false, false) => None,
+    }
+}
+
+/// What is left to protect of `qty` once `filled` of its exits did; none left: None.
+pub fn left_after(qty: f64, filled: f64) -> Option<f64> {
+    Some(qty - filled).filter(|left| *left > 1e-9)
+}
+
+/// The order must not go out before the broker's rules of its contract are known (`Ibkr::learn_rules`): it can fill the
+/// moment it arrives, while its exits, a limit order or one for outside regular hours, still wait for them. The
+/// broker refuses an exit that comes after its order ended. An order that is a limit itself waits for the rules too, and
+/// its exits with it.
+pub fn needs_rules(t: &OrderTicket) -> bool {
+    matches!(t.order_type, OrderType::Market | OrderType::Stop) && bracket_size(t) > 1
+}
+
+/// The limit order asked as a what-if to learn those rules: the ticket's, at the price of one of its exits.
+pub fn rules_probe(t: &OrderTicket, account: &str) -> IbOrder {
+    let probe = OrderTicket { order_type: OrderType::Limit, limit_price: t.take_profit.or(t.stop_loss), stop_price: None, take_profit: None, stop_loss: None, duration: None, fields: Default::default(), ..t.clone() };
+    build_order(&probe, account)
+}
+
 /// Row id of an order: "<client id>:<order id>", or "p<perm id>" for an order the broker reports without an order
 /// id (placed in TWS: 0, or read back from the completed orders: -1).
 pub fn order_key(client_id: i32, order_id: i32, perm_id: i64) -> String {
@@ -469,6 +532,19 @@ mod tests {
     }
 
     #[test]
+    fn a_market_order_with_exits_needs_the_rules_first() {
+        let with_tp = |o: OrderType| OrderTicket { take_profit: Some(120.0), ..ticket(o, Some(100.0), Some(101.0)) };
+        assert!(needs_rules(&with_tp(OrderType::Market)) && needs_rules(&with_tp(OrderType::Stop)));
+        assert!(needs_rules(&OrderTicket { stop_loss: Some(90.0), ..ticket(OrderType::Market, None, None) }));
+        assert!(!needs_rules(&with_tp(OrderType::Limit)) && !needs_rules(&with_tp(OrderType::StopLimit)));
+        assert!(!needs_rules(&ticket(OrderType::Market, None, None)));
+        // A plain limit order on the same account, alone.
+        let p = rules_probe(&with_tp(OrderType::Market), "DU1");
+        assert_eq!((p.order_type.as_str(), p.limit_price, p.aux_price, p.parent_id, p.total_quantity), ("LMT", Some(120.0), None, 0, 10.0));
+        assert_eq!(rules_probe(&OrderTicket { stop_loss: Some(90.0), ..ticket(OrderType::Market, None, None) }, "DU1").limit_price, Some(90.0));
+    }
+
+    #[test]
     fn outside_rth_boxes_go_to_their_orders() {
         let tick = |ids: &[&str]| ids.iter().map(|i| (i.to_string(), "true".to_string())).collect();
         let t = OrderTicket { take_profit: Some(120.0), stop_loss: Some(90.0), fields: tick(&["outsideRth", "tpOutsideRth"]), ..ticket(OrderType::Limit, Some(100.0), None) };
@@ -522,6 +598,67 @@ mod tests {
         assert_eq!(p["warnings"].as_array().unwrap().len(), 2);
         let refused = preview_of(&OrderState { reject_reason: "Insufficient buying power".into(), ..Default::default() }, vec![]);
         assert_eq!(refused["errors"][0], "Insufficient buying power");
+    }
+
+    #[test]
+    fn a_modified_order_keeps_its_filled_part() {
+        // An order of 100 with 40 filled, its price moved: still 100. 80 more asked for: 120.
+        assert_eq!(modified_total(100.0, Some(40.0), 100.0, 40.0), Ok(100.0));
+        assert_eq!(modified_total(120.0, Some(40.0), 100.0, 40.0), Ok(120.0));
+        // 10 more filled on the way: they are part of the 100.
+        assert_eq!(modified_total(100.0, Some(40.0), 100.0, 50.0), Ok(100.0));
+        // Already filled that far: refused.
+        assert!(modified_total(50.0, Some(40.0), 100.0, 50.0).is_err());
+        // Nothing filled: the quantity as it comes, from any app.
+        assert_eq!(modified_total(30.0, Some(0.0), 100.0, 0.0), Ok(30.0));
+        assert_eq!(modified_total(30.0, None, 100.0, 0.0), Ok(30.0));
+    }
+
+    #[test]
+    fn an_older_app_sends_what_is_left_of_an_order() {
+        assert_eq!(modified_total(60.0, None, 100.0, 40.0), Ok(100.0));
+        // Filled on the way, or changed by the user: refused rather than guessed.
+        assert!(modified_total(60.0, None, 100.0, 50.0).is_err());
+        assert!(modified_total(100.0, None, 100.0, 10.0).is_err());
+    }
+
+    #[test]
+    fn market_orders_that_turn_a_position_over() {
+        let sell = |qty: f64| OrderTicket { side: Side::Sell, qty, ..ticket(OrderType::Market, None, None) };
+        assert!(turns_over(&sell(200.0), 100.0));
+        assert!(turns_over(&sell(100.0), 100.0));
+        assert!(!turns_over(&sell(50.0), 100.0));
+        // The same way as the position, or no position.
+        assert!(!turns_over(&sell(200.0), -100.0) && !turns_over(&sell(200.0), 0.0));
+        assert!(turns_over(&OrderTicket { qty: 200.0, ..ticket(OrderType::Market, None, None) }, -100.0));
+        // A limit order fills when it does: the position keeps its exits.
+        assert!(!turns_over(&OrderTicket { side: Side::Sell, qty: 200.0, ..ticket(OrderType::Limit, Some(1.0), None) }, 100.0));
+    }
+
+    #[test]
+    fn a_notice_names_the_missing_exits() {
+        assert_eq!(missing_exits(true, false), Some("no take profit"));
+        assert_eq!(missing_exits(false, true), Some("no stop loss"));
+        assert_eq!(missing_exits(true, true), Some("no stop loss and no take profit"));
+        assert_eq!(missing_exits(false, false), None);
+    }
+
+    #[test]
+    fn a_partly_filled_exit_covers_what_is_held() {
+        assert_eq!(exit_total(100.0, 100.0, 0.0), 100.0);
+        // The position grew, or was cut.
+        assert_eq!(exit_total(150.0, 100.0, 0.0), 150.0);
+        assert_eq!(exit_total(50.0, 100.0, 0.0), 50.0);
+        // 40 of the take profit filled, 60 held: 60 left of 100.
+        assert_eq!(exit_total(60.0, 100.0, 40.0), 100.0);
+        // Half of what is left closed.
+        assert_eq!(exit_total(30.0, 100.0, 40.0), 70.0);
+        // The position does not show the fill yet: never more than before.
+        assert_eq!(exit_total(100.0, 100.0, 40.0), 100.0);
+        // One that fills while it is replaced: the new ones are for the rest, none when all of it is closed.
+        assert_eq!(left_after(100.0, 0.0), Some(100.0));
+        assert_eq!(left_after(100.0, 40.0), Some(60.0));
+        assert_eq!(left_after(100.0, 100.0), None);
     }
 
     #[test]

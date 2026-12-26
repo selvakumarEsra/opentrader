@@ -14,11 +14,8 @@ const SOURCES = {
 const GATEWAY = "api";
 
 /** Files (or folders, ending in /) that name another upstream host, the host, and why a release build never calls it. */
+// The Community is the hub's (specs/hub-community.md REQ-COMC-001): no upstream community address is left to gate.
 const GATED: { path: string; host: string; reason: string }[] = [
-  { path: "/src/data/community/api.ts", host: "community", reason: "upstream's community server: request() refuses while COMMUNITY_ENABLED is false (unset in releases)" },
-  { path: "/src/community-shared/parts.tsx", host: "community", reason: "the contact link of the community views, shown only with COMMUNITY_ENABLED" },
-  { path: "/src/window/right-rail/community/CommunityPanel.tsx", host: "community", reason: "a website link of the Community tab, absent while COMMUNITY_ENABLED is false" },
-  { path: "/src/community-site/", host: "community", reason: "upstream's Community website (vite --mode community), not part of the app's build" },
   { path: "/src/data/chart-link.ts", host: "demo", reason: "the address a copied chart link names, never requested by the app" },
 ];
 
@@ -66,6 +63,6 @@ describe("upstream hosts in a release build (REQ-UPS-015)", () => {
     const community = /VITE_COMMUNITY_ENABLED:\s*['"]?([^'"\s]*)/.exec(code);
     expect(community === null || community[1] === "0").toBe(true);
     expect(code).not.toMatch(/VITE_PAID_ENABLED:\s*['"]?1/);
-    expect(code).not.toMatch(/VITE_ANALYTICS_URL:[^\n]*opentrader\.markets/);
+    expect(code).not.toMatch(/VITE_ANALYTICS_URL|VITE_POSTHOG_KEY/);
   });
 });

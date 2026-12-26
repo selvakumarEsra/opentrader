@@ -17,6 +17,15 @@ describe("level 1 quotes", () => {
     expect(level1For(undefined)).toBeUndefined();
   });
 
+  // specs/india-hub-market.md REQ-INHUB-008.A2, A3: a hub quote shows bid, ask, sizes and the MIC; an empty side is
+  // empty, not the last one.
+  it("takes the hub's quote, an empty side left empty", () => {
+    takeLevel1("NSE:RELIANCE", { time: 1000, bid: 100.5, ask: 100.6, bidSize: 200, askSize: 150, bidExchange: "XNSE", askExchange: "XNSE" });
+    expect(level1For("NSE:RELIANCE")).toEqual({ time: 1000, bid: 100.5, ask: 100.6, bidSize: 200, askSize: 150, bidExchange: "XNSE", askExchange: "XNSE" });
+    takeLevel1("NSE:RELIANCE", { time: 2000, bid: 100.5, ask: 0, bidSize: 200, askSize: null, bidExchange: "XNSE", askExchange: null });
+    expect(level1For("NSE:RELIANCE")).toEqual({ time: 2000, bid: 100.5, ask: null, bidSize: 200, askSize: null, bidExchange: "XNSE", askExchange: null });
+  });
+
   it("has none for an imported series, an economic one or a formula", () => {
     expect(hasLevel1("NASDAQ:AAPL")).toBe(true);
     expect(hasLevel1("LOCAL:MYDATA")).toBe(false);

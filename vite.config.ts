@@ -24,8 +24,10 @@ const webShims = [
   { find: /^@tauri-apps\/plugin-opener$/, replacement: fileURLToPath(new URL("./src/web/tauri-opener.ts", import.meta.url)) },
 ];
 // Community website (`--mode community`, src/community-site): the Community
-// panel alone, full width, served by deploy/community. No desktop bridge and
-// no app server: the bindings, the dialogs and the opener are stand-ins.
+// panel alone, full width, served by the owner's market data hub under its
+// community base `/community` (specs/hub-community.md REQ-COMC-004; the hub's
+// MDH_COMMUNITY_SITE_DIR takes dist-community). No desktop bridge and no app
+// server: the bindings, the dialogs and the opener are stand-ins.
 const communityShims = [
   { find: /^(\.\.?\/)+bindings$/, replacement: fileURLToPath(new URL("./src/community-site/shims/bindings.ts", import.meta.url)) },
   { find: /^(\.\.?\/)+components\/Dialogs$/, replacement: fileURLToPath(new URL("./src/community-site/shims/dialogs.ts", import.meta.url)) },
@@ -63,7 +65,7 @@ const webSeo = () => ({
     this.emitFile({
       type: "asset",
       fileName: "robots.txt",
-      source: "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /ingest/\n",
+      source: "User-agent: *\nDisallow: /\n",
     });
   },
 });
@@ -82,6 +84,8 @@ export default defineConfig(async ({ mode }: { mode: string }) => ({
     ? {
         root: fileURLToPath(new URL("./src/community-site", import.meta.url)),
         publicDir: fileURLToPath(new URL("./public", import.meta.url)),
+        // Served under the hub's community base: scripts, styles and pictures load from it.
+        base: "/community/",
       }
     : {}),
   plugins: [
@@ -130,15 +134,12 @@ export default defineConfig(async ({ mode }: { mode: string }) => ({
     ...(mode === "web"
       ? { outDir: "dist-web" }
       : COMMUNITY(mode)
-        ? { outDir: fileURLToPath(new URL("./deploy/community/site", import.meta.url)), emptyOutDir: true }
+        ? { outDir: fileURLToPath(new URL("./dist-community", import.meta.url)), emptyOutDir: true }
         : {}),
   },
   // The version, for the usage statistics (data/analytics.ts).
   define: {
     "import.meta.env.VITE_APP_VERSION": JSON.stringify(tauriConf.version),
-    // The website calls its own server (same address), unless pointed elsewhere for a local run.
-    // @ts-expect-error process is a nodejs global
-    ...(COMMUNITY(mode) ? { "import.meta.env.VITE_COMMUNITY_URL": JSON.stringify(process.env.VITE_COMMUNITY_URL ?? "") } : {}),
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

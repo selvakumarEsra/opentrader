@@ -57,12 +57,12 @@ export function MoneyFlowTab(props: { symbol: string }) {
           .catch((e: unknown) => alive && setNote(isUnsupported(e) ? "This symbol's data plugin gives no money flow." : e instanceof Error ? e.message : String(e)));
       read();
       const timer = setInterval(() => {
-        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: zoneOf(sym).tz, hour: "2-digit", hourCycle: "h23" }).format(new Date(serverNow())));
+        const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: zoneOf(sym).tz, hour: "2-digit", hourCycle: "h23" }).format(new Date(serverNow(sym))));
         if (document.visibilityState === "visible" && h >= 4 && h < 20) read();
       }, FLOW_EVERY_MS);
       // The close line of daily, weekly and monthly.
       if (p !== "intraday") {
-        const now = Math.floor(serverNow() / 1000);
+        const now = Math.floor(serverNow(sym) / 1000);
         getBarsBefore(sym, "1D", now + 86_400, "ETH", p === "day" ? 120 : p === "week" ? 730 : 3650)
           .then((rows) => alive && setCloses(p === "day" ? cleanBars(rows) : group(cleanBars(rows), p === "week" ? "W" : "M")))
           .catch(() => alive && setCloses([]));
