@@ -73,6 +73,8 @@ def catalog_entry(plugin, zip_path, platform):
     entry["url"] = RELEASES.format(repo=RELEASE_REPO, tag=release_tag(plugin, m["version"]), name=os.path.basename(zip_path))
     entry["sha256"] = sha
     entry["signature"] = signature
+    if m.get("default"):
+        entry["default"] = True  # installed and turned on without asking (specs/default-plugins.md)
     print(json.dumps(entry, indent=2, ensure_ascii=False))
 
 

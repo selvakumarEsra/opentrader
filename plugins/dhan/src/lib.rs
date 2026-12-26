@@ -5,11 +5,13 @@
  *   instruments.rs  the scrip master, for search and symbol info
  *   history.rs      daily and intraday charts, for the bar store
  *   feed.rs         the live market feed, for live prices and streamed 1-minute bars
+ *   screen.rs       the screener's India market: NSE and BSE listings quoted by POST /v2/marketfeed/quote
  */
 pub mod auth;
 pub mod feed;
 pub mod history;
 pub mod instruments;
+pub mod screen;
 
 use auth::{Credentials, Urls};
 use opentrader_plugin_kit::calendar::Calendar;
@@ -17,6 +19,7 @@ use opentrader_plugin_kit::catalog::Instrument;
 use opentrader_plugin_kit::feed::{Event, Provider};
 use opentrader_plugin_kit::history::Source;
 use opentrader_plugin_kit::pace::Pace;
+use opentrader_plugin_kit::screen::Quote;
 use opentrader_plugin_kit::token::Tokens;
 use opentrader_plugin_kit::{now, Bar};
 use serde::{Deserialize, Serialize};
@@ -44,6 +47,8 @@ pub struct Dhan {
     pub urls: Urls,
     pub tokens: Tokens<Credentials, Token>,
     pace: Pace,
+    /// The quote API's own limit: 1 request a second.
+    quote_pace: Pace,
     agent: ureq::Agent,
 }
 
@@ -60,6 +65,7 @@ impl Dhan {
             tokens: Tokens::new("Dhan"),
             // Dhan's data APIs: 5 requests a second.
             pace: Pace::new(4, Duration::from_secs(1)),
+            quote_pace: Pace::new(1, Duration::from_secs(1)),
             agent: ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(60))).build().into(),
         }
     }
@@ -182,5 +188,21 @@ impl Provider for Dhan {
 
     async fn stream(self: Arc<Self>, wanted: watch::Receiver<Vec<Instrument>>, events: mpsc::UnboundedSender<Event>) {
         opentrader_plugin_kit::socket::run(self, wanted, events).await
+    }
+    const SCREEN_MARKETS: &'static [&'static str] = &[screen::INDIA];
+    const SCREEN_PRIMARY: &'static [&'static str] = screen::PRIMARY;
+    const QUOTE_BATCH: usize = screen::BATCH;
+
+    fn screen_member(market: &str, inst: &Instrument) -> bool {
+        screen::member(market, inst)
+    }
+
+    async fn quotes(&self, insts: &[Instrument]) -> Result<HashMap<String, Quote>, String> {
+        if insts.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.quote_pace.wait().await;
+        let v = self.post(screen::QUOTE_PATH, screen::quote_body(insts)).await?;
+        screen::quotes(&v, insts, now())
     }
 }

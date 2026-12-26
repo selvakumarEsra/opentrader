@@ -103,6 +103,10 @@ pub struct SettingField {
     /// shown when empty (Plugin API 3).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub when: BTreeMap<String, Vec<String>>,
+    /// The environment variable the setting falls back to when left empty: OpenTrader's environment, then the
+    /// plugin's credentials file `~/.opentrader/<id>.env` (specs/default-plugins.md REQ-DEFPLUG-002).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -142,6 +146,13 @@ pub struct Manifest {
     /// The Stock Screener markets a data plugin serves (`data.screen`, plugins/PROTOCOL.md, data.screen): `IN`, `US`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub screener: Vec<String>,
+    /// The settings that make up a login: the login is complete when every key of one set has a value
+    /// (REQ-DEFPLUG-003).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<Vec<String>>,
+    /// Installed from the catalog and turned on without the user asking (REQ-DEFPLUG-001).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
 }
 
 /// The exchanges the app's own data uses: a plugin cannot take them.
@@ -230,6 +241,19 @@ impl Manifest {
         for f in &self.settings {
             if let Some(k) = f.when.keys().find(|k| !self.settings.iter().any(|o| &o.key == *k && o.key != f.key)) {
                 return Err(format!("Setting {:?}: shown for {k:?}, which is not another setting", f.key));
+            }
+            if let Some(e) = &f.env {
+                if e.is_empty() || !e.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
+                    return Err(format!("Setting {:?}: environment variable {e:?}: use uppercase letters, digits and _", f.key));
+                }
+            }
+        }
+        for set in &self.credentials {
+            if set.is_empty() {
+                return Err("A credentials set names no setting".into());
+            }
+            if let Some(k) = set.iter().find(|k| !keys.contains(k)) {
+                return Err(format!("Credentials name {k:?}, which is not a setting"));
             }
         }
         Ok(())
@@ -381,6 +405,30 @@ mod tests {
         assert!(with("runtime", serde_json::json!({ "type": "external", "connectionFile": "C:/Windows/x.json" })).is_err());
         assert!(with("runtime", serde_json::json!({ "type": "external", "connectionFile": "{appData}/../x.json" })).is_err());
         assert!(with("runtime", serde_json::json!({ "type": "process", "entry": "bin/ibkr.exe" })).is_ok());
+    }
+
+    /// REQ-DEFPLUG-002, 003: a setting's environment variable and the login's sets must name real settings.
+    #[test]
+    fn credentials_and_environment_variables() {
+        let mut v = sample();
+        v["settings"] = serde_json::json!([
+            { "key": "clientId", "label": "Client", "type": "text", "env": "DHAN_CLIENT_ID" },
+            { "key": "pin", "label": "PIN", "type": "secret", "env": "DHAN_PIN" }
+        ]);
+        v["credentials"] = serde_json::json!([["clientId", "pin"]]);
+        v["default"] = true.into();
+        let m = parse(v.clone()).unwrap();
+        assert_eq!((m.settings[1].env.as_deref(), m.credentials.len(), m.default), (Some("DHAN_PIN"), 1, true));
+        let mut bad = v.clone();
+        bad["credentials"] = serde_json::json!([["clientId", "token"]]);
+        assert!(parse(bad).unwrap_err().contains("\"token\""));
+        let mut bad = v.clone();
+        bad["credentials"] = serde_json::json!([[]]);
+        assert!(parse(bad).is_err());
+        let mut bad = v;
+        bad["settings"][0]["env"] = "dhan id".into();
+        assert!(parse(bad).is_err());
+        assert!(!parse(sample()).unwrap().default);
     }
 
     #[test]

@@ -3723,7 +3723,7 @@
   "The update server didn't answer in time": {"at":["window/header/app-settings/AboutTab.tsx:126"]},
   "The update server didn't send the update": {"at":["window/header/app-settings/AboutTab.tsx:127"]},
   "The year to start seasonality calculations. Box drawings start one year after this value.": {"at":["studies: seasonality tooltip"]},
-  "The {0} market needs the {1} plugin: showing USA. Turn it on in Settings > Plugins.": {"at":["window/screener/plugin-markets.ts:72"],"values":["{0}","{1}"]},
+  "The {0} market needs the {1} plugin: showing USA. Turn it on in Settings > Plugins.": {"at":["window/screener/plugin-markets.ts:76"],"values":["{0}","{1}"]},
   "There are also {0} symbols in other markets": {"at":["window/header/SymbolSearchDialog.tsx:455"],"values":["{0}"],"plural":{"one":"There is also {0} symbol in other markets","other":"There are also {0} symbols in other markets"}},
   "There are no open positions in your trading account yet": {"at":["window/trading/AccountManager.tsx:538"]},
   "There is no trading data here yet": {"at":["window/trading/AccountManager.tsx:570","window/trading/AccountManager.tsx:603","window/trading/AccountManager.tsx:611"],"uses":5},

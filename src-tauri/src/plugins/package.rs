@@ -34,6 +34,9 @@ pub struct CatalogEntry {
     pub sha256: String,
     /// The package's minisign signature (base64, as `tauri signer sign` writes it).
     pub signature: String,
+    /// Installed at launch when missing, and turned on once its login is found (specs/default-plugins.md).
+    #[serde(default)]
+    pub default: bool,
 }
 
 #[derive(Deserialize)]
@@ -165,5 +168,18 @@ pub mod tests {
         let ids: Vec<&str> = mac.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["moomoo", "zerodha", "any"]);
         assert_eq!(mac[0].url, "https://example.com/moomoo-macos.zip");
+    }
+
+    /// REQ-DEFPLUG-001: the catalog says which plugins are defaults; an entry without the flag is not one.
+    #[test]
+    fn the_catalog_carries_the_default_flag() {
+        let catalog = serde_json::json!({ "plugins": [
+            { "id": "dhan", "name": "Dhan", "version": "0.1.3", "provides": ["datafeed"], "api": 2, "platforms": ["macos"],
+              "url": "https://example.com/dhan.zip", "sha256": "00", "signature": "s", "default": true },
+            { "id": "zerodha", "name": "Zerodha", "version": "0.1.4", "provides": ["datafeed"], "api": 2, "platforms": ["macos"],
+              "url": "https://example.com/zerodha.zip", "sha256": "00", "signature": "s" },
+        ]});
+        let all = parse_catalog(catalog.to_string().as_bytes()).unwrap();
+        assert_eq!(all.iter().map(|e| (e.id.as_str(), e.default)).collect::<Vec<_>>(), [("dhan", true), ("zerodha", false)]);
     }
 }

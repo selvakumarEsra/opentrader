@@ -1,7 +1,7 @@
 {
   "id": "dhan",
   "name": "Dhan",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "OpenTrader",
   "description": "Indian stocks, indices, futures and options (NSE, BSE, NFO, BFO, MCX, CDS) with history and live prices from your Dhan account (DhanHQ API). History is kept in a bar store on this computer, or in ClickHouse.",
   "api": 2,
@@ -17,6 +17,9 @@
     "CDS",
     "BCD"
   ],
+  "screener": [
+    "IN"
+  ],
   "runtime": {
     "type": "process",
     "entry": "opentrader-dhan",
@@ -28,28 +31,32 @@
       "label": "Client ID (DHAN_CLIENT_ID)",
       "type": "text",
       "default": "",
-      "help": "Your Dhan client ID."
+      "help": "Your Dhan client ID. Left empty, DHAN_CLIENT_ID from OpenTrader's environment or ~/.opentrader/dhan.env is used.",
+      "env": "DHAN_CLIENT_ID"
     },
     {
       "key": "pin",
       "label": "PIN (DHAN_PIN)",
       "type": "secret",
       "default": "",
-      "help": "Your 6-digit Dhan login PIN."
+      "help": "Your 6-digit Dhan login PIN.",
+      "env": "DHAN_PIN"
     },
     {
       "key": "totpSecret",
       "label": "TOTP secret (DHAN_TOTP_SECRET)",
       "type": "secret",
       "default": "",
-      "help": "The key shown when you turned on TOTP for Dhan (the text under the QR code). With the PIN, the plugin makes the day's access token on its own."
+      "help": "The key shown when you turned on TOTP for Dhan (the text under the QR code). With the PIN, the plugin makes the day's access token on its own.",
+      "env": "DHAN_TOTP_SECRET"
     },
     {
       "key": "accessToken",
       "label": "Access token (DHAN_ACCESS_TOKEN)",
       "type": "secret",
       "default": "",
-      "help": "Or an access token made at web.dhan.co (My Profile > Access DhanHQ APIs), used as given instead of the PIN and TOTP. It lasts 24 hours."
+      "help": "Or an access token made at web.dhan.co (My Profile > Access DhanHQ APIs), used as given instead of the PIN and TOTP. It lasts 24 hours.",
+      "env": "DHAN_ACCESS_TOKEN"
     },
     {
       "key": "alwaysRecord",
@@ -85,6 +92,18 @@
       "default": ""
     }
   ],
-  "setup": "Turn on TOTP for your Dhan account and the DhanHQ data APIs (market data needs Dhan's data plan). Fill in the client ID, PIN and TOTP secret, or paste an access token. Open a symbol such as NSE:RELIANCE, NSE:NIFTY or an option like NFO:NIFTY-24NOV2026-24000-CE. Enable either this plugin or Zerodha for Indian exchanges, not both. Settings, secrets included, are kept in OpenTrader's settings on this computer.",
-  "homepage": "https://github.com/selvakumarEsra/opentrader/tree/main/plugins/dhan"
+  "credentials": [
+    [
+      "clientId",
+      "pin",
+      "totpSecret"
+    ],
+    [
+      "clientId",
+      "accessToken"
+    ]
+  ],
+  "setup": "Turn on TOTP for your Dhan account and the DhanHQ data APIs (market data needs Dhan's data plan). Fill in the client ID, PIN and TOTP secret, or paste an access token; or put DHAN_CLIENT_ID, DHAN_PIN and DHAN_TOTP_SECRET in ~/.opentrader/dhan.env (one NAME=value a line, chmod 600) and OpenTrader turns the plugin on by itself. Open a symbol such as NSE:RELIANCE, NSE:NIFTY or an option like NFO:NIFTY-24NOV2026-24000-CE. Turning this plugin on turns Zerodha off: both serve the Indian exchanges. Settings, secrets included, are kept in OpenTrader's settings on this computer.",
+  "homepage": "https://github.com/selvakumarEsra/opentrader/tree/main/plugins/dhan",
+  "default": true
 }

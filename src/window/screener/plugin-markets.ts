@@ -1,6 +1,6 @@
 /*
  * The Stock Screener's markets served by data plugins (specs/screener-plugin-markets.md REQ-SCREEN-MKT-001): India
- * from the Zerodha plugin, USA (moomoo) from the moomoo plugin, listed after the app's own USA while their plugin is
+ * from the Zerodha or Dhan plugin, USA (moomoo) from the moomoo plugin, listed after the app's own USA while their plugin is
  * enabled. A screen keeps its market's key (`zerodha:IN`) in `Screen.market`; unset is the app's USA.
  */
 import { createSignal } from "solid-js";
@@ -48,10 +48,14 @@ export function viewOf(m: PluginMarket): MarketView {
   return { key: m.key, title, short: title, flag: m.market === "IN" ? "scr-flag-in" : "scr-flag-us", filters, currency: marketCurrencyOf(filters) };
 }
 
-/** The plugin market a screen shows: its saved market while a plugin serves it, else null (the app's USA). */
+/** The plugin market a screen shows: its saved market while a plugin serves it, else the same market of another
+ *  enabled plugin (`zerodha:IN` → `dhan:IN`, REQ-SCREEN-MKT-013), else null (the app's USA). */
 export function activeMarket(s: Pick<Screen, "market">): string | null {
   if (!s.market) return null;
-  return pluginMarkets().some((m) => m.key === s.market) ? s.market : null;
+  const served = pluginMarkets();
+  if (served.some((m) => m.key === s.market)) return s.market;
+  const code = s.market.slice(s.market.lastIndexOf(":") + 1);
+  return served.find((m) => m.market === code)?.key ?? null;
 }
 
 /** The market the screen shows, as the picker names it. */

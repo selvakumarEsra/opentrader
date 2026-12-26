@@ -10,6 +10,7 @@
  * one runs inside another application and finds the address and its token in the connection file written for it.
  */
 pub mod broker;
+mod credentials;
 pub mod data;
 pub mod detail;
 pub mod events;
@@ -59,11 +60,23 @@ struct Config {
     active_broker: Option<String>,
     /// Orders may be placed and changed (off by default; plugins/broker.rs).
     trading_enabled: bool,
+    /// The default plugins installed at launch: each once, so one the user removed stays removed (REQ-DEFPLUG-001).
+    default_installed: Vec<String>,
+    /// The default plugins turned on once their login was found: after that, on and off are the user's
+    /// (REQ-DEFPLUG-003).
+    default_enabled: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT, plugins: BTreeMap::new(), active_broker: None, trading_enabled: false }
+        Self {
+            port: DEFAULT_PORT,
+            plugins: BTreeMap::new(),
+            active_broker: None,
+            trading_enabled: false,
+            default_installed: Vec::new(),
+            default_enabled: Vec::new(),
+        }
     }
 }
 
@@ -407,24 +420,168 @@ pub fn init(app: &AppHandle) {
     });
     data::init(app);
     broker::init(app);
+    enable_defaults(app);
     apply(app);
+    tauri::async_runtime::spawn(install_defaults(app.clone()));
+}
+
+/// The plugin's settings as it gets them: the manifest's defaults, the saved settings and passwords, and each empty
+/// field naming an environment variable filled from OpenTrader's environment or the plugin's credentials file
+/// (REQ-DEFPLUG-002).
+fn settings_of(app: &AppHandle, m: &Manifest) -> BTreeMap<String, String> {
+    let saved = app.state::<Plugins>().config.locked().plugins.get(&m.id).map(|c| c.settings.clone()).unwrap_or_default();
+    let mut all: BTreeMap<String, String> = m.settings.iter().filter_map(|f| f.default.clone().map(|d| (f.key.clone(), d))).collect();
+    all.extend(saved);
+    for key in secret_keys(m) {
+        all.insert(key.clone(), read_secret(app, &m.id, &key).unwrap_or_default());
+    }
+    let env = |name: &str| std::env::var(name).ok();
+    let file = match app.path().home_dir() {
+        Ok(home) if credentials::wants_file(m, &all, env) => credentials::read_env_file(&credentials::env_file(&home, &m.id)).unwrap_or_else(|e| {
+            log(app, &m.id, e);
+            BTreeMap::new()
+        }),
+        _ => BTreeMap::new(),
+    };
+    credentials::resolve(m, all, env, &file)
 }
 
 /// Send the plugin its settings and what it is used for (`plugin.configure`).
 fn configure(app: &AppHandle, id: &str) {
     let state = app.state::<Plugins>();
-    let (settings, off) = state.config.locked().plugins.get(id).map(|c| (c.settings.clone(), c.off.clone())).unwrap_or_default();
-    let defaults: BTreeMap<String, String> = installed_manifest(app, id)
-        .map(|m| m.settings.into_iter().filter_map(|f| f.default.map(|d| (f.key, d))).collect())
-        .unwrap_or_default();
-    let mut all = defaults;
-    all.extend(settings);
-    for key in installed_manifest(app, id).map(|m| secret_keys(&m)).unwrap_or_default() {
-        let value = read_secret(app, id, &key).unwrap_or_default();
-        all.insert(key, value);
-    }
-    let provides = installed_manifest(app, id).map(|m| in_use(&m, &off)).unwrap_or_default();
+    let Some(m) = installed_manifest(app, id) else { return };
+    let off = state.config.locked().plugins.get(id).map(|c| c.off.clone()).unwrap_or_default();
+    let all = settings_of(app, &m);
+    let provides = in_use(&m, &off);
     let _ = state.hub.notify(id, "plugin.configure", serde_json::json!({ "settings": all, "provides": provides }));
+}
+
+/// The catalog's default plugins to install now: not installed, and not installed by default before (REQ-DEFPLUG-001).
+fn defaults_to_install(entries: Vec<CatalogEntry>, installed: &[String], remembered: &[String]) -> Vec<CatalogEntry> {
+    entries.into_iter().filter(|e| e.default && !installed.contains(&e.id) && !remembered.contains(&e.id)).collect()
+}
+
+/// Install the catalog's default plugins that are missing, as `plugin_install_catalog` does, then turn on those whose
+/// login is found. A failure is logged and tried again at the next launch.
+async fn install_defaults(app: AppHandle) {
+    let entries = match catalog_url(&app) {
+        Ok(url) => match download(&url).await.and_then(|b| package::parse_catalog(&b)) {
+            Ok(e) => package::for_platform(e, std::env::consts::OS),
+            Err(e) => return eprintln!("Default plugins: {e}"),
+        },
+        Err(e) => return eprintln!("Default plugins: {e}"),
+    };
+    let ids: Vec<String> = installed(&app).into_iter().map(|m| m.id).collect();
+    let remembered = app.state::<Plugins>().config.locked().default_installed.clone();
+    for entry in defaults_to_install(entries, &ids, &remembered) {
+        let id = entry.id.clone();
+        let got = async {
+            let bytes = download(&entry.url).await?;
+            if package::sha256(&bytes) != entry.sha256.to_lowercase() {
+                return Err("the downloaded package is not the published one (checksum)".to_string());
+            }
+            if !verified(&app, &bytes, Some(&entry.signature)) {
+                return Err("the downloaded package's signature does not check".to_string());
+            }
+            let a = app.clone();
+            tauri::async_runtime::spawn_blocking(move || install(&a, &bytes, true)).await.map_err(|e| e.to_string())?
+        }
+        .await;
+        match got {
+            Ok(m) if m.id == id => {
+                log(&app, &id, "Installed by default");
+                let state = app.state::<Plugins>();
+                let config = {
+                    let mut c = state.config.locked();
+                    c.default_installed.push(id.clone());
+                    c.clone()
+                };
+                if let Err(e) = write_config(&app, &config) {
+                    log(&app, &id, e);
+                }
+            }
+            Ok(m) => log(&app, &id, format!("Not installed by default: the catalog's package is {}", m.id)),
+            Err(e) => {
+                log(&app, &id, format!("Not installed by default: {e}"));
+                eprintln!("Default plugin {id}: {e}");
+            }
+        }
+    }
+    if enable_defaults(&app) {
+        apply(&app);
+    }
+    changed(&app);
+}
+
+/// A default plugin is turned on now: not turned on by default before, off, and its login complete (REQ-DEFPLUG-003).
+fn default_to_enable(m: &Manifest, enabled: bool, remembered: &[String], login_complete: bool) -> bool {
+    m.default && m.supported_here() && !enabled && !remembered.contains(&m.id) && login_complete
+}
+
+/// The other enabled data plugins serving one of `id`'s exchanges (REQ-DEFPLUG-004).
+fn overlapping(manifests: &[Manifest], config: &Config, id: &str) -> Vec<String> {
+    let off = |id: &str| config.plugins.get(id).map(|p| p.off.clone()).unwrap_or_default();
+    let feeds = |m: &Manifest| if in_use(m, &off(&m.id)).contains(&Capability::Datafeed) { m.data_exchanges() } else { Vec::new() };
+    let Some(mine) = manifests.iter().find(|m| m.id == id).map(feeds) else { return Vec::new() };
+    manifests
+        .iter()
+        .filter(|m| m.id != id && config.plugins.get(&m.id).is_some_and(|p| p.enabled))
+        .filter(|m| feeds(m).iter().any(|e| mine.contains(e)))
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+/// Turn `id` on, and off the enabled plugins serving one of its exchanges (their log says why).
+fn enable(app: &AppHandle, id: &str) -> Result<(), String> {
+    let manifests = installed(app);
+    let name = manifests.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_else(|| id.to_string());
+    let config = app.state::<Plugins>().config.locked().clone();
+    let others = overlapping(&manifests, &config, id);
+    for other in others {
+        update_plugin(app, &other, |p| p.enabled = false)?;
+        log(app, &other, format!("Disabled: {name} now serves its exchanges"));
+    }
+    update_plugin(app, id, |p| p.enabled = true)
+}
+
+/// Turn on the installed default plugins whose login is found, once each. Whether any was turned on.
+fn enable_defaults(app: &AppHandle) -> bool {
+    let mut any = false;
+    for m in installed(app).into_iter().filter(|m| m.default) {
+        let state = app.state::<Plugins>();
+        let (enabled, remembered) = {
+            let c = state.config.locked();
+            (c.plugins.get(&m.id).is_some_and(|p| p.enabled), c.default_enabled.clone())
+        };
+        if remembered.contains(&m.id) {
+            continue;
+        }
+        let remember = |app: &AppHandle| {
+            let state = app.state::<Plugins>();
+            let config = {
+                let mut c = state.config.locked();
+                c.default_enabled.push(m.id.clone());
+                c.clone()
+            };
+            write_config(app, &config)
+        };
+        if enabled {
+            // The user turned it on first: from now on it is theirs.
+            let _ = remember(app);
+            continue;
+        }
+        if !default_to_enable(&m, enabled, &remembered, credentials::complete(&m, &settings_of(app, &m))) {
+            continue;
+        }
+        match enable(app, &m.id).and_then(|_| remember(app)) {
+            Ok(()) => {
+                log(app, &m.id, "Enabled: its login was found");
+                any = true;
+            }
+            Err(e) => log(app, &m.id, format!("Could not enable: {e}")),
+        }
+    }
+    any
 }
 
 /// Make the running state follow the config: the plugins allowed in, the API listening or not, the connection files,
@@ -825,7 +982,11 @@ pub async fn plugin_install_file(app: AppHandle, path: String) -> Result<Plugins
 #[specta::specta]
 pub fn plugin_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<PluginsStatus, String> {
     installed_manifest(&app, &id).ok_or_else(|| format!("{id} is not installed"))?;
-    update_plugin(&app, &id, |p| p.enabled = enabled)?;
+    if enabled {
+        enable(&app, &id)?;
+    } else {
+        update_plugin(&app, &id, |p| p.enabled = false)?;
+    }
     log(&app, &id, if enabled { "Enabled" } else { "Disabled" });
     apply(&app);
     Ok(status(&app))
@@ -850,6 +1011,9 @@ pub fn plugin_set_settings(app: AppHandle, id: String, settings: BTreeMap<String
     }
     update_plugin(&app, &id, |p| p.settings = plain)?;
     configure(&app, &id);
+    if enable_defaults(&app) {
+        apply(&app);
+    }
     Ok(status(&app))
 }
 
@@ -1040,5 +1204,61 @@ mod tests {
         let t = toast(json!({"message":"é".repeat(400)})).unwrap();
         assert_eq!(t.message.chars().count(), 301);
         assert!(t.message.ends_with('…'));
+    }
+
+    fn data_plugin(id: &str, exchanges: &[&str], default: bool) -> Manifest {
+        Manifest::parse(
+            json!({ "id": id, "name": id.to_uppercase(), "version": "1.0.0", "api": 2, "provides": ["datafeed"], "exchanges": exchanges,
+                "runtime": { "type": "process", "entry": "x" }, "default": default })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    fn entry(id: &str, default: bool) -> CatalogEntry {
+        serde_json::from_value(json!({ "id": id, "name": id, "version": "1", "provides": ["datafeed"], "api": 2, "url": "u", "sha256": "00",
+            "signature": "s", "default": default }))
+        .unwrap()
+    }
+
+    fn with_enabled(ids: &[&str]) -> Config {
+        let mut c = Config::default();
+        for id in ids {
+            c.plugins.insert(id.to_string(), PluginConfig { enabled: true, ..Default::default() });
+        }
+        c
+    }
+
+    /// REQ-DEFPLUG-001.A1, A2, A4: a default entry is installed when missing and not installed by default before.
+    #[test]
+    fn a_default_plugin_is_installed_once() {
+        let ids = |v: Vec<CatalogEntry>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        let catalog = || vec![entry("dhan", true), entry("zerodha", false)];
+        assert_eq!(ids(defaults_to_install(catalog(), &[], &[])), ["dhan"]);
+        assert!(defaults_to_install(catalog(), &["dhan".into()], &[]).is_empty(), "already installed");
+        assert!(defaults_to_install(catalog(), &[], &["dhan".into()]).is_empty(), "removed by the user after a default install");
+    }
+
+    /// REQ-DEFPLUG-003.A1, A2, A3: once, only with a complete login, never over the user's own choice.
+    #[test]
+    fn a_default_plugin_is_enabled_once_its_login_is_found() {
+        let dhan = data_plugin("dhan", &["NSE", "BSE"], true);
+        assert!(default_to_enable(&dhan, false, &[], true));
+        assert!(!default_to_enable(&dhan, false, &[], false), "no complete login");
+        assert!(!default_to_enable(&dhan, false, &["dhan".into()], true), "turned on by default before, then off by the user");
+        assert!(!default_to_enable(&data_plugin("zerodha", &["NSE"], false), false, &[], true), "not a default");
+    }
+
+    /// REQ-DEFPLUG-004.A1, A2: only the plugins sharing an exchange give way.
+    #[test]
+    fn enabling_a_plugin_turns_off_the_one_on_its_exchanges() {
+        let all = [data_plugin("dhan", &["NSE", "BSE", "NFO"], true), data_plugin("zerodha", &["NSE", "BSE"], false), data_plugin("ibkr", &["IBKR"], false)];
+        assert_eq!(overlapping(&all, &with_enabled(&["zerodha", "ibkr"]), "dhan"), ["zerodha"]);
+        assert_eq!(overlapping(&all, &with_enabled(&["dhan", "ibkr"]), "zerodha"), ["dhan"]);
+        assert!(overlapping(&all, &with_enabled(&["ibkr"]), "dhan").is_empty());
+        let mut charts_off = with_enabled(&["zerodha"]);
+        charts_off.plugins.get_mut("zerodha").unwrap().off = vec![Capability::Datafeed];
+        assert!(overlapping(&all, &charts_off, "dhan").is_empty(), "its chart data is off");
     }
 }

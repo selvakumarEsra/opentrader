@@ -16,7 +16,8 @@ ClickHouse when set), and live prices streamed over the broker's WebSocket.
 Symbols are `<exchange>:<trading symbol>` with the exchanges `NSE`, `BSE`
 (cash and indices), `NFO`, `BFO` (equity derivatives), `MCX` (commodities) and
 `CDS` (currency); spaces in a trading symbol become `_` (`NSE:NIFTY_50`). Both
-plugins serve the same exchanges, so the user enables one of them.
+plugins serve the same exchanges: enabling one turns the other off (specs/default-plugins.md
+REQ-DEFPLUG-004). Dhan is a default plugin, installed and turned on by itself once its login is found.
 
 <!-- id: REQ-INDIA-001 -->
 ## Each plugin MUST log in from the credentials in its settings, without a browser
@@ -176,3 +177,32 @@ verifies:
 - A connection that receives nothing for 30 s ends as dropped, and the stream connects again.
 <!-- id: REQ-INDIA-005.A2 -->
 - A connection receiving only heartbeats or pings stays connected.
+
+<!-- id: REQ-INDIA-006 -->
+## Each plugin MUST serve the screener's India market
+
+Both plugins answer `data.screen` for the market `IN` (specs/screener-plugin-markets.md) with the same rows: every NSE
+and BSE cash listing and index of their instrument list, priced by the broker's quote call in batches within its rate
+limit (Zerodha: `GET /quote`, 500 instruments; Dhan: `POST /v2/marketfeed/quote`, 1,000 instruments, one call a
+second), with the technical columns from the bar store (plugins/kit screen.rs). Whichever of the two is enabled
+serves India.
+
+implementations:
+  - plugins/dhan/src/screen.rs:member
+  - plugins/dhan/src/screen.rs:quote_body
+  - plugins/dhan/src/screen.rs:quotes
+  - plugins/zerodha/src/screen.rs:member
+
+verifies:
+  - plugins/dhan/src/screen.rs:members_are_cash_listings_and_indices
+  - plugins/dhan/src/screen.rs:the_quote_body_groups_by_segment
+  - plugins/dhan/src/screen.rs:quotes_read_dhans_answer
+
+## Acceptance
+<!-- id: REQ-INDIA-006.A1 -->
+- Dhan's quote answer for `NSE_EQ` 2885 with `last_price` 1228.8 and `ohlc.close` 1235 gives `NSE:RELIANCE` price 1228.8 and previous close 1235.
+<!-- id: REQ-INDIA-006.A2 -->
+- 2,500 instruments are asked in 3 calls of at most 1,000, grouped by Dhan segment (`NSE_EQ`, `BSE_EQ`, `IDX_I`).
+<!-- id: REQ-INDIA-006.A3 -->
+- A refused or failed quote call leaves the rows without a live price and the answer carries the error (the app then prices them from the hub, REQ-SCREEN-MKT-011).
+

@@ -14,6 +14,23 @@ const m = await import("../plugin-markets");
 const q = await import("../../../data/screener-query");
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+async function aScreenFollowsItsMarketToAnotherPlugin() {
+  const before = served;
+  served = [{ key: "dhan:IN", plugin: "dhan", pluginName: "Dhan", market: "IN" }];
+  listeners.forEach((l) => l());
+  await tick();
+  expect(m.activeMarket({ market: "zerodha:IN" })).toBe("dhan:IN");
+  expect(m.activeView({ market: "zerodha:IN" }).title).toBe("India");
+  expect(m.missingMarketNotice({ market: "zerodha:IN" })).toBeNull();
+  served = [{ key: "moomoo:US", plugin: "moomoo", pluginName: "moomoo", market: "US" }];
+  listeners.forEach((l) => l());
+  await tick();
+  expect(m.activeMarket({ market: "zerodha:IN" })).toBeNull();
+  served = before;
+  listeners.forEach((l) => l());
+  await tick();
+}
+
 describe("plugin screener markets", () => {
   /** REQ-SCREEN-MKT-001.A1: USA, India, USA (moomoo), in that order. */
   it("lists USA, then India, then USA (moomoo)", async () => {
@@ -33,6 +50,9 @@ describe("plugin screener markets", () => {
     expect(m.missingMarketNotice({ market: "zerodha:IN" })).toContain("needs the Zerodha plugin");
     expect(m.missingMarketNotice({})).toBeNull();
   });
+
+  /** REQ-SCREEN-MKT-013.A1, A2: a saved India screen follows India to the plugin that now serves it. */
+  it("follows its market to another plugin", aScreenFollowsItsMarketToAnotherPlugin);
 
   /** REQ-SCREEN-MKT-003.A1: Primary listing keeps one row per company in a plugin market. */
   it("scans a plugin market's stocks, and its second listings with Primary listing off", () => {

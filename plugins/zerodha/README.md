@@ -4,7 +4,7 @@ A data plugin ([Plugin API](../PROTOCOL.md) 2, `datafeed`): Indian stocks, indic
 user's own Zerodha Kite Connect app — instrument search and symbol info, history kept in the bar store, and live
 prices. Symbols are `NSE:RELIANCE`, `NSE:NIFTY_50`, `NFO:NIFTY26NOVFUT`, `NFO:NIFTY26N2424000CE`. Exchanges:
 NSE, BSE, NFO, BFO, MCX, CDS, BCD, NCO. Contract: [`specs/india-plugins.md`](../../specs/india-plugins.md).
-The Dhan plugin claims the same exchanges, so enable only one of the two.
+The Dhan plugin claims the same exchanges: turning one of the two on turns the other off.
 
 ## Settings
 

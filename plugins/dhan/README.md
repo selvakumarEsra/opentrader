@@ -4,7 +4,7 @@ A data plugin ([Plugin API](../PROTOCOL.md) 2, `datafeed`): Indian stocks, ETFs,
 the user's own Dhan account (DhanHQ API v2) — instrument search and symbol info, history kept in the bar store, and
 live prices. Symbols are `NSE:RELIANCE`, `NSE:NIFTY_50`, `NFO:NIFTY-24NOV2026-24000-CE`, `NFO:NIFTY-24NOV2026-FUT`.
 Exchanges: NSE, BSE, NFO, BFO, MCX, CDS, BCD. Contract: [`specs/india-plugins.md`](../../specs/india-plugins.md).
-The Zerodha plugin claims the same exchanges, so enable only one of the two.
+The Zerodha plugin claims the same exchanges: turning one of the two on turns the other off.
 
 ## Settings
 
@@ -21,6 +21,22 @@ Settings > Plugins > Dhan (each falls back to the environment variable named in 
 
 Secrets are kept in OpenTrader's settings on this computer and shown masked.
 
+Without typing them: OpenTrader starts the plugin with each empty setting taken from its environment variable, else
+from `~/.opentrader/dhan.env` (one `NAME=value` a line; `chmod 600` it, or OpenTrader ignores it):
+
+```bash
+mkdir -p ~/.opentrader && cat > ~/.opentrader/dhan.env <<'EOF'
+DHAN_CLIENT_ID=1100000000
+DHAN_PIN=123456
+DHAN_TOTP_SECRET=ABCDEFGHIJKLMNOP
+EOF
+chmod 600 ~/.opentrader/dhan.env
+```
+
+The plugin is a default one (`"default": true` in its manifest): OpenTrader installs it from the plugin catalog at
+launch and turns it on once these are found, turning Zerodha off (both serve the Indian exchanges). Once the user
+removes it or turns it off, it stays that way.
+
 ## How it works
 
 - **Token** (`src/auth.rs`): with a PIN and TOTP secret the plugin makes the day's token itself
@@ -33,6 +49,9 @@ Secrets are kept in OpenTrader's settings on this computer and shown masked.
   `1, 5, 15, 60, 1D`; the app builds the others.
 - **Live** (`src/feed.rs`): Dhan's market feed (binary, little-endian) in full mode, up to 100 instruments a
   message; ticks become live prices and stored 1-minute bars. A disconnect for an expired token (807) makes a new one.
+- **Screener** (`src/screen.rs`): the Stock Screener's India market (`data.screen`, `IN`): every NSE and BSE cash
+  listing and index, priced by `/v2/marketfeed/quote` (1,000 instruments a call, one call a second), with the
+  technical columns and the Trend from the store (plugins/kit).
 - **Store**: SQLite in the cache folder `opentrader-dhan` (`OPENTRADER_DHAN_CACHE`), in the compact layout of
   `specs/compact-bar-store.md`, or ClickHouse tables `dhan_bars` / `dhan_covered`.
 

@@ -199,6 +199,25 @@ verifies:
 <!-- id: REQ-SCREEN-MKT-012.A2 -->
 - Sorted by Symbol ascending, `BSE:ABB` and `NSE:ABB` are next to each other, before `NSE:ACC`; USA's order is unchanged.
 
+<!-- id: REQ-SCREEN-MKT-013 -->
+## A saved screen MUST keep its market when another plugin now serves it
+
+A screen saves its market with the plugin that served it (`zerodha:IN`). When that plugin no longer serves the
+market but another enabled plugin does (`dhan:IN`), the screen opens on that plugin's market instead of on USA. Only
+when no enabled plugin serves the market does REQ-SCREEN-MKT-001's fallback to USA apply.
+
+implementations:
+  - src/window/screener/plugin-markets.ts:activeMarket
+
+verifies:
+  - src/window/screener/__tests__/plugin-markets.test.ts:aScreenFollowsItsMarketToAnotherPlugin
+
+## Acceptance
+<!-- id: REQ-SCREEN-MKT-013.A1 -->
+- A screen saved on `zerodha:IN`, with only `dhan:IN` served, shows `dhan:IN`.
+<!-- id: REQ-SCREEN-MKT-013.A2 -->
+- A screen saved on `zerodha:IN`, with no India market served, shows USA.
+
 <!-- id: REQ-SCREEN-MKT-004 -->
 ## India's technical columns MUST be computed from the daily bars in the Zerodha plugin's bar store
 
