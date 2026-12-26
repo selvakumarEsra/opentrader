@@ -79,6 +79,14 @@ describe("modifying an order of 100 with 40 filled", () => {
     expect(last()).toMatchObject({ qty: 120, filledQty: 40 });
   });
 
+  it("with nothing filled, filledQty is 0, never left out", async () => {
+    world.filled = 0;
+    await pluginBroker.setActive("ibkr");
+    moveOrder(order(), 191, false, PANE, 0.01);
+    expect(last()).toMatchObject({ qty: 100, filledQty: 0, limitPrice: 191 });
+    expect("filledQty" in last()).toBe(true);
+  });
+
   it("a fill between the drag's start and its end is not added to the order", async () => {
     const grabbed = order();
     world.filled = 50;
