@@ -580,3 +580,85 @@ verifies:
 - After the session ends (REQ-WEBB-003), the server makes no further hub call with that user's token, and a page call relaying a hub request answers `401`.
 <!-- id: REQ-WEBB-020.A5 -->
 - A relayed hub answer keeps the hub's `X-Server-Time` and `ETag`, and the page's `If-None-Match` reaches the hub: the India screener state asked again with its ETag answers `304` with no body.
+
+<!-- id: REQ-WEBB-021 -->
+## The browser version's symbol search MUST list the hub's Indian listings, closed ones included
+
+Added 27/12/2026 (gap found while taking the hub site's user-guide screenshots): the search of the browser version
+goes through the web server's `search_tickers`, which adds the hub's rows to the OpenTrader gateway's as the desktop
+app does (REQ-INHUB-005): `GET <hub>/market/v1/tickers?search=<query>&limit=50`, read for the signed-in visitor with
+that visitor's hub token (REQ-WEBB-020); the server's own hub token (REQ-WEBB-004) only when the visitor's cannot be
+had or its search fails. A closed listing of a reused symbol is its own line with the closed sign and its last
+session (REQ-INHUB-010), and charts from the hub's daily bars only, none after that session. When the gateway cannot
+answer (no gateway token, or it fails), the hub's rows are the answer: the gateway token matters for US listings only.
+
+implementations:
+  - src-tauri/crates/server/src/invoke.rs:search_tickers
+  - src-tauri/crates/server/src/invoke.rs:hub_search
+  - src-tauri/crates/server/src/hub_market.rs:search_at
+  - src-tauri/crates/server/src/hub_market.rs:hub_query
+  - src-tauri/crates/server/src/hub_market.rs:search_rows
+  - src-tauri/crates/server/src/hub_market.rs:closed_day
+  - src-tauri/crates/server/src/hub_market.rs:bars
+  - src-tauri/crates/server/src/hub_market.rs:recent
+
+verifies:
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_021_a1_a2_search_lists_the_hubs_indian_listings_with_the_users_token
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_021_a2_search_needs_no_server_hub_token
+  - src-tauri/crates/server/src/webb_tests.rs:req_webb_021_a3_a_closed_listing_charts_its_daily_bars_only
+  - src-tauri/crates/server/src/hub_market.rs:closed_listings
+  - src-tauri/crates/server/src/hub_market.rs:hub_queries
+  - src-tauri/crates/server/src/india_e2e.rs:indian_listings_of_the_browser_version_against_a_running_hub
+
+**Acceptance**
+<!-- id: REQ-WEBB-021.A1 -->
+- Signed in, with no OpenTrader gateway token on the server, searching `RELI` lists `RELIANCE` on `NSE`, and the hub's `NSE:XYZ~20190315` (`closed` `2019-03-15`) as `XYZ` with the closed sign and 15/03/2019; the hub was asked with the visitor's token, not the server's.
+<!-- id: REQ-WEBB-021.A2 -->
+- Without the server's hub token configured, `NSE:RELI` still lists `RELIANCE`; `NASDAQ:AAPL` does not ask the hub; no answer holds a hub token.
+<!-- id: REQ-WEBB-021.A3 -->
+- `NSE:XYZ~20190315` asks the hub for no minute bars, and its daily chart asks `bars/NSE:XYZ~20190315` with `tf=1d` only, none after 15/03/2019.
+
+<!-- id: REQ-WEBB-022 -->
+## The browser version MUST show Indian symbols' quotes and live data from the hub, not the gateway
+
+Added 27/12/2026: the web server streams only the gateway's symbols and drops the Indian ones from a tab's
+subscriptions (REQ-WEBB-020.A3). The page then reads their live data from the hub itself, through the web server and
+with the signed-in user's token, as the desktop app's hub task does (HLS-DOC, REQ-INHUB-004):
+- with `stream:rt` granted, one WebSocket to the server's `/hub-stream/rt` (REQ-HLS-001), subscribed to a chart's
+  `bar1m`, `trade` and `quote` and a watchlist's (alerts included) `trade` channels; a trade's change is against the
+  previous close of the latest snapshot, read once a minute beside the stream;
+- without it, after the hub refused it (`NOT_ENTITLED`, `downgraded`, close 4403, until the page is loaded again), or
+  while the stream is down: the hub's bulk snapshots (`/hub/market/v1/snapshot?tickers=`) every 5 seconds; when they
+  cannot be read, each symbol's snapshot through the server's `get_ticker_snapshot` (REQ-WEBB-004).
+
+The views get the events the desktop backend sends (`trade-tick`, `chart-aggregate`, `chart-quote`, `hub-live-tier`):
+the watchlist's Last and Chg%, the chart's header quote and live bar, its Bid and Ask lines (REQ-INHUB-008) and the
+title bar's hub tier (REQ-HLS-005). A closed listing has no live data. The OpenTrader gateway token plays no part for
+an Indian symbol. Not in the browser version: level 1 (the Scalping Desk is desktop only) and the Stock Screener's
+India market `hub:IN` (REQ-INHUB-012: the browser version lists no plugin markets; its screener is the server's USA).
+
+implementations:
+  - src/web/hub-live.ts:noteSubscription
+  - src/web/hub-live.ts:takeSnapshot
+  - src/web/hub-live.ts:channelsOf
+  - src/web/hub-live.ts:isHubLive
+  - src/web/tauri-core.ts:invoke
+  - src/data/hub/live.ts:initHubTier
+
+verifies:
+  - src/web/__tests__/hub-live.test.ts:polls the hub's snapshots with no gateway token: the watchlist's Last and Chg% of an Indian symbol
+  - src/web/__tests__/hub-live.test.ts:gives a charted Indian symbol its header quote, live minute bar and Bid / Ask
+  - src/web/__tests__/hub-live.test.ts:with stream:rt, streams through the server's /hub-stream/rt, a trade's change against the previous close
+  - src/web/__tests__/hub-live.test.ts:drops to polling for good when the hub downgrades the session
+  - src/web/__tests__/hub-live.test.ts:reads each symbol's snapshot through the server when the bulk snapshots cannot be read
+  - src/web/__tests__/hub-live.test.ts:knows which symbols have live data from the hub
+
+**Acceptance**
+<!-- id: REQ-WEBB-022.A1 -->
+- A user without `stream:rt` and a watchlist of `NASDAQ:AAPL`, `NSE:RELIANCE` and `NSE:XYZ~20190315`: the page asks `/hub/market/v1/snapshot?tickers=NSE:RELIANCE` (only), every 5 seconds, and the watchlist shows RELIANCE's Last 2950 and its change; no stream opens. When that route fails, `get_ticker_snapshot` of `NSE:RELIANCE` gives the same row.
+<!-- id: REQ-WEBB-022.A2 -->
+- A chart on `NSE:RELIANCE` gets its quote, the snapshot's minute bar and its Bid 2949.5 / Ask 2950.5; once the pane shows `NASDAQ:AAPL`, no more snapshots are asked.
+<!-- id: REQ-WEBB-022.A3 -->
+- With `stream:rt`, the page opens `wss://<app>/hub-stream/rt` and subscribes `bar1m`, `trade` and `quote` of `NSE:RELIANCE` (charted) and `trade:NSE:TCS` (listed), sending no `auth`; the badge goes from connecting to Real-time; a trade at 2961.4 with a previous close of 2940 shows a change of 21.4; snapshots are then asked once a minute.
+<!-- id: REQ-WEBB-022.A4 -->
+- After `{"type":"status","status":"downgraded"}`, the page polls every 5 seconds, opens no new stream and shows the polled tier.

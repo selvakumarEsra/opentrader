@@ -495,19 +495,38 @@ async fn get_ticker_snapshot(state: &Shared, _: &HeaderMap, body: &Bytes) -> Ans
     ok(core::ticker_snapshot(&state.provider, &a.symbol).await?)
 }
 
-async fn search_tickers(state: &Shared, _: &HeaderMap, body: &Bytes) -> Answer {
+async fn search_tickers(state: &Shared, headers: &HeaderMap, body: &Bytes) -> Answer {
     let a: args::Search = args(body)?;
-    // The hub's Indian listings after the gateway's, as the desktop app's search.
-    let hub = async {
-        match &state.market {
-            Some(m) => m.search(&a.query).await,
-            None => Vec::new(),
+    // The hub's Indian listings after the gateway's, as the desktop app's search (REQ-INHUB-005, REQ-WEBB-021).
+    let (own, india) = tokio::join!(core::search_tickers(&state.provider, &a.query, a.type_filter.as_deref()), hub_search(state, headers, &a.query));
+    match own {
+        Ok(mut rows) => {
+            rows.extend(india);
+            ok(rows)
         }
-    };
-    let (own, india) = tokio::join!(core::search_tickers(&state.provider, &a.query, a.type_filter.as_deref()), hub);
-    let mut rows = own?;
-    rows.extend(india);
-    ok(rows)
+        // No gateway (no token, or it failed): the hub's rows alone, as the desktop app without a gateway.
+        Err(_) if !india.is_empty() => ok(india),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The hub's listings matching `query`, read for the signed-in visitor with that visitor's hub token (REQ-WEBB-021):
+/// the server's own hub token only when the visitor's cannot be had or its search fails. None when neither answers.
+async fn hub_search(state: &Shared, headers: &HeaderMap, query: &str) -> Vec<opentrader_core::data::types::SymbolSearchResult> {
+    if hub_market::hub_query(query).is_none() {
+        return Vec::new();
+    }
+    if let Some(h) = &state.hub {
+        if let Some(token) = h.bearer(headers).await {
+            if let Ok(rows) = hub_market::search_at(h.hub_url(), &token, query).await {
+                return rows;
+            }
+        }
+    }
+    match &state.market {
+        Some(m) => m.search(query).await,
+        None => Vec::new(),
+    }
 }
 
 async fn search_economic(_: &Shared, _: &HeaderMap, body: &Bytes) -> Answer {

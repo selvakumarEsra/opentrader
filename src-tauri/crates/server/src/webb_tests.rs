@@ -653,3 +653,54 @@ async fn req_webb_020_a3_the_stream_needs_stream_rt_after_the_sign_in_gate() {
     assert_eq!(w.stub.stream_texts.locked().first().map(String::as_str), Some(r#"{"op":"auth","token":"mdh_live_access0"}"#));
 }
 
+
+// ── REQ-WEBB-021 ──
+
+// REQ-WEBB-021.A1, A2: the search of the browser version lists the hub's Indian listings, the closed one as its own
+// line with its day, read with the signed-in user's token; the gateway's failure (no gateway token here) keeps them.
+#[tokio::test]
+async fn req_webb_021_a1_a2_search_lists_the_hubs_indian_listings_with_the_users_token() {
+    let w = web("web").await;
+    let b = browser();
+    let cookie = w.sign_in(&b).await;
+    let r = w.invoke(&b, Some(&cookie), "search_tickers", r#"{"query":"RELI","typeFilter":null}"#).await;
+    assert_eq!(r.status(), 200);
+    let rows: Vec<serde_json::Value> = r.json().await.unwrap();
+    let india: Vec<&serde_json::Value> = rows.iter().filter(|r| r["locale"] == "in").collect();
+    assert_eq!(india.len(), 2, "{rows:?}");
+    assert_eq!((india[0]["ticker"].as_str(), india[0]["exchange"].as_str(), india[0]["closed"].as_str()), (Some("RELIANCE"), Some("NSE"), None));
+    assert_eq!((india[1]["ticker"].as_str(), india[1]["closed"].as_str()), (Some("XYZ"), Some("2019-03-15")));
+    let searches = w.stub.searches.locked().clone();
+    assert_eq!(searches.len(), 1);
+    assert!(searches[0].starts_with("Bearer mdh_live_access0 "), "the user's token, not the server's: {searches:?}");
+    assert!(searches[0].contains("search=RELI"), "{searches:?}");
+    // A query naming another exchange does not ask the hub.
+    w.invoke(&b, Some(&cookie), "search_tickers", r#"{"query":"NASDAQ:AAPL","typeFilter":null}"#).await;
+    assert_eq!(w.stub.searches.locked().len(), 1);
+}
+
+// REQ-WEBB-021.A2: a hub without the server's token still answers the search with the user's.
+#[tokio::test]
+async fn req_webb_021_a2_search_needs_no_server_hub_token() {
+    let w = web_with("web", Lifetimes::default(), false, |_| {}).await;
+    let b = browser();
+    let cookie = w.sign_in(&b).await;
+    let r = w.invoke(&b, Some(&cookie), "search_tickers", r#"{"query":"NSE:RELI","typeFilter":null}"#).await;
+    assert_eq!(r.status(), 200);
+    let body = r.text().await.unwrap();
+    assert!(body.contains("\"RELIANCE\"") && !body.contains("mdh_live_access"), "{body}");
+}
+
+// REQ-WEBB-021.A3: a closed listing charts daily bars only, none after its last session.
+#[tokio::test]
+async fn req_webb_021_a3_a_closed_listing_charts_its_daily_bars_only() {
+    let w = web("web").await;
+    let b = browser();
+    let cookie = w.sign_in(&b).await;
+    let r = w.invoke(&b, Some(&cookie), "get_minute_history", r#"{"symbol":"NSE:XYZ~20190315","days":2,"intervalMin":5,"adjusted":true}"#).await;
+    assert_eq!(r.status(), 200);
+    assert!(w.stub.market_paths.locked().is_empty(), "no minute bars asked for a closed listing");
+    let r = w.invoke(&b, Some(&cookie), "get_daily_history", r#"{"symbol":"NSE:XYZ~20190315","days":30,"adjusted":true}"#).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(w.stub.market_paths.locked().as_slice(), ["bars/NSE:XYZ~20190315"]);
+}

@@ -35,6 +35,8 @@ pub struct Stub {
     pub stream_texts: Mutex<Vec<String>>,
     /// `<method> <Authorization> <body>` of each `/app/v1/sync` call.
     pub sync_calls: Mutex<Vec<String>>,
+    /// `<Authorization> <query>` of each `/market/v1/tickers` search.
+    pub searches: Mutex<Vec<String>>,
 }
 
 fn hub_error(status: StatusCode, code: &str) -> axum::response::Response {
@@ -93,10 +95,20 @@ pub async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
         )
         .route(
             "/market/v1/{*rest}",
-            get(|State(s): State<Arc<Stub>>, axum::extract::Path(rest): axum::extract::Path<String>, headers: HeaderMap| async move {
+            get(|State(s): State<Arc<Stub>>, axum::extract::Path(rest): axum::extract::Path<String>, axum::extract::RawQuery(query): axum::extract::RawQuery, headers: HeaderMap| async move {
                 let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
                 s.market_auth.locked().push(auth.clone());
                 s.market_paths.locked().push(rest.clone());
+                let known = auth == "Bearer mdh_server_token" || auth == format!("Bearer {}", s.valid.locked());
+                if rest == "tickers" && known {
+                    // The search: an active listing and a closed listing of a reused symbol (REQ-INHUB-005, 010).
+                    s.searches.locked().push(format!("{auth} {}", query.unwrap_or_default()));
+                    return Json(serde_json::json!({"tickers": [
+                        {"ticker": "NSE:RELIANCE", "name": "RELIANCE INDUSTRIES", "market": "stocks", "type": "stock", "closed": null},
+                        {"ticker": "NSE:XYZ~20190315", "name": "XYZ LTD", "market": "stocks", "type": "stock", "closed": "2019-03-15"}
+                    ]}))
+                    .into_response();
+                }
                 if auth == "Bearer mdh_server_token" {
                     return (StatusCode::OK, Json(serde_json::json!({"t": [1766030100000u64], "o": [1], "h": [2], "l": [0.5], "c": [1.5], "v": [10]}))).into_response();
                 }

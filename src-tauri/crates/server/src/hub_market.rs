@@ -60,16 +60,29 @@ impl Market {
         Some(HubRoute { address: self.address.clone(), token: self.token.clone(), symbol })
     }
 
-    /// The hub's listings matching `query`; none when the query names another exchange, or the hub fails.
+    /// The hub's listings matching `query` with the server's token; none when the query names another exchange, or
+    /// the hub fails.
     pub async fn search(&self, query: &str) -> Vec<SymbolSearchResult> {
-        let q = query.trim();
-        if q.is_empty() || (q.contains(':') && !is_indian(q)) {
-            return Vec::new();
-        }
-        let r = HubRoute { address: self.address.clone(), token: self.token.clone(), symbol: String::new() };
-        let query = [("search", q.to_string()), ("limit", "50".to_string())];
-        get::<WireRows>(&r, "search", "tickers", &query).await.map(search_rows).unwrap_or_default()
+        search_at(&self.address, &self.token, query).await.unwrap_or_default()
     }
+}
+
+/// A query the hub's search answers: not empty, and naming no exchange or an Indian one (`NSE:RELI`).
+pub fn hub_query(query: &str) -> Option<&str> {
+    let q = query.trim();
+    (!q.is_empty() && (!q.contains(':') || is_indian(q))).then_some(q)
+}
+
+/// `GET <address>/market/v1/tickers?search=<query>&limit=50` with `token` (REQ-INHUB-005, REQ-INHUB-010): the rows of
+/// the hub's Indian listings, a closed listing's with its `closed` day. No rows for a query the hub does not answer;
+/// an error (without the token) when the hub fails.
+pub async fn search_at(address: &str, token: &str, query: &str) -> Result<Vec<SymbolSearchResult>, String> {
+    let Some(q) = hub_query(query) else {
+        return Ok(Vec::new());
+    };
+    let r = HubRoute { address: address.trim_end_matches('/').to_string(), token: token.to_string(), symbol: String::new() };
+    let query = [("search", q.to_string()), ("limit", "50".to_string())];
+    get::<WireRows>(&r, "search", "tickers", &query).await.map(search_rows)
 }
 
 /// A symbol the hub serves: where to ask, and the symbol in the app's form (`NSE:NIFTY_50`).
@@ -189,6 +202,12 @@ pub async fn bars(r: &HubRoute, iv: Interval, from: f64, to: f64, count: u64) ->
     let Some(tf) = tf(iv) else {
         return Ok(Vec::new());
     };
+    // A closed listing has daily bars only, none after its last session (REQ-INHUB-010).
+    let to = match closed_day(&r.symbol) {
+        Some(_) if iv.unit() != BarUnit::Day => return Ok(Vec::new()),
+        Some(last) => to.min(closed_end(last)),
+        None => to,
+    };
     let query = [
         ("tf", tf),
         ("from", ((from.max(0.0) * 1000.0) as i64).to_string()),
@@ -206,11 +225,28 @@ fn now() -> f64 {
     opentrader_core::clock::now()
 }
 
-/// The last `days` trading days of `iv` bars, today's included (as a data plugin's).
+/// The last second of a closed listing's last session.
+fn closed_end(last: NaiveDate) -> f64 {
+    // India time has no daylight saving: UTC+05:30 all year.
+    let next = (last + chrono::Duration::days(1)).and_hms_opt(0, 0, 0).expect("midnight");
+    (next.and_utc().timestamp() - 19_800 - 1) as f64
+}
+
+/// A closed listing's symbol (`NSE:XYZ~20190315`, REQ-INHUB-010): its last session; None for an active one.
+pub fn closed_day(symbol: &str) -> Option<NaiveDate> {
+    let (_, day) = ticker_of(symbol).split_once('~')?;
+    (day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit())).then_some(())?;
+    NaiveDate::parse_from_str(day, "%Y%m%d").ok()
+}
+
+/// The last `days` trading days of `iv` bars, today's included (as a data plugin's); a closed listing's end at its
+/// last session.
 pub async fn recent(r: &HubRoute, iv: Interval, days: u32) -> Result<Vec<Candle>, String> {
     let cal = SessionCalendar::new(&session(r));
-    let today = cal.window_end();
-    let first = cal.last_trading_days(days.max(1) as usize).first().copied().unwrap_or(today);
+    let closed = closed_day(&r.symbol);
+    let today = closed.unwrap_or_else(|| cal.window_end());
+    let last_days = closed.map_or_else(|| cal.last_trading_days(days.max(1) as usize), |d| cal.trading_days_before(d, days.max(1) as usize));
+    let first = last_days.first().copied().unwrap_or(today);
     let (from, count) = window(&cal, iv, first, today);
     Ok(window_of(&bars(r, iv, from, now(), count).await?, from, count))
 }
@@ -353,6 +389,9 @@ struct WireRow {
     market: Option<String>,
     #[serde(default)]
     r#type: Option<String>,
+    /// The last session (`YYYY-MM-DD`) of a closed listing, null for the active one (REQ-INHUB-010).
+    #[serde(default)]
+    closed: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -378,6 +417,10 @@ fn search_rows(w: WireRows) -> Vec<SymbolSearchResult> {
         .filter_map(|row| {
             let (exchange, ticker) = row.ticker.split_once(':')?;
             let kind = row.r#type.unwrap_or_default();
+            // A closed listing's line: its ticker, the closed sign and its date come from `closed` (the page writes
+            // the symbol `EXCHANGE:SYMBOL~YYYYMMDD` back from them), as the desktop app's.
+            let closed = row.closed.filter(|d| !d.is_empty());
+            let ticker = if closed.is_some() { ticker.split_once('~').map_or(ticker, |(t, _)| t) } else { ticker };
             Some(SymbolSearchResult {
                 ticker: ticker.to_string(),
                 name: row.name.filter(|n| !n.is_empty()),
@@ -385,9 +428,40 @@ fn search_rows(w: WireRows) -> Vec<SymbolSearchResult> {
                 locale: Some("in".into()),
                 exchange: Some(exchange.to_string()),
                 r#type: Some(kind).filter(|k| !k.is_empty()),
-                closed: None,
+                closed,
             })
         })
         .collect()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ-INHUB-010.A1, A2 in the browser version (REQ-WEBB-021.A1, A3)
+    #[tokio::test]
+    async fn closed_listings() {
+        let w: WireRows = serde_json::from_str(r#"{"tickers":[{"ticker":"NSE:XYZ","name":"XYZ LTD","market":"stocks","type":"stock","closed":null},{"ticker":"NSE:XYZ~20190315","name":"XYZ LTD","market":"stocks","type":"stock","closed":"2019-03-15"}]}"#).unwrap();
+        let rows = search_rows(w);
+        assert_eq!((rows[0].ticker.as_str(), rows[0].closed.as_deref()), ("XYZ", None));
+        assert_eq!((rows[1].ticker.as_str(), rows[1].closed.as_deref()), ("XYZ", Some("2019-03-15")));
+        let m = Market::new("http://127.0.0.1:9", "t").unwrap();
+        let r = m.route("NSE:XYZ~20190315").unwrap();
+        assert_eq!(closed_day(&r.symbol), NaiveDate::from_ymd_opt(2019, 3, 15));
+        assert_eq!(closed_day("NSE:XYZ"), None);
+        assert_eq!(closed_day("NSE:XYZ~2019"), None);
+        // Minutes: nothing asked (no hub listens there).
+        assert!(bars(&r, Interval::minutes(5), 0.0, 2e9, 10).await.unwrap().is_empty());
+        // The end of 15/03/2019 in India time.
+        assert_eq!(closed_end(NaiveDate::from_ymd_opt(2019, 3, 15).unwrap()), 1_552_674_600.0 - 1.0);
+    }
+
+    #[test]
+    fn hub_queries() {
+        assert_eq!(hub_query(" RELI "), Some("RELI"));
+        assert_eq!(hub_query("NSE:RELI"), Some("NSE:RELI"));
+        assert_eq!(hub_query("NASDAQ:AAPL"), None);
+        assert_eq!(hub_query("  "), None);
+    }
+}

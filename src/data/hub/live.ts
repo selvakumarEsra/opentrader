@@ -6,7 +6,8 @@
  * and then follows its `hub-live-tier` events, so a window opened after the session came up shows "Real-time" at
  * once.
  *
- * The browser version has no backend tier: its hub symbols are polled.
+ * The browser version has no backend tier: its page reads the hub's live data itself (src/web/hub-live.ts,
+ * specs/web-build.md REQ-WEBB-022) and tells its tier by the same event.
  */
 import { createSignal } from "solid-js";
 import { commands, events, type HubTier } from "../../bindings";
@@ -29,8 +30,8 @@ let started = false;
 
 /** Reads the tier once and follows it (each window calls it when it starts). */
 export function initHubTier(): void {
-  if (started || isHubWeb()) return;
+  if (started) return;
   started = true;
   void events.hubLiveTier.listen(({ payload }) => setTier(payload.tier)).catch(() => {});
-  void commands.hubLiveTier().then(setTier, () => {});
+  if (!isHubWeb()) void commands.hubLiveTier().then(setTier, () => {});
 }

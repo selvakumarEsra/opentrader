@@ -7,6 +7,7 @@
 import { call } from "./server";
 import { deleteImage, NOTE_MAX_BYTES, readImage, saveImage } from "./images";
 import { localSeriesCommands } from "./local-series";
+import { noteSubscription } from "./hub-live";
 
 // By path: the package name is aliased to this file.
 export * from "../../node_modules/@tauri-apps/api/core.js";
@@ -34,5 +35,7 @@ const LOCAL: Record<string, (args: Args) => Promise<unknown>> = {
 
 export async function invoke<T>(cmd: string, args: Args = {}): Promise<T> {
   const local = LOCAL[cmd];
+  // The Indian symbols of a subscription are read from the hub by this tab (hub-live.ts, REQ-WEBB-022).
+  if (!local) noteSubscription(cmd, args);
   return (await (local ? local(args) : call(cmd, args))) as T;
 }

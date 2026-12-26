@@ -15,6 +15,7 @@
 
 /** Server origin; empty = the page's own (the dev server proxies /api). */
 const BASE = ((import.meta.env.VITE_SERVER_URL as string | undefined) ?? "").replace(/\/$/, "");
+export { BASE as SERVER_BASE };
 
 const CLIENT_KEY = "ot:web-client";
 

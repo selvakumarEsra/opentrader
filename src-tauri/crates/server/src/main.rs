@@ -65,6 +65,8 @@ mod poll;
 mod test_hub;
 #[cfg(test)]
 mod webb_tests;
+#[cfg(test)]
+mod india_e2e;
 
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};

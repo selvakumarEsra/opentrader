@@ -149,6 +149,9 @@ implementations:
 verifies:
   - src-tauri/src/hub_market.rs:search_rows
 
+In the browser version the web server's search does the same, with the signed-in user's hub token (WEBB-DOC
+REQ-WEBB-021); its page reads the Indian symbols' quotes and live data from the hub (REQ-WEBB-022).
+
 **Acceptance**
 <!-- id: REQ-INHUB-005.A1 -->
 - The hub's row `{"ticker":"NSE:NIFTY_50","name":"NIFTY 50","market":"indices","type":"index"}` becomes ticker `NIFTY_50`, exchange `NSE`, market `indices`, type `index`.
