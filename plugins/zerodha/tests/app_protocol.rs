@@ -21,6 +21,8 @@ const TOTP: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 struct FakeApp {
     lines: Lines<BufReader<OwnedReadHalf>>,
     write: OwnedWriteHalf,
+    /// The notifications the plugin sent, by method, in order.
+    notified: Vec<String>,
 }
 
 impl FakeApp {
@@ -33,7 +35,7 @@ impl FakeApp {
         tokio::spawn(async move { opentrader_plugin_kit::feed::run(&addr, "zerodha", "tok", opentrader_zerodha::Zerodha::new(urls)).await });
         let (sock, _) = app.accept().await.unwrap();
         let (read, write) = sock.into_split();
-        let mut me = FakeApp { lines: BufReader::new(read).lines(), write };
+        let mut me = FakeApp { lines: BufReader::new(read).lines(), write, notified: Vec::new() };
         let hello = me.next().await;
         assert_eq!(hello["method"], "hello");
         me.send(json!({"jsonrpc":"2.0","id":1,"result":{"app":"OpenTrader","api":2}})).await;
@@ -46,7 +48,13 @@ impl FakeApp {
 
     async fn next(&mut self) -> Value {
         let line = tokio::time::timeout(Duration::from_secs(20), self.lines.next_line()).await.expect("a message in time");
-        serde_json::from_str(&line.unwrap().expect("the plugin closed the connection")).unwrap()
+        let m: Value = serde_json::from_str(&line.unwrap().expect("the plugin closed the connection")).unwrap();
+        if m.get("id").is_none() {
+            if let Some(method) = m["method"].as_str() {
+                self.notified.push(method.to_string());
+            }
+        }
+        m
     }
 
     async fn ask(&mut self, id: i64, method: &str, params: Value) -> Value {
@@ -210,6 +218,11 @@ async fn fake_stream(subscribed: Arc<Mutex<Vec<Value>>>) -> String {
                                 p.extend(i32::to_be_bytes(x));
                             }
                             p.resize(184, 0);
+                            // Depth: the best bid 1502.25 × 40, the best ask 1502.75 × 25.
+                            p[64..68].copy_from_slice(&40i32.to_be_bytes());
+                            p[68..72].copy_from_slice(&150_225i32.to_be_bytes());
+                            p[124..128].copy_from_slice(&25i32.to_be_bytes());
+                            p[128..132].copy_from_slice(&150_275i32.to_be_bytes());
                             let mut frame = 1u16.to_be_bytes().to_vec();
                             frame.extend((p.len() as u16).to_be_bytes());
                             frame.extend(p);
@@ -244,6 +257,8 @@ async fn logs_in_lists_fetches_history_and_streams() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(found, json!("NSE:RELIANCE"));
+    // The list loaded: the app is told its symbols can be read (upstream #423).
+    assert!(app.notified.iter().any(|m| m == "data.symbolInfoChanged"), "{:?}", app.notified);
 
     app.send(json!({"jsonrpc":"2.0","method":"plugin.configure","params":{"settings":{
         "apiKey": KEY, "apiSecret": SECRET, "userId": "AB1234", "password": "pw", "totpSecret": TOTP }}}))
@@ -286,6 +301,11 @@ async fn logs_in_lists_fetches_history_and_streams() {
     };
     assert_eq!((quote["ticker"].as_str(), quote["price"].as_f64(), quote["prevClose"].as_f64()), (Some("NSE:RELIANCE"), Some(1502.5), Some(1480.0)));
     assert_eq!(quote["day"][1].as_f64(), Some(1490.0));
+    // specs/upstream-sync.md REQ-UPS-003.A3: full mode's best bid and ask.
+    assert_eq!(
+        (quote["bid"].as_f64(), quote["ask"].as_f64(), quote["bidSize"].as_f64(), quote["askSize"].as_f64()),
+        (Some(1502.25), Some(1502.75), Some(40.0), Some(25.0))
+    );
     let subs = subscribed.lock().unwrap().clone();
     assert_eq!(subs, [json!({"a":"subscribe","v":[738561]}), json!({"a":"mode","v":["full",[738561]]})]);
 }

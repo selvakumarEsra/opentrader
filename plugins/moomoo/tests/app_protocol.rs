@@ -113,6 +113,18 @@ async fn fake_opend_seen(pem: Option<String>, seen: Option<tokio::sync::mpsc::Un
                             "klList":[k("2025-05-09 04:01:00", 1.0), k("2025-05-09 09:32:00", 2.0), k("2025-05-09 20:00:00", 3.0)]}))
                     }
                     3202 => ok(json!({"staticInfoList":[{"basic":{"security":{"market":11,"code":"AAPL"},"id":"1","lotSize":1,"secType":3,"name":"Apple Inc.","listTime":""}}]})),
+                    3001 if req["c2s"]["subTypeList"] == json!([2]) => {
+                        // An order book subscription: one push of AAPL's best levels.
+                        let book = json!({"security":{"market":11,"code":"AAPL"},
+                            "orderBookBidList":[{"price":200.4,"volume":"300","orederCount":2}],
+                            "orderBookAskList":[{"price":200.6,"volume":"120","orederCount":1}]});
+                        out.extend(encode(3001, f.serial, &ok(json!({}))));
+                        if req["c2s"]["isSubOrUnSub"] == true {
+                            out.extend(encode(3013, 0, &ok(book)));
+                        }
+                        sock.write_all(&out).await.unwrap();
+                        continue;
+                    }
                     3001 => {
                         let kl = json!({"rehabType":1,"klType":1,"security":{"market":11,"code":"AAPL"},
                             "klList":[{"time":"2025-05-09 10:00:00","isBlank":false,"openPrice":200,"highPrice":201,"lowPrice":199,"closePrice":200.5,"volume":"900"}]});
@@ -201,6 +213,35 @@ async fn a_subscription_streams_quotes_and_symbol_info_names_the_stock() {
     assert_eq!((quote["ticker"].as_str(), quote["price"].as_f64(), quote["prevClose"].as_f64()), (Some("US:AAPL"), Some(200.5), Some(196.0)));
     assert_eq!(quote["day"][1].as_f64(), Some(198.0));
     assert_eq!(quote["minute"][4].as_f64(), Some(200.5));
+}
+
+// specs/upstream-sync.md REQ-UPS-003.A3: the order book's best bid and ask reach the quotes.
+#[tokio::test]
+async fn the_order_book_gives_the_quotes_their_bid_and_ask() {
+    let mut app = FakeApp::start(fake_opend().await).await;
+    ask_until_connected(&mut app, "data.symbolInfo", json!({"ticker":"US:AAPL"})).await;
+    app.send(json!({"jsonrpc":"2.0","method":"data.subscribe","params":{"tickers":["US:AAPL"]}})).await;
+    let quote = loop {
+        let m = app.next().await;
+        if m["method"] == "data.quote" && m["params"].get("bid").is_some() {
+            break m["params"].clone();
+        }
+    };
+    assert_eq!((quote["bid"].as_f64(), quote["bidSize"].as_f64(), quote["ask"].as_f64(), quote["askSize"].as_f64()), (Some(200.4), Some(300.0), Some(200.6), Some(120.0)));
+    assert_eq!(quote["price"].as_f64(), Some(200.5));
+}
+
+// Upstream #423: once OpenD is reached, the app is told the plugin's symbols can be read.
+#[tokio::test]
+async fn reaching_opend_tells_the_app_its_symbols_can_be_read() {
+    let mut app = FakeApp::start(fake_opend().await).await;
+    loop {
+        let m = app.next().await;
+        if m["method"] == "data.symbolInfoChanged" {
+            assert_eq!(m["params"], json!({}));
+            break;
+        }
+    }
 }
 
 #[tokio::test]

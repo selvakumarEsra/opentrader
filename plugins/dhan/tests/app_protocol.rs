@@ -18,6 +18,8 @@ const TOTP: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 struct FakeApp {
     lines: Lines<BufReader<OwnedReadHalf>>,
     write: OwnedWriteHalf,
+    /// The notifications the plugin sent, by method, in order.
+    notified: Vec<String>,
 }
 
 impl FakeApp {
@@ -30,7 +32,7 @@ impl FakeApp {
         tokio::spawn(async move { opentrader_plugin_kit::feed::run(&addr, "dhan", "tok", opentrader_dhan::Dhan::new(urls)).await });
         let (sock, _) = app.accept().await.unwrap();
         let (read, write) = sock.into_split();
-        let mut me = FakeApp { lines: BufReader::new(read).lines(), write };
+        let mut me = FakeApp { lines: BufReader::new(read).lines(), write, notified: Vec::new() };
         let hello = me.next().await;
         assert_eq!(hello["method"], "hello");
         me.send(json!({"jsonrpc":"2.0","id":1,"result":{"app":"OpenTrader","api":2}})).await;
@@ -43,7 +45,13 @@ impl FakeApp {
 
     async fn next(&mut self) -> Value {
         let line = tokio::time::timeout(Duration::from_secs(20), self.lines.next_line()).await.expect("a message in time");
-        serde_json::from_str(&line.unwrap().expect("the plugin closed the connection")).unwrap()
+        let m: Value = serde_json::from_str(&line.unwrap().expect("the plugin closed the connection")).unwrap();
+        if m.get("id").is_none() {
+            if let Some(method) = m["method"].as_str() {
+                self.notified.push(method.to_string());
+            }
+        }
+        m
     }
 
     async fn ask(&mut self, id: i64, method: &str, params: Value) -> Value {
@@ -162,9 +170,10 @@ async fn fake_dhan(seen: Arc<Mutex<Seen>>) -> String {
     base
 }
 
-fn le_quote(segment: u8, id: i32, price: f32, ltt: i32) -> Vec<u8> {
-    let mut p = vec![4u8];
-    p.extend(50u16.to_le_bytes());
+/// A full packet (code 8): the quote's fields and the depth, its best bid 1502.25 × 40 and ask 1502.75 × 25.
+fn le_full(segment: u8, id: i32, price: f32, ltt: i32) -> Vec<u8> {
+    let mut p = vec![8u8];
+    p.extend(162u16.to_le_bytes());
     p.push(segment);
     p.extend(id.to_le_bytes());
     p.extend(price.to_le_bytes());
@@ -172,16 +181,22 @@ fn le_quote(segment: u8, id: i32, price: f32, ltt: i32) -> Vec<u8> {
     p.extend(ltt.to_le_bytes());
     p.extend(price.to_le_bytes());
     p.extend(99_999i32.to_le_bytes());
-    p.extend(0i32.to_le_bytes());
-    p.extend(0i32.to_le_bytes());
+    p.extend([0u8; 20]);
     for v in [1490.0f32, 0.0, 1510.0, 1485.0] {
         p.extend(v.to_le_bytes());
     }
+    p.extend(40i32.to_le_bytes());
+    p.extend(25i32.to_le_bytes());
+    p.extend(3i16.to_le_bytes());
+    p.extend(2i16.to_le_bytes());
+    p.extend(1502.25f32.to_le_bytes());
+    p.extend(1502.75f32.to_le_bytes());
+    p.resize(162, 0);
     p
 }
 
 #[allow(clippy::result_large_err)]
-/// A fake Dhan feed: checks the token, then answers a quote subscription with a prev-close and a quote packet.
+/// A fake Dhan feed: checks the token, then answers a full subscription with a prev-close and a full packet.
 async fn fake_feed(subscribed: Arc<Mutex<Vec<Value>>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -200,7 +215,7 @@ async fn fake_feed(subscribed: Arc<Mutex<Vec<Value>>>) -> String {
                     if let Message::Text(t) = msg {
                         let v: Value = serde_json::from_str(&t).unwrap();
                         subscribed.lock().unwrap().push(v.clone());
-                        if v["RequestCode"] == 17 {
+                        if v["RequestCode"] == 21 {
                             let mut prev = vec![6u8];
                             prev.extend(16u16.to_le_bytes());
                             prev.push(1);
@@ -209,7 +224,7 @@ async fn fake_feed(subscribed: Arc<Mutex<Vec<Value>>>) -> String {
                             prev.extend(0i32.to_le_bytes());
                             ws.send(Message::binary(prev)).await.unwrap();
                             let now = chrono::Utc::now().timestamp() as i32;
-                            ws.send(Message::binary(le_quote(1, 2885, 1502.5, now))).await.unwrap();
+                            ws.send(Message::binary(le_full(1, 2885, 1502.5, now))).await.unwrap();
                         }
                     }
                 }
@@ -243,6 +258,8 @@ async fn makes_a_token_lists_fetches_history_and_streams() {
         {"ticker":"NSE:RELIANCE","description":"RELIANCE INDUSTRIES LTD","type":"stock"},
         {"ticker":"BSE:RELIANCE","description":"RELIANCE INDUSTRIES LTD.","type":"stock"}
     ]));
+    // The list loaded once logged in: the app is told its symbols can be read (upstream #423).
+    assert!(app.notified.iter().any(|m| m == "data.symbolInfoChanged"), "{:?}", app.notified);
     let info = app.ask(70, "data.symbolInfo", json!({"ticker":"NSE:NIFTY"})).await;
     assert_eq!((info["result"]["type"].as_str(), info["result"]["description"].as_str()), (Some("index"), Some("Nifty 50")));
     assert_eq!(info["result"]["intervals"], json!(["1", "5", "15", "60", "1D"]));
@@ -269,5 +286,10 @@ async fn makes_a_token_lists_fetches_history_and_streams() {
     assert_eq!((quote["ticker"].as_str(), quote["price"].as_f64(), quote["prevClose"].as_f64()), (Some("NSE:RELIANCE"), Some(1502.5), Some(1480.0)));
     assert_eq!((quote["day"][1].as_f64(), quote["day"][2].as_f64(), quote["day"][5].as_f64()), (Some(1490.0), Some(1510.0), Some(99_999.0)));
     let subs = subscribed.lock().unwrap().clone();
-    assert_eq!(subs, [json!({"RequestCode":17,"InstrumentCount":1,"InstrumentList":[{"ExchangeSegment":"NSE_EQ","SecurityId":"2885"}]})]);
+    // specs/upstream-sync.md REQ-UPS-003.A3: full mode, whose depth gives the bid and ask.
+    assert_eq!(
+        (quote["bid"].as_f64(), quote["ask"].as_f64(), quote["bidSize"].as_f64(), quote["askSize"].as_f64()),
+        (Some(1502.25), Some(1502.75), Some(40.0), Some(25.0))
+    );
+    assert_eq!(subs, [json!({"RequestCode":21,"InstrumentCount":1,"InstrumentList":[{"ExchangeSegment":"NSE_EQ","SecurityId":"2885"}]})]);
 }
