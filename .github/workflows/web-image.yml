@@ -86,12 +86,10 @@ jobs:
 
       - name: Build the web frontend
         working-directory: opentrader
+        # The heap the build needs (6 GiB) is set by the build:web script itself, on every platform (REQ-WEBB-017).
+        # The web build's switches (src/data/alerts-available.ts, REQ-WEBB-019): community, sync and alerts stay
+        # off until their hub modules serve them; turning one on is setting it to 1 in an `env:` here.
         run: npm run build:web
-        env:
-          # The web build's switches (src/data/alerts-available.ts, REQ-WEBB-019): community, sync and alerts stay
-          # off until their hub modules serve them; turning one on is setting it to 1 here.
-          # Ran out of the default heap with the indicator library's live runs, as the desktop build (#258).
-          NODE_OPTIONS: --max-old-space-size=6144
 
       - name: Upload dist-web
         uses: actions/upload-artifact@v7

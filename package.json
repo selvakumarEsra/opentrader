@@ -11,7 +11,7 @@
     "build": "vite build",
     "serve": "vite preview",
     "dev:web": "vite --mode web",
-    "build:web": "vite build --mode web",
+    "build:web": "node --max-old-space-size=6144 node_modules/vite/bin/vite.js build --mode web",
     "dev:community": "vite --mode community",
     "build:community": "vite build --mode community",
     "tauri": "tauri",

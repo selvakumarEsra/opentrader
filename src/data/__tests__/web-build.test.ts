@@ -16,6 +16,7 @@ import communityApi from "../community/api.ts?raw";
 import webImage from "../../../.github/workflows/web-image.yml?raw";
 import releaseYml from "../../../.github/workflows/release.yml?raw";
 import dockerfile from "../../../src-tauri/crates/server/Dockerfile?raw";
+import packageJson from "../../../package.json";
 
 describe("REQ-WEBB-019 the web build's switches", () => {
   it("A1/A2: off in the web build unless set to 1, each on its own", () => {
@@ -155,5 +156,14 @@ describe("REQ-WEBB-017 each fork release publishes the web image under its exact
   it("A3: a failed image leaves the release a draft", () => {
     expect(release).toMatch(/publish:\n\s+needs: \[[^\]]*web-image\]/);
     expect(release).toContain("(needs['web-image'].result == 'success' || needs['web-image'].result == 'skipped')");
+  });
+});
+
+describe("REQ-WEBB-017 the web build has the heap it needs wherever it runs", () => {
+  it("A4: build:web sets Node's heap itself, with no shell syntax, and the image workflow runs it", () => {
+    const script = (packageJson as { scripts: Record<string, string> }).scripts["build:web"];
+    expect(script).toMatch(/^node --max-old-space-size=\d{4,} node_modules\/vite\/bin\/vite\.js build --mode web$/);
+    expect(Number(/--max-old-space-size=(\d+)/.exec(script)![1])).toBeGreaterThanOrEqual(6144);
+    expect(webImage).toMatch(/run: npm run build:web/);
   });
 });
