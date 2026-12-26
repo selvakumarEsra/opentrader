@@ -10,6 +10,8 @@ mod commands;
 mod deep_link;
 mod host;
 mod hub;
+#[cfg(test)]
+mod hub_e2e;
 mod hub_live;
 mod hub_market;
 mod hub_screener;

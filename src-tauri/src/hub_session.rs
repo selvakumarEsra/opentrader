@@ -497,6 +497,12 @@ fn hub() -> Option<&'static Arc<Hub>> {
     HUB.get()
 }
 
+/// The app's hub in a test without the app (hub_e2e.rs): set once.
+#[cfg(test)]
+pub(crate) fn install_for_tests(h: Arc<Hub>) {
+    let _ = HUB.set(h);
+}
+
 /// Whether the app is signed in to the hub at `address`.
 pub fn signed_in_to(address: &str) -> bool {
     hub().is_some_and(|h| h.signed_in_to(address))
