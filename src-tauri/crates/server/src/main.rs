@@ -11,6 +11,9 @@
  *                               whose WebSocket cannot open (see poll.rs).
  *   GET  /api/ticker-icon/<url> ticker logos (the token stays here).
  *   GET  /api/health
+ *   /hub-auth/…, /auth/callback, /hub/…  the visitor's sign-in to the owner's
+ *                               market data hub and the hub calls made with
+ *                               it (hub_auth.rs, specs/hub-sign-in.md)
  *
  * Each browser tab is a client: it names itself (`x-opentrader-client`
  * header, `?client=` on the WebSocket), which takes the place of the desktop
@@ -30,8 +33,11 @@
  *   OPENTRADER_RATE_BURST      burst of API calls per IP (120)
  *   OPENTRADER_MAX_CLIENTS     visitors connected at once (500; 0 = no limit)
  *   OPENTRADER_MAX_LIVE_SYMBOLS distinct symbols streamed for all visitors (2000; 0 = no limit)
+ *   OPENTRADER_HUB_URL         the market data hub's public origin: hub sign-in (hub_auth.rs)
+ *   OPENTRADER_OAUTH_CLIENT_ID the hub client of this server (opentrader-web)
  */
 mod clients;
+mod hub_auth;
 mod invoke;
 mod limits;
 mod poll;
@@ -71,6 +77,10 @@ pub struct AppState {
     pub polls: poll::Sessions,
     /// Public server limits (see limits.rs).
     pub limits: limits::Limits,
+    /// The visitors' hub sessions (hub_auth.rs): `hub.send(headers, …)` calls the hub with the visitor's token.
+    /// None without OPENTRADER_HUB_URL.
+    #[allow(dead_code)] // for the routes that call the hub for a visitor
+    pub hub: Option<Arc<hub_auth::HubAuth>>,
 }
 
 type Shared = Arc<AppState>;
@@ -94,6 +104,7 @@ async fn main() {
     // The server's own gateway token is kept with its caches.
     let live = opentrader_core::start(&host_ref, &provider, opentrader_core::data::cache_root().join("gateway-install.json"));
 
+    let hub = hub_auth::HubAuth::from_env(origins.clone());
     let state = Arc::new(AppState {
         provider,
         live,
@@ -103,6 +114,7 @@ async fn main() {
         origins: origins.clone(),
         polls: poll::Sessions::default(),
         limits: limits::Limits::from_env(),
+        hub: hub.clone(),
     });
 
     let cors = match &origins {
@@ -127,6 +139,10 @@ async fn main() {
         .route("/api/ticker-icon/{*encoded}", get(icon))
         .with_state(state)
         .layer(cors);
+    // Same-origin only: the page's hub sign-in and its hub calls, with the session cookie.
+    if let Some(hub) = &hub {
+        app = app.merge(hub.router());
+    }
     if let Ok(dir) = std::env::var("OPENTRADER_STATIC_DIR") {
         let dir = std::path::Path::new(&dir);
         // Hashed build assets never change under their name: cached for good.

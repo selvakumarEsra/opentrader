@@ -18,3 +18,5 @@ tokio = { version = "1.52.3", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = "0.3"
+# The hub calls made for a visitor (hub_auth.rs); features come with opentrader-core's.
+reqwest = { version = "0.12", default-features = false }
