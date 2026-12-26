@@ -7,6 +7,7 @@ import {
   filterConfig,
   filterOffered,
   filterOptions,
+  marketFilters,
   type CheckboxFilter,
   type ConditionFilter,
   type Filter,
@@ -133,4 +134,21 @@ describe("REQ-SCREEN-MKT-006: the filters offer the chosen market's own choices"
   it("REQ-SCREEN-MKT-006.A3 switching to India clears the S&P 500 value and keeps Price ≥ 100, in INR", reqScreenMkt006A3);
   it("REQ-SCREEN-MKT-006.A4 a saved India screen reopens with its India filter values", reqScreenMkt006A4);
   it("REQ-SCREEN-MKT-006 a value the market shown lacks (its plugin off) is not applied, nor lost", aValueTheShownMarketLacksIsNotApplied);
+});
+
+/** REQ-UPS-019: upstream's fields of the US gateway table are the USA market's filters only, and a USA screen does
+ *  not gain them as empty filters. */
+describe("REQ-UPS-019 US-only screener fields", () => {
+  const usOnly = ["PriceAvgVolume", "ChangeFromOpenAbs", "Listing", "IPOOfferDate", "Macd", "AltmanZScore"];
+  it("REQ-UPS-019.A1 India and a plugin's USA do not offer them as filters", () => {
+    for (const id of usOnly) {
+      expect(filterOffered(def(id), "IN")).toBe(false);
+      expect(filterOffered(def(id), "US-plugin")).toBe(false);
+    }
+  });
+  it("REQ-UPS-019.A2 the USA offers them, and adds none of them to a screen", () => {
+    for (const id of usOnly) expect(filterOffered(def(id), "US")).toBe(true);
+    const { filters } = marketFilters([], "US");
+    expect(filters.filter((f) => usOnly.includes(f.left.id))).toEqual([]);
+  });
 });

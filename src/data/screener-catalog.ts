@@ -1180,6 +1180,32 @@ export function columnForType(def: ColumnDef, type: ScreenerType): boolean {
   return def.category === "marketData" || def.category === "technicals" || ETF_EXTRA.has(def.id);
 }
 
+/** The fields upstream computes from the US gateway's table alone (#415, #218): their filters are the USA market's,
+ *  not India's nor a plugin's (their tables have none of them), and a USA screen gets no empty filter of them
+ *  (REQ-UPS-019). The columns follow the data, as every column does. */
+const US_TABLE_ONLY = new Set([
+  "SymbolType", "TotalSharesOutstanding", "SharesFloat", "FloatShares", "Country", "IPOOfferDate", "IPODealAmount",
+  "IPOOfferPrice", "IPOOfferPricePerformance", "Listing", "ChangeFromOpenAbs", "NewHighSimplified",
+  "NewLowSimplified", "LastTradeTime", "PriceAvgVolume", "Macd", "AverageDirectionalIndex",
+  "DirectionalMovementIndex", "Aroon", "BollingerBands", "BBPower", "ChaikinMoneyFlow", "DonchianChannels",
+  "HullMovingAverage", "IchimokuCloud", "KeltnerChannels", "MoneyFlow", "PivotClassic", "PivotFibonacci",
+  "PivotWoodie", "PivotCamarilla", "PivotDemark", "Psar", "RateOfChange", "StochasticRsi", "UltimateOscillator",
+  "VolumeWeightedAveragePrice", "VolumeWeightedMovingAverage", "WilliamsPercentRange", "CashNEquivalents", "Goodwill",
+  "LTDebt", "STDebt", "ResearchNDevelopment", "TotalCurrentLiabilities", "NetIncomeFromContinuingOperations",
+  "NetRevenue", "NetRevenueAfterProvision", "EvToFreeCashFlow", "EvToGrossProfit", "PriceToNetWorkingCapital",
+  "EarningsYield", "FreeCashFlowGrowth", "GrossProfitGrowth", "NetIncomeGrowth", "TotalAssetsGrowth", "CapexGrowth",
+  "AltmanZScore", "CashRatio", "DebtToEbitda", "DebtToRevenueRatio", "EquityToAsset", "EBITDAMargin",
+  "EffectiveInterestRateOnDebt", "FixedAssetsTurnover", "FScore", "GrahamsNumber", "EbitdaPerEmployee",
+  "FreeCashFlowPerEmployee", "NetIncomePerEmployee", "OperatingIncomePerEmployee", "ResearchNDevelopmentPerEmployee",
+  "TotalAssetsPerEmployee", "TotalDebtPerEmployee", "ReturnOnCapitalEmployed", "DebtToAssets",
+  "ReturnOnTangibleEquity", "ReturnOnTangibleAssets", "ReturnOnTotalCapital", "AssetsTurnover", "InventoryTurnover",
+  "ReceivablesTurnover", "CashDividendCoverageRatio", "InterestCoverage", "NetDebtToEbitda", "EbitdaInterestCoverage",
+  "EbitdaLessCapexInterestCoverage", "TotalDebtToCapital", "BuybackYield", "SloanRatio", "SharesBuyback",
+  "SustainableGrowthRate", "ReturnOnCommonEquity", "ROEAdjustedToBook", "TobinsQ", "NCAVPS", "TangibleBookPerShare",
+  "WorkingCapitalPerShare", "CapExPerShare", "ZmijewskiScore", "DividendsPaid",
+]);
+for (const d of COLUMNS) if (US_TABLE_ONLY.has(d.id)) d.markets ??= ["US"];
+
 export const COLUMN_BY_ID: Record<string, ColumnDef> = Object.fromEntries(COLUMNS.map((c) => [c.id, c]));
 
 /** The sticky first column (the reference app `TickerUniversal`). Sorting by it sends `name`. */
@@ -1282,9 +1308,9 @@ export function filterOptions(def: ColumnDef, market: FilterMarket): [value: str
 }
 
 /** The filter belongs to a market's own list of filters: shown there before its rows carry the field (the hub's
- *  India reference, REQ-SCREEN-MKT-007 to 010). */
+ *  India reference, REQ-SCREEN-MKT-007 to 010). The USA's US-only fields follow its table instead (REQ-UPS-019). */
 export function marketOwnFilter(def: ColumnDef, market: FilterMarket): boolean {
-  return !!def.marketFilter?.[market] || (def.markets?.length === 1 && def.markets[0] === market);
+  return !!def.marketFilter?.[market] || (market !== "US" && def.markets?.length === 1 && def.markets[0] === market);
 }
 
 /** A filter's value holds in a market: the market offers the filter with the same kind of choice, and each checked
@@ -1301,7 +1327,8 @@ export function filterHolds(f: Filter, market: FilterMarket): boolean {
 
 /** A screen's filters fitted to a market: a filter whose value the market does not have is emptied (its kind of
  *  choice becomes the market's); `cleared` lists the ids of those that held a value. The filters only this market has
- *  (India's Segment and Instrument) are added, empty, after Index, when the screen lacks them (REQ-SCREEN-MKT-006). */
+ *  (India's Segment and Instrument) are added, empty, after Index, when the screen lacks them (REQ-SCREEN-MKT-006); the
+ *  USA's own fields are not (REQ-UPS-019: a USA screen would gain a hundred empty filters). */
 export function marketFilters(filters: Filter[], market: FilterMarket): { filters: Filter[]; cleared: string[] } {
   const cleared: string[] = [];
   const out = filters.map((f) => {
@@ -1312,7 +1339,7 @@ export function marketFilters(filters: Filter[], market: FilterMarket): { filter
     return { ...e, id: f.id };
   });
   const have = new Set(out.map((f) => f.left.id));
-  const own = COLUMNS.filter((d) => d.markets?.length === 1 && d.markets[0] === market && !have.has(d.id))
+  const own = COLUMNS.filter((d) => market !== "US" && d.markets?.length === 1 && d.markets[0] === market && !have.has(d.id))
     .map((d) => emptyFilter({ id: d.id, params: {} }, market))
     .filter((f): f is Filter => f !== null);
   if (own.length) {
