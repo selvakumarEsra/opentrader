@@ -18,6 +18,8 @@ import { isTauri, openNewWindow } from "./window-bridge";
 import { PAID_ENABLED, initPaid, realtimeActive, realtimeElsewhere } from "../../data/paid/plan";
 import { showPlanDialog } from "../paid/PlanDialog";
 import { dataBadge, servedByPlugin } from "./data-source-badge";
+import { hubTier, initHubTier, isHubSymbol } from "../../data/hub/live";
+import { maybeShowHubLiveNotice, showHubLiveNotice } from "../hub/hub-live-notice";
 
 /** The web version (`vite --mode web`): its title bar links to the desktop app. */
 const WEB_BUILD = import.meta.env.MODE === "web";
@@ -48,18 +50,30 @@ export function TabPanelActions(props: Props) {
   }, { defer: true }));
   const paid = PAID_ENABLED && isTauri();
   onMount(initPaid);
+  onMount(initHubTier);
+  // The focused chart's hub tier when its symbol is the hub's (specs/hub-live-stream.md REQ-HLS-005), else null.
+  const hub = () => {
+    const s = props.chartSymbol?.();
+    return isHubSymbol(s) && !servedByPlugin(s) ? hubTier() : null;
+  };
+  const hubPolled = () => hub() === "polled";
+  // A chart on a hub symbol without real-time: the hub admin notice, when due (REQ-HLS-006).
+  createEffect(on(() => hub() !== null && props.chartSymbol?.(), (s) => { if (s) maybeShowHubLiveNotice(); }));
   const badge = () =>
-    dataBadge({ plugin: servedByPlugin(props.chartSymbol?.()), paid, realtimeActive: realtimeActive(), realtimeElsewhere: realtimeElsewhere() });
+    dataBadge({ plugin: servedByPlugin(props.chartSymbol?.()), paid, realtimeActive: realtimeActive(), realtimeElsewhere: realtimeElsewhere(), hub: hub() });
 
   return (
     <div class="tab-panel-actions">
       {/* Market data delay notice (the gateway serves 15-minute delayed data);
           with the paid tier (#252), the plan's state, which opens its dialog. */}
+      {/* A hub symbol: its tier (none while the first real-time session is made); polled, it opens the hub admin
+          notice instead of the plan dialog (specs/hub-live-stream.md). */}
+      <Show when={badge().label}>
       <Show
-        when={paid}
+        when={hubPolled() || (paid && hub() === null)}
         fallback={
           <Tooltip text={badge().tip} side="bottom">
-            <span class="data-delay-badge" data-qa-id="data-delay-badge">{badge().label}</span>
+            <span class="data-delay-badge" classList={{ "is-realtime": badge().realtime }} data-qa-id="data-delay-badge">{badge().label}</span>
           </Tooltip>
         }
       >
@@ -69,11 +83,12 @@ export function TabPanelActions(props: Props) {
             class="data-delay-badge is-button"
             classList={{ "is-realtime": badge().realtime }}
             data-qa-id="data-delay-badge"
-            onClick={() => showPlanDialog()}
+            onClick={() => (hubPolled() ? showHubLiveNotice() : showPlanDialog())}
           >
             {badge().label}
           </button>
         </Tooltip>
+      </Show>
       </Show>
       {/* Web version: where to get the desktop app (the desktop shows its window
           controls in this place). */}
