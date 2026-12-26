@@ -211,7 +211,6 @@ function ThemesBrowser(props: { host: ThemesScreenProps; themes: Themes }) {
   const openBasket = (g: ThemeGroup) => {
     const formula = basketFormula(props.themes, g, filter());
     if (!formula) return;
-    trackScreenAction("themes", "basket_opened", { kind: g.kind });
     void toFullSymbol(formula).then(props.host.onOpenChart, () => {});
   };
   const typed = (text: string): number | null => {
