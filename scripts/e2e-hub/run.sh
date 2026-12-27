@@ -18,6 +18,9 @@
 #   E2E_HUB_DATA     seed (default): the checks of the stack's seed values; real: the stack holds real data
 #                    (market-data-hub deploy/tests/e2e/dhan-batch.sh with DHAN_BATCH_KEEP=1), so the seed-only values
 #                    (the seeded quote, INFY's correction time, the closed XYZ, the Muhurat row) are checked by shape
+#   E2E_FUNDAMENTALS_SOURCE  the owner's hub ClickHouse container whose fundamentals rows are copied, read only, into
+#                    the stack for the company page's checks (default market-data-clickhouse-1; absent: skipped)
+#   E2E_FUNDAMENTALS_SEED=0  do not copy them
 #   OT_GATEWAY_TOKEN the OpenTrader gateway's token: US listings checked too (the web server's against the real gateway,
 #                    and the desktop crate's gated test). Passed through the environment only; cargo never sees it
 #                    under the name build.rs would compile in.
@@ -65,6 +68,16 @@ else
   log "hub stack up ($HUB)"
   bash "$HUB/deploy/tests/e2e/stack.sh" up
 fi
+# Real companies' fundamentals for the company page's checks (seed-fundamentals.sh): copied read-only from the owner's
+# hub ClickHouse when it is on this computer (E2E_FUNDAMENTALS_SOURCE); else those checks use the seed's RELIANCE.
+export E2E_FUNDAMENTALS=0
+if [[ ${E2E_FUNDAMENTALS_SEED:-1} == 1 ]]; then
+  if PG_BIN=${PG_BIN:-/Library/PostgreSQL/18/bin} bash "$FORK/scripts/e2e-hub/seed-fundamentals.sh" http://127.0.0.1:25123 "postgres://mdh:mdh@127.0.0.1:25432/mdh?sslmode=disable"; then
+    E2E_FUNDAMENTALS=1
+  else
+    log "fundamentals: SKIPPED the real companies (no source ClickHouse); the seed's NSE:RELIANCE is checked instead"
+  fi
+fi
 # RELIANCE's instrument token on the stack (the seed's 2885, Dhan's real 200002885): the subject the NATS checks publish on
 RELIANCE_TOKEN=$(curl -sf http://127.0.0.1:25123/ --data-binary "SELECT instrument_token FROM ohlcv_in.instruments_latest WHERE exchange = 'NSE' AND tradingsymbol = 'RELIANCE'" || true)
 export E2E_RELIANCE_TOKEN=${RELIANCE_TOKEN:-2885}
@@ -78,7 +91,9 @@ if [[ -f $WORK/desktop-user.json ]]; then
   user=$(node -p "require('$WORK/desktop-user.json').email")
   pass=$(node -p "require('$WORK/desktop-user.json').password")
   (cd "$FORK/src-tauri" && OPENTRADER_E2E_HUB=http://127.0.0.1:25088 OPENTRADER_E2E_USER=$user OPENTRADER_E2E_PASSWORD=$pass \
-    OPENTRADER_E2E_NATS=127.0.0.1:25422 OPENTRADER_E2E_DATA=$E2E_HUB_DATA OPENTRADER_E2E_RELIANCE_TOKEN=$E2E_RELIANCE_TOKEN env -u OPENTRADER_GATEWAY_TOKEN cargo test --lib hub_e2e -- --ignored --nocapture) || status=1
+    OPENTRADER_E2E_NATS=127.0.0.1:25422 OPENTRADER_E2E_DATA=$E2E_HUB_DATA OPENTRADER_E2E_RELIANCE_TOKEN=$E2E_RELIANCE_TOKEN \
+    OPENTRADER_E2E_OWNER=admin@e2e.test OPENTRADER_E2E_OWNER_PASSWORD=admin-password-e2e-22 \
+    OPENTRADER_E2E_COMPANY=$([[ $E2E_FUNDAMENTALS == 1 ]] && echo NSE:ABB || echo NSE:RELIANCE) env -u OPENTRADER_GATEWAY_TOKEN cargo test --lib hub_e2e -- --ignored --nocapture) || status=1
 else
   log "desktop: skipped (the web run made no user)"; status=1
 fi

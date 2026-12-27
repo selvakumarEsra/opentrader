@@ -472,7 +472,8 @@ fn shape_info(r: &HubRoute, w: WireTicker) -> TickerInfo {
         description: None,
         homepage_url: None,
         total_employees: None,
-        market_cap: positive(w.market_cap),
+        // ₹ crore on the hub (its stored value, owner token only); the currency's units here, as the desktop's.
+        market_cap: positive(w.market_cap).map(|crore| crore * 1e7),
         figi: None,
         symbol_type: w.r#type.clone(),
         security_type: w.r#type,
@@ -574,6 +575,9 @@ mod tests {
         let i = shape_info(&m.route("NSE:RELIANCE").unwrap(), w);
         assert_eq!((i.sector.as_deref(), i.industry.as_deref(), i.isin.as_deref()), (Some("Oil Gas & Consumable Fuels"), Some("Refineries"), Some("INE002A01018")));
         assert_eq!((i.shares_outstanding, i.market_cap, i.country.as_deref()), (Some(13_532_000_000.0), None, Some("IN")));
+        // the owner's token: ₹ crore on the hub, rupees here (docs/hub-api-audit.md)
+        let w: WireTicker = serde_json::from_str(r#"{"name":"RELIANCE INDUSTRIES LTD","marketCap":1900000}"#).unwrap();
+        assert_eq!(shape_info(&m.route("NSE:RELIANCE").unwrap(), w).market_cap, Some(1.9e13));
         let w: WireTicker = serde_json::from_str(r#"{"name":"X","sector":" ","industry":null}"#).unwrap();
         let i = shape_info(&m.route("NSE:X").unwrap(), w);
         assert_eq!((i.sector, i.industry, i.isin), (None, None, None));

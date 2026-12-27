@@ -46,3 +46,11 @@ gateway: run with `GUIDE_GATEWAY_TOKEN` (given to the web server only, never wri
 desktop app. Without them those screens stay empty.
 
 Adding a screenshot: add its entry to the hub's `screenshots.json` and the guide page, then a recipe here.
+
+## The company page in the browser
+
+`check-company.mjs` (like `check-india.mjs`) drives the company page in headless Chrome: `env.mjs` started with
+`GUIDE_OWNER_SESSION=1` also signs the stack's admin (the hub's fundamentals owner) in, and the stack holds real
+companies' rows (`scripts/e2e-hub/seed-fundamentals.sh`). The owner opens NSE:ABB from Markets and an India row of the
+Screener; Summary, Profit & Loss, Balance Sheet and Quarters are compared with the stack's ClickHouse, and the
+Consolidated / Standalone switch; a user who is not the owner sees the not-available states.

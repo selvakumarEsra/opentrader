@@ -546,6 +546,39 @@ async function main() {
     w.ws.close();
   }
 
+  // The company page's owner-only reads through the server's hub relay (specs/fundamentals-view.md REQ-FUND-VIEW-014):
+  // the stack's admin is its MDH_SCREENER_OWNERS. Real companies' rows are there only when run.sh copied them
+  // (seed-fundamentals.sh, E2E_FUNDAMENTALS=1); else the seed's NSE:RELIANCE rows are checked.
+  area = "fundamentals";
+  {
+    const st = (r) => `${r.status} ${r.text.slice(0, 200)}`;
+    const listing = process.env.E2E_FUNDAMENTALS === "1" ? "NSE:ABB" : "NSE:RELIANCE";
+    const list = await admin.get(`${PORTAL}/api/admin/users?q=${encodeURIComponent(ADMIN_EMAIL)}`);
+    const rows = list.data?.users ?? list.data?.items ?? (Array.isArray(list.data) ? list.data : []);
+    const adminId = rows.find((u) => u.email === ADMIN_EMAIL)?.id;
+    const g = await admin.req("PUT", `${PORTAL}/api/admin/users/${adminId}/app-scopes`, { json: { scopes: ["sync:rw", "stream:rt", "web"] } });
+    check(g.status === 200, "the owner (the stack's admin) may use the browser version", st(g));
+    const O = await webUser({ name: "owner", email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
+    check(O.s.step === "done" && O.s.cookie, "the owner signs in to the web app", O.s.step);
+    const path_ = `/hub/v1/listings/${encodeURIComponent(listing)}/fundamentals/company`;
+    const c = await O.b.api("GET", path_);
+    const want = await chCount(`SELECT count() FROM market_data_hub.fundamentals_financials FINAL WHERE listing_id = dictGet('market_data_hub.listing_by_symbol', 'listing_id', ('XNSE', '${listing.split(":")[1]}'))`);
+    const got = Object.values(c.data?.financials ?? {}).flatMap((b) => Object.values(b)).reduce((n, v) => n + v.length, 0);
+    check(c.status === 200 && c.data?.companies?.length > 0 && got === want && want > 0, `owner: ${listing}'s fundamentals through the relay, every stored value (${want})`, `${st(c)} got ${got}`);
+    check(c.status === 200 && Array.isArray(c.data?.exchanges) && c.data.exchanges[0] === "NSE", `owner: ${listing} lists its exchanges, NSE first`, c.data?.exchanges);
+    const l = await O.b.api("GET", "/hub/v1/fundamentals/companies");
+    check(l.status === 200 && (l.data?.companies ?? []).some((x) => x.listing === listing), "owner: the Markets list through the relay", st(l));
+    const nf = await O.b.api("GET", "/hub/v1/listings/NSE%3AINFY/fundamentals/company");
+    check(nf.status === 404 && nf.data?.error?.code === "not_found", "owner: a company with no rows is the hub's 404 not_found", st(nf));
+    const na = await A.b.api("GET", path_);
+    check(na.status === 404 && na.data?.error?.code === "not_found", "alice (not the owner): the hub's 404 not_found passes through", st(na));
+    const nl = await A.b.api("GET", "/hub/v1/fundamentals/companies");
+    check(nl.status === 404 && nl.data?.error?.code === "not_found", "alice (not the owner): no Markets list", st(nl));
+    const out = await new Browser("nobody").api("GET", path_);
+    check(out.status === 401, "no session: 401, nothing sent to the hub", st(out));
+    check(![c, l].some((r) => r.text.includes("mdh_live_")), "no token in the answers");
+  }
+
   area = "stream";
   {
     check((await upgradeStatus(new Browser("nobody"), "/hub-stream/rt")) === 401, "signed out: 401 before the upgrade");

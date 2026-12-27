@@ -869,8 +869,9 @@ fn shape_info(r: &HubRoute, w: WireTicker) -> TickerInfo {
         description: None,
         homepage_url: None,
         total_employees: None,
-        // Shown only when the hub gives it (the owner's token).
-        market_cap: w.market_cap.filter(|v| v.is_finite() && *v > 0.0),
+        // Shown only when the hub gives it (the owner's token). The hub sends it in ₹ crore (its stored value,
+        // market-data-hub REQ-ISR-004); TickerInfo holds the currency's units, as the US data does.
+        market_cap: w.market_cap.filter(|v| v.is_finite() && *v > 0.0).map(|crore| crore * 1e7),
         figi: None,
         symbol_type: w.r#type.as_deref().map(script_type),
         security_type: w.r#type,
@@ -1257,8 +1258,8 @@ mod tests {
         assert_eq!((i.market_cap, i.root.as_deref(), i.symbol_type.as_deref()), (None, None, Some("stock")));
         let f = shape_info(&hub("https://h", "NFO:NIFTY26DECFUT"), serde_json::from_str(r#"{"name":"NIFTY DEC FUT","type":"future","root":"NIFTY","expiration":"2026-12-29"}"#).unwrap());
         assert_eq!((f.root.as_deref(), f.expiration.as_deref(), f.symbol_type.as_deref()), (Some("NIFTY"), Some("2026-12-29"), Some("futures")));
-        let owner = shape_info(&hub("https://h", "NSE:RELIANCE"), serde_json::from_str(r#"{"marketCap":1.9e13}"#).unwrap());
-        assert_eq!(owner.market_cap, Some(1.9e13), "shown when the hub gives it");
+        let owner = shape_info(&hub("https://h", "NSE:RELIANCE"), serde_json::from_str(r#"{"marketCap":1900000}"#).unwrap());
+        assert_eq!(owner.market_cap, Some(1.9e13), "shown when the hub gives it, ₹ crore to ₹");
     }
 
     // REQ-INHUB-010.A1, A2: a closed listing is its own search line, routes to the hub, and charts daily bars only,

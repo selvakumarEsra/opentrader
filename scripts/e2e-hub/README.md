@@ -18,6 +18,12 @@
    account's copy deleted; the Community through `/api/community` (post, reply, the live room, the hub's 4401); usage
    events landing in ClickHouse `app_events.events`; an admin deleting a user (their web session ends, their post
    shows "deleted user"); sign-out.
+   The company page's owner-only reads (`fundamentals` area, specs/fundamentals-view.md REQ-FUND-VIEW-014): the
+   stack's admin (its `MDH_SCREENER_OWNERS`) reads a company and the Markets list through `/hub/v1/…`, a user who is
+   not the owner gets the hub's 404 `not_found`, no session 401. Before it, `seed-fundamentals.sh` copies a few real
+   companies' rows (NSE:ABB, ADANIPORTS, APOLLOHOSP), read only, from the owner's hub ClickHouse on this computer
+   (`E2E_FUNDAMENTALS_SOURCE`, a Docker container) into the stack, never into this repository; without it the seed's
+   NSE:RELIANCE is checked.
 3. `src-tauri/crates/server/src/india_e2e.rs` (ignored, run with `--ignored` and the server's hub token web.mjs made):
    the hub's search rows, a closed listing's daily bars and the bulk snapshot as the browser version reads them.
 4. `src-tauri/src/hub_e2e.rs` (an ignored test run with `--ignored`): the desktop app's hub client — loopback sign-in

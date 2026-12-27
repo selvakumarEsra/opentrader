@@ -499,6 +499,11 @@ fn hub() -> Option<&'static Arc<Hub>> {
     HUB.get()
 }
 
+/// The app's hub session, for the callers that pass it on (`send_via`).
+pub(crate) fn current() -> Option<&'static Arc<Hub>> {
+    hub()
+}
+
 /// The app's hub in a test without the app (hub_e2e.rs): set once.
 #[cfg(test)]
 pub(crate) fn install_for_tests(h: Arc<Hub>) {
@@ -524,7 +529,12 @@ pub fn has_scope(address: &str, scope: &str) -> bool {
 
 /// A hub request to `address` with the session's token, or `pasted` while signed out (REQ-HSI-008).
 pub async fn send(address: &str, pasted: Option<&str>, build: impl Fn(&str) -> RequestBuilder) -> Result<Response, SendError> {
-    match hub() {
+    send_via(hub().map(|h| &**h), address, pasted, build).await
+}
+
+/// `send` with the given hub session (the app's, or a test's); None: the pasted token alone.
+pub async fn send_via(hub: Option<&Hub>, address: &str, pasted: Option<&str>, build: impl Fn(&str) -> RequestBuilder) -> Result<Response, SendError> {
+    match hub {
         Some(h) => h.send(address, pasted, build).await,
         None => match pasted.filter(|t| !t.is_empty()) {
             Some(t) => build(t).send().await.map_err(|_| SendError::Unreachable),
@@ -712,6 +722,8 @@ mod tests {
             .route("/oauth/revoke", post(revoke))
             .route("/market/v1/tickers", get(market))
             .route("/v1/app-events", post(app_events))
+            .route("/v1/listings/{listing}/fundamentals/company", get(market))
+            .route("/v1/fundamentals/companies", get(market))
             .with_state(s.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -1084,6 +1096,26 @@ mod tests {
         assert_eq!(hub.bearer(&addr, Some("mdh_pasted")).await.as_deref(), Some("mdh_pasted"));
         assert_eq!(hub.bearer(&addr, None).await, None);
         assert!(matches!(hub.send(&addr, None, |t| reqwest::Client::new().get(&addr).bearer_auth(t)).await, Err(SendError::NotConfigured)));
+    }
+
+    // specs/fundamentals-view.md REQ-FUND-VIEW-014.A1: signed in, the company page's calls carry the session's
+    // token, not the pasted one; signed out, the pasted one.
+    #[tokio::test]
+    async fn the_session_token_reads_the_fundamentals() {
+        let (addr, stub) = stub_hub().await;
+        let (hub, _) = hub_with(Arc::new(MemVault::default()));
+        signed_in(&addr, &hub).await;
+        // The stub answers {"ok": true}: not a company, so the read fails as unreadable after the request was made.
+        let e = crate::hub::fetch_via(Some(&hub), &addr, "mdh_pasted", "NSE:ABB").await.unwrap_err();
+        assert_eq!(e.code, "unavailable");
+        let e = crate::hub::fetch_companies_via(Some(&hub), &addr, "mdh_pasted").await.unwrap_err();
+        assert_eq!(e.code, "unavailable");
+        assert_eq!(*stub.market_auth.locked(), ["Bearer mdh_live_access0", "Bearer mdh_live_access0"]);
+        hub.sign_out().await;
+        let e = crate::hub::fetch_via(Some(&hub), &addr, "mdh_pasted", "NSE:ABB").await.unwrap_err();
+        assert_eq!(e.code, "token_rejected");
+        assert_eq!(stub.market_auth.locked().last().map(String::as_str), Some("Bearer mdh_pasted"));
+        assert_eq!(crate::hub::fetch_via(Some(&hub), &addr, "", "NSE:ABB").await.unwrap_err().code, "signed_out");
     }
 
     // specs/usage-events.md REQ-USEC-002.A2: a batch goes with the session's token; with only a pasted token, nothing

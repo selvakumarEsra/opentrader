@@ -83,8 +83,9 @@ export function MainMenu(props: Props) {
       // The other kinds of tab (Script Lab, the screens) are in the tab bar's "+" menu.
       { label: "New tab", icon: "tab-new", hotkey: "Ctrl + T", run: () => props.onAction("new-tab") },
     ];
-    // Markets: the companies with fundamentals in the owner's hub (specs/fundamentals-view.md REQ-FUND-VIEW-011).
-    if (desktop) out.push({ label: "Markets", icon: "main-menu-markets", run: () => props.onAction("markets") });
+    // Markets: the companies with fundamentals in the owner's hub (specs/fundamentals-view.md REQ-FUND-VIEW-011), in
+    // the browser version too (REQ-FUND-VIEW-014).
+    out.push({ label: "Markets", icon: "main-menu-markets", run: () => props.onAction("markets") });
     // Windows are the desktop app's.
     if (desktop) out.push({ label: "New window", icon: "tab-new-window", hotkey: "Ctrl + N", run: () => void openNewWindow() });
     const reopen = props.reopenLabel;
