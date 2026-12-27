@@ -639,9 +639,12 @@ The views get the events the desktop backend sends (`trade-tick`, `chart-aggrega
 the watchlist's Last and Chg%, the chart's header quote and live bar, its Bid and Ask lines (REQ-INHUB-008) and the
 title bar's hub tier (REQ-HLS-005). A closed listing has no live data. The OpenTrader gateway token plays no part for
 an Indian symbol. Not in the browser version: level 1 (the Scalping Desk is desktop only). The Stock Screener's India
-market `hub:IN` is REQ-WEBB-023.
+market `hub:IN` is REQ-WEBB-023. An Indian symbol's reference info (`get_ticker_info`, the Details panel) carries the
+hub's sector, industry, ISIN, shares outstanding and (owner's token) market cap, as the desktop app's does (found
+27/12/2026 against real hub data: the server dropped them and the panel showed "—").
 
 implementations:
+  - src-tauri/crates/server/src/hub_market.rs:shape_info
   - src/web/hub-live.ts:noteSubscription
   - src/web/hub-live.ts:takeSnapshot
   - src/web/hub-live.ts:channelsOf
@@ -656,6 +659,7 @@ verifies:
   - src/web/__tests__/hub-live.test.ts:drops to polling for good when the hub downgrades the session
   - src/web/__tests__/hub-live.test.ts:reads each symbol's snapshot through the server when the bulk snapshots cannot be read
   - src/web/__tests__/hub-live.test.ts:knows which symbols have live data from the hub
+  - src-tauri/crates/server/src/hub_market.rs:req_webb_022_a5_ticker_info_keeps_the_hubs_reference_fields
 
 **Acceptance**
 <!-- id: REQ-WEBB-022.A1 -->
@@ -666,6 +670,8 @@ verifies:
 - With `stream:rt`, the page opens `wss://<app>/hub-stream/rt` and subscribes `bar1m`, `trade` and `quote` of `NSE:RELIANCE` (charted) and `trade:NSE:TCS` (listed), sending no `auth`; the badge goes from connecting to Real-time; a trade at 2961.4 with a previous close of 2940 shows a change of 21.4; snapshots are then asked once a minute.
 <!-- id: REQ-WEBB-022.A4 -->
 - After `{"type":"status","status":"downgraded"}`, the page polls every 5 seconds, opens no new stream and shows the polled tier.
+<!-- id: REQ-WEBB-022.A5 -->
+- `get_ticker_info` of `NSE:RELIANCE` gives the hub's sector, industry and ISIN `INE002A01018`; a blank sector or industry is none, not an empty pill.
 
 <!-- id: REQ-WEBB-023 -->
 ## The browser version's Stock Screener MUST offer the hub's India market `hub:IN`

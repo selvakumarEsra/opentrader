@@ -56,6 +56,9 @@ for (let i = 0; i < 30 && !/\d[\d,]*\.\d+.*[+-−]?\d+\.\d+%/s.test(rowText); i+
 }
 const line = rowText.split("\n").join(" ");
 check(/RELIANCE/.test(rowText) && /\d[\d,]*\.\d+/.test(line) && /%/.test(line), "watchlist: NSE:RELIANCE shows Last and Chg%", line);
+// The Details panel of the selected RELIANCE row: the hub's sector (REQ-WEBB-022.A5).
+const detail = await page.locator("dt", { hasText: "Sector" }).first().locator("xpath=..").innerText().catch(() => "");
+check(/Oil Gas/i.test(detail), "details: NSE:RELIANCE's sector from the hub", detail.split("\n").join(" "));
 await shot("2-watchlist");
 
 // The Stock Screener on India (hub:IN): rows from the hub's India state.

@@ -431,6 +431,7 @@ pub async fn nse_holidays(address: &str, token: &str) -> Result<std::collections
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct WireTicker {
     #[serde(default)]
     name: Option<String>,
@@ -438,6 +439,17 @@ struct WireTicker {
     r#type: Option<String>,
     #[serde(default)]
     currency: Option<String>,
+    // The reference fields the Details panel shows, as the desktop app's (REQ-WEBB-022.A5).
+    #[serde(default)]
+    isin: Option<String>,
+    #[serde(default)]
+    sector: Option<String>,
+    #[serde(default)]
+    industry: Option<String>,
+    #[serde(default)]
+    shares_outstanding: Option<f64>,
+    #[serde(default)]
+    market_cap: Option<f64>,
 }
 
 fn ticker_of(symbol: &str) -> &str {
@@ -445,17 +457,22 @@ fn ticker_of(symbol: &str) -> &str {
 }
 
 fn shape_info(r: &HubRoute, w: WireTicker) -> TickerInfo {
+    let text = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    let positive = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
     TickerInfo {
         ticker: ticker_of(&r.symbol).to_string(),
         name: w.name.filter(|n| !n.is_empty()),
         exchange: Some(r.exchange().to_string()),
-        industry: None,
-        sector: None,
+        industry: text(w.industry),
+        sector: text(w.sector),
+        isin: text(w.isin),
+        shares_outstanding: positive(w.shares_outstanding),
+        country: Some("IN".into()),
         currency: w.currency.or(Some("INR".into())),
         description: None,
         homepage_url: None,
         total_employees: None,
-        market_cap: None,
+        market_cap: positive(w.market_cap),
         figi: None,
         symbol_type: w.r#type.clone(),
         security_type: w.r#type,
@@ -546,6 +563,20 @@ mod tests {
         assert!(bars(&r, Interval::minutes(5), 0.0, 2e9, 10).await.unwrap().is_empty());
         // The end of 15/03/2019 in India time.
         assert_eq!(closed_end(NaiveDate::from_ymd_opt(2019, 3, 15).unwrap()), 1_552_674_600.0 - 1.0);
+    }
+
+    // REQ-WEBB-022.A5: the Details panel of an Indian symbol gets the hub's sector, industry and ISIN (found
+    // 27/12/2026 on real data: the browser version showed "—" where the desktop app showed them).
+    #[test]
+    fn req_webb_022_a5_ticker_info_keeps_the_hubs_reference_fields() {
+        let m = Market::new("http://127.0.0.1:9", "t").unwrap();
+        let w: WireTicker = serde_json::from_str(r#"{"name":"RELIANCE INDUSTRIES LTD","type":"stock","currency":"INR","isin":"INE002A01018","sector":"Oil Gas & Consumable Fuels","industry":"Refineries","sharesOutstanding":13532000000,"marketCap":null}"#).unwrap();
+        let i = shape_info(&m.route("NSE:RELIANCE").unwrap(), w);
+        assert_eq!((i.sector.as_deref(), i.industry.as_deref(), i.isin.as_deref()), (Some("Oil Gas & Consumable Fuels"), Some("Refineries"), Some("INE002A01018")));
+        assert_eq!((i.shares_outstanding, i.market_cap, i.country.as_deref()), (Some(13_532_000_000.0), None, Some("IN")));
+        let w: WireTicker = serde_json::from_str(r#"{"name":"X","sector":" ","industry":null}"#).unwrap();
+        let i = shape_info(&m.route("NSE:X").unwrap(), w);
+        assert_eq!((i.sector, i.industry, i.isin), (None, None, None));
     }
 
     #[test]
