@@ -26,7 +26,8 @@ export async function downloadScreenCsv(): Promise<void> {
   try {
     const market = activeMarket(s);
     const known = new Set((await screenerFields(market)).filter((f) => f.available).map((f) => f.id));
-    const plan = planScreen({ ...s, market: market ?? undefined }, (f) => known.has(f), watchlistTickers(s.watchlistId));
+    // As the table: a plugin market's filter on a field its rows do not hold matches nothing (REQ-SCREEN-MKT-002.A6).
+    const plan = planScreen({ ...s, market: market ?? undefined }, (f) => known.has(f), watchlistTickers(s.watchlistId), market ? (f) => known.has(f) : undefined);
     const res = await screenerScan({ columns: plan.fields, filter: plan.filter, sort: plan.sort, range: [0, MAX_ROWS], tickers: plan.tickers }, market);
     await saveFile(csvFileName(s.title), screenCsv(res.rows, plan.columns, plan.fields));
   } catch (e) {

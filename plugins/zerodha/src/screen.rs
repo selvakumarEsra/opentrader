@@ -1,6 +1,6 @@
 /*
- * The screener's India market (specs/screener-plugin-markets.md REQ-SCREEN-MKT-003): the cash-market stocks of NSE
- * and BSE, quoted by Kite's GET /quote (at most 500 instruments a request, 1 request a second), named
+ * The screener's India market (specs/screener-plugin-markets.md REQ-SCREEN-MKT-003): every cash-market listing of
+ * NSE and BSE (stocks, ETFs, bonds, REITs and InvITs) and the two exchanges' indices, nothing left out, quoted by Kite's GET /quote (at most 500 instruments a request, 1 request a second), named
  * `EXCHANGE:TRADINGSYMBOL` as the app's symbols of stocks are.
  */
 use chrono::{NaiveDateTime, TimeZone};
@@ -17,15 +17,18 @@ pub const PRIMARY: &[&str] = &["NSE", "BSE"];
 /// Kite's most instruments in one quote request.
 pub const BATCH: usize = 500;
 
-/// A cash-market stock of NSE or BSE (no index, future or option).
+/// A cash-market listing or an index of NSE or BSE (no future or option): the app's filters choose among them.
 pub fn member(market: &str, i: &Instrument) -> bool {
-    market == INDIA && i.kind == "stock" && i.instrument == "EQ" && PRIMARY.contains(&i.exchange()) && i.segment == i.exchange()
+    let cash = i.kind == "stock" && i.instrument == "EQ" && i.segment == i.exchange();
+    market == INDIA && PRIMARY.contains(&i.exchange()) && (cash || i.kind == "index")
 }
 
 /// `/quote?i=NSE:RELIANCE&i=...`: the instruments by their symbol (`&`, `%`, `+`, `#` and spaces escaped).
 pub fn quote_path(insts: &[Instrument]) -> String {
     let enc = |s: &str| s.replace('%', "%25").replace('&', "%26").replace('+', "%2B").replace('#', "%23").replace(' ', "%20");
-    let ids: Vec<String> = insts.iter().map(|i| format!("i={}", enc(&i.symbol))).collect();
+    // Kite names an index with its space (`NSE:NIFTY 50`), the app with `_`.
+    let kite = |i: &Instrument| if i.kind == "index" { i.symbol.replace('_', " ") } else { i.symbol.clone() };
+    let ids: Vec<String> = insts.iter().map(|i| format!("i={}", enc(&kite(i)))).collect();
     format!("/quote?{}", ids.join("&"))
 }
 
@@ -54,7 +57,7 @@ pub fn quotes(v: &Value, now: i64) -> Result<HashMap<String, Quote>, String> {
                 volume: num(q, "volume"),
                 prev_close: Some(num(&ohlc, "close")).filter(|c| *c > 0.0),
             };
-            Some((symbol.to_ascii_uppercase(), quote))
+            Some((symbol.to_ascii_uppercase().replace(' ', "_"), quote))
         })
         .collect())
 }
@@ -69,12 +72,14 @@ mod tests {
         Instrument { symbol: symbol.into(), kind: kind.into(), instrument: instrument.into(), segment: segment.into(), ..Default::default() }
     }
 
-    /// REQ-SCREEN-MKT-003.A1: NSE and BSE stocks are in, indices and derivatives out.
+    /// REQ-SCREEN-MKT-003.A1: NSE and BSE cash listings and indices are in, derivatives and other exchanges out.
     #[test]
     fn the_market_is_the_cash_stocks_of_nse_and_bse() {
         assert!(member(INDIA, &inst("NSE:RELIANCE", "stock", "EQ", "NSE")));
         assert!(member(INDIA, &inst("BSE:RELIANCE", "stock", "EQ", "BSE")));
-        assert!(!member(INDIA, &inst("NSE:NIFTY_50", "index", "EQ", "INDICES")));
+        assert!(member(INDIA, &inst("BSE:0360OPL27", "stock", "EQ", "BSE")));
+        assert!(member(INDIA, &inst("NSE:NIFTY_50", "index", "EQ", "INDICES")));
+        assert!(member(INDIA, &inst("BSE:SENSEX", "index", "EQ", "INDICES")));
         assert!(!member(INDIA, &inst("NFO:NIFTY25NOVFUT", "futures", "FUT", "NFO-FUT")));
         assert!(!member(INDIA, &inst("MCX:GOLD", "stock", "EQ", "MCX")));
         assert!(!member("US", &inst("NSE:RELIANCE", "stock", "EQ", "NSE")));
@@ -82,8 +87,8 @@ mod tests {
 
     #[test]
     fn symbols_are_escaped_in_the_path() {
-        let p = quote_path(&[inst("NSE:M&M", "stock", "EQ", "NSE"), inst("BSE:RELIANCE", "stock", "EQ", "BSE")]);
-        assert_eq!(p, "/quote?i=NSE:M%26M&i=BSE:RELIANCE");
+        let p = quote_path(&[inst("NSE:M&M", "stock", "EQ", "NSE"), inst("BSE:RELIANCE", "stock", "EQ", "BSE"), inst("NSE:NIFTY_50", "index", "EQ", "INDICES")]);
+        assert_eq!(p, "/quote?i=NSE:M%26M&i=BSE:RELIANCE&i=NSE:NIFTY%2050");
     }
 
     #[test]
@@ -98,5 +103,8 @@ mod tests {
         assert_eq!(infy.time, 1_763_027_999);
         assert_eq!(infy.traded, Some(1_763_027_998));
         assert!(quotes(&json!({"status":"error"}), 0).is_err());
+        // An index answers under Kite's name with its space, and is keyed as the app writes it.
+        let v = json!({"status":"success","data":{"NSE:NIFTY 50":{"last_price":26000.5,"ohlc":{"close":25900}}}});
+        assert_eq!(quotes(&v, 5).unwrap()["NSE:NIFTY_50"].price, 26000.5);
     }
 }

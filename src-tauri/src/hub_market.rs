@@ -97,7 +97,7 @@ pub fn route(app: &AppHandle, symbol: &str) -> Option<HubRoute> {
 
 /// The address and the pasted token, when the hub can be asked: signed in to it (the token then empty when none is
 /// pasted), or a token pasted. The keychain is read only after a change.
-fn configured(app: &AppHandle) -> Option<(String, String)> {
+pub(crate) fn configured(app: &AppHandle) -> Option<(String, String)> {
     let address = CONFIG.locked().address.clone()?;
     let cached = CONFIG.locked().token.clone();
     let token = match cached {
@@ -152,13 +152,18 @@ async fn get<T: DeserializeOwned>(r: &HubRoute, what: &str, path: &str, query: &
     let status = resp.status();
     let body = resp.bytes().await.map_err(|_| format!("{what}: hub not reachable"))?;
     if !status.is_success() {
-        return Err(match serde_json::from_slice::<WireError>(&body) {
-            Ok(e) if !e.error.is_empty() && !e.r#ref.is_empty() => format!("{what}: {} (ref {})", e.error, e.r#ref),
-            Ok(e) if !e.error.is_empty() => format!("{what}: {}", e.error),
-            _ => format!("{what}: hub answered HTTP {}", status.as_u16()),
-        });
+        return Err(failure(what, status.as_u16(), &body));
     }
     serde_json::from_slice(&body).map_err(|e| format!("{what}: unreadable hub answer: {e}"))
+}
+
+/// A hub error, told with its ref and never with the token (REQ-INHUB-006).
+fn failure(what: &str, status: u16, body: &[u8]) -> String {
+    match serde_json::from_slice::<WireError>(body) {
+        Ok(e) if !e.error.is_empty() && !e.r#ref.is_empty() => format!("{what}: {} (ref {})", e.error, e.r#ref),
+        Ok(e) if !e.error.is_empty() => format!("{what}: {}", e.error),
+        _ => format!("{what}: hub answered HTTP {status}"),
+    }
 }
 
 /// The hub's time on an answer sets the Indian symbols' clock (REQ-INHUB-007); a missing or bad value is left out.
@@ -243,6 +248,49 @@ pub async fn bars(r: &HubRoute, iv: Interval, from: f64, to: f64, count: u64) ->
 /// The Indian symbols' server time (the hub's, REQ-UPS-006).
 fn now() -> f64 {
     opentrader_core::clock::now_for(opentrader_core::clock::Market::India)
+}
+
+/// How long a data plugin may take for an Indian symbol the hub also serves, before the hub answers (REQ-INHUB-015).
+pub const PLUGIN_WAIT: Duration = Duration::from_secs(8);
+
+/// The plugin's answer, given at most `PLUGIN_WAIT` when the hub serves the symbol, then `keep_plugin`'s choice.
+pub async fn plugin_first<T>(answer: impl std::future::Future<Output = Result<Vec<T>, String>>, hub_serves: bool) -> Option<Result<Vec<T>, String>> {
+    let answer = if hub_serves { tokio::time::timeout(PLUGIN_WAIT, answer).await.unwrap_or_else(|_| Err("plugin did not answer in time".into())) } else { answer.await };
+    keep_plugin(answer, hub_serves)
+}
+
+/// The plugin's answer about a symbol (its details, its session), given at most `PLUGIN_WAIT` when the hub serves the
+/// symbol: `None` (ask the hub) when it fails or takes longer (REQ-INHUB-015).
+pub async fn plugin_answer<T>(answer: impl std::future::Future<Output = Result<T, String>>, hub_serves: bool) -> Option<Result<T, String>> {
+    if !hub_serves {
+        return Some(answer.await);
+    }
+    tokio::time::timeout(PLUGIN_WAIT, answer).await.ok().and_then(|a| a.ok()).map(Ok)
+}
+
+/// The plugin's snapshot, given at most `PLUGIN_WAIT` when the hub serves the symbol, then `keep_plugin_snapshot`'s choice.
+pub async fn plugin_snapshot_first(answer: impl std::future::Future<Output = Result<Snapshot, String>>, hub_serves: bool) -> Option<Result<Snapshot, String>> {
+    let answer = if hub_serves { tokio::time::timeout(PLUGIN_WAIT, answer).await.unwrap_or_else(|_| Err("plugin did not answer in time".into())) } else { answer.await };
+    keep_plugin_snapshot(answer, hub_serves)
+}
+
+/// A data plugin's answer for an Indian symbol, or `None` to read the hub instead (REQ-INHUB-015): a plugin that fails
+/// (its broker login failed) or has no bars gives way to the hub when the hub serves the symbol.
+pub fn keep_plugin<T>(answer: Result<Vec<T>, String>, hub_serves: bool) -> Option<Result<Vec<T>, String>> {
+    match answer {
+        Ok(bars) if !bars.is_empty() || !hub_serves => Some(Ok(bars)),
+        Err(e) if !hub_serves => Some(Err(e)),
+        _ => None,
+    }
+}
+
+/// A data plugin's snapshot, or `None` to read the hub's (REQ-INHUB-015): one that fails or has no price gives way.
+pub fn keep_plugin_snapshot(answer: Result<Snapshot, String>, hub_serves: bool) -> Option<Result<Snapshot, String>> {
+    match answer {
+        Ok(s) if s.last > 0.0 || !hub_serves => Some(Ok(s)),
+        Err(e) if !hub_serves => Some(Err(e)),
+        _ => None,
+    }
 }
 
 /// The last second of a closed listing's last session.
@@ -938,6 +986,38 @@ mod tests {
 
     fn hub(addr: &str, symbol: &str) -> HubRoute {
         route_for(Some(addr), Some("mdh_live_secret"), symbol).unwrap()
+    }
+
+    // specs/india-hub-market.md REQ-INHUB-015.A1, A2
+    #[test]
+    fn a_plugin_that_cannot_answer_gives_way_to_the_hub() {
+        let bar = |c: f64| Candle { time: 1.0, open: c, high: c, low: c, close: c, volume: 1.0 };
+        // The plugin's bars are kept.
+        assert!(matches!(keep_plugin(Ok(vec![bar(1.0)]), true), Some(Ok(b)) if b.len() == 1));
+        // A failed login or no bars: the hub answers instead.
+        assert!(keep_plugin::<Candle>(Err("Kite login: no request token".into()), true).is_none());
+        assert!(keep_plugin::<Candle>(Ok(vec![]), true).is_none());
+        // Without the hub, the plugin's answer stands, error included.
+        assert!(matches!(keep_plugin::<Candle>(Err("x".into()), false), Some(Err(e)) if e == "x"));
+        assert!(matches!(keep_plugin::<Candle>(Ok(vec![]), false), Some(Ok(b)) if b.is_empty()));
+        let snap = |last: f64| Snapshot { ticker: "NSE:RELIANCE".into(), last, change: 0.0, change_percent: 0.0, day_high: 0.0, day_low: 0.0, day_volume: 0.0, ext_change_percent: None, source: "plugin".into(), updated_ms: 0.0 };
+        assert!(keep_plugin_snapshot(Ok(snap(0.0)), true).is_none());
+        assert!(keep_plugin_snapshot(Err("down".into()), true).is_none());
+        assert!(matches!(keep_plugin_snapshot(Ok(snap(1500.0)), true), Some(Ok(s)) if s.last == 1500.0));
+    }
+
+    // specs/india-hub-market.md REQ-INHUB-015.A1: a plugin that never answers gives way after PLUGIN_WAIT.
+    #[tokio::test]
+    async fn a_plugin_that_does_not_answer_gives_way_to_the_hub() {
+        let never = std::future::pending::<Result<Vec<Candle>, String>>();
+        assert!(plugin_first(never, true).await.is_none());
+        let ready = async { Ok(vec![Candle { time: 1.0, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0 }]) };
+        assert!(matches!(plugin_first(ready, true).await, Some(Ok(b)) if b.len() == 1));
+        // A symbol's details or session: a failing or silent plugin gives way, an answer is kept.
+        assert!(plugin_answer(std::future::pending::<Result<u8, String>>(), true).await.is_none());
+        assert!(plugin_answer(async { Err::<u8, String>("Kite login".into()) }, true).await.is_none());
+        assert!(matches!(plugin_answer(async { Ok::<u8, String>(7) }, true).await, Some(Ok(7))));
+        assert!(matches!(plugin_answer(async { Err::<u8, String>("x".into()) }, false).await, Some(Err(_))));
     }
 
     // specs/india-hub-market.md REQ-INHUB-001.A1, A2

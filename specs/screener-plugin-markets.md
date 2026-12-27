@@ -80,9 +80,13 @@ implementations:
   - plugins/kit/src/feed.rs:Feed
   - plugins/kit/src/screen.rs:State
   - plugins/PROTOCOL.md
+  - src/window/screener/scan-controller.ts:firstLoad
+  - src/data/screener-query.ts:planScreen
 
 verifies:
   - src-tauri/src/plugins/screener.rs:a_plugin_answer_scans_like_the_market
+  - src/window/screener/__tests__/plugin-market-loading.test.ts:rowsWithAnErrorLoadTheTable
+  - src/window/screener/__tests__/plugin-market-loading.test.ts:aFilterTheRowsDoNotHoldMatchesNothing
   - src-tauri/src/plugins/screener.rs:a_field_not_given_is_unavailable
   - plugins/kit/src/screen.rs:the_refresh_runs_while_the_app_asks
 
@@ -95,12 +99,17 @@ verifies:
 - A refresh that fails keeps the previous rows. The status shows the error and when the rows were last updated (dd/mm/yyyy, time).
 <!-- id: REQ-SCREEN-MKT-002.A4 -->
 - Filtering, sorting and scrolling a plugin market read rows the app already holds. They never wait on the plugin.
+<!-- id: REQ-SCREEN-MKT-002.A5 -->
+- When the plugin's rows come with an error (its broker login failed, its last quote refresh failed), the panel still treats them as loaded: a filter that matches none of them shows no results at once, never the loading wheel.
+<!-- id: REQ-SCREEN-MKT-002.A6 -->
+- A filter on a field the market's rows do not hold (India's Index, Mkt cap category, Segment or Instrument before the hub serves them) matches nothing, and its pill reads "Index: no data for India" (the filter, then the market), so an empty result is explained.
 
 <!-- id: REQ-SCREEN-MKT-003 -->
 ## The India market MUST list NSE and BSE stocks with live quotes from the Zerodha plugin
 
-The rows are the cash-market equities (no indices, ETFs, futures or options) of Zerodha's NSE and BSE instrument
-lists. Each row has: symbol (`NSE:RELIANCE`), name, exchange, price, change, change %, volume, the day's open,
+The rows are every cash-market listing of Zerodha's NSE and BSE instrument lists (equities, ETFs, bonds and
+debentures, REITs and InvITs) and the two exchanges' indices; no futures, options, commodities or currencies. No
+listing is left out: the Instrument and Segment filters choose what the user sees (owner, 26/12/2026). Each row has: symbol (`NSE:RELIANCE`), name, exchange, price, change, change %, volume, the day's open,
 high and low, and the previous close. Values are in INR. Quotes are refreshed at least every 30 s while the market
 is open. Outside market hours, the last session's values stay. With "Primary listing" on, a company listed on both
 exchanges shows once, as its NSE row. A company listed on BSE only keeps its BSE row. Without Zerodha credentials,
@@ -122,7 +131,7 @@ verifies:
 
 ## Acceptance
 <!-- id: REQ-SCREEN-MKT-003.A1 -->
-- India lists `NSE:RELIANCE` and `BSE:RELIANCE`, and no `NFO:` or index rows. With Primary listing on, it lists `NSE:RELIANCE` only.
+- India lists `NSE:RELIANCE`, `BSE:RELIANCE`, `NSE:NIFTY_50` (an index) and `BSE:0360OPL27` (a bond), and no `NFO:` row. With Primary listing on, it lists `NSE:RELIANCE` only.
 <!-- id: REQ-SCREEN-MKT-003.A2 -->
 - A BSE-only stock is listed with Primary listing on.
 <!-- id: REQ-SCREEN-MKT-003.A3 -->
@@ -131,6 +140,70 @@ verifies:
 - Price columns of India rows show INR.
 <!-- id: REQ-SCREEN-MKT-003.A5 -->
 - With no Zerodha credentials, India lists the instruments, the quote columns are empty, and the status names Settings > Plugins > Zerodha.
+
+<!-- id: REQ-SCREEN-MKT-011 -->
+## India's rows MUST carry the hub's daily state, with the broker's live quotes on top
+
+Update (owner, 26/12/2026): India must work as the US market does, even when the broker's login fails. While the
+market data hub is set (Settings > Market data hub), or the user is signed in to it, the India market reads the
+hub's India screener state (market-data-hub REQ-ISR-004, REQ-ISR-005), the copy the app downloads in the background
+and checks every 15 minutes with its ETag (specs/india-hub-market.md REQ-INHUB-013): per listing, the last daily bar,
+the technical columns under the US screener's keys, the market cap, the AMFI category, the indexes, the sector, the
+segment and the instrument kind. It is joined to the plugin's rows by ticker (REQ-INHUB-012):
+- a row whose plugin quote has no price shows the hub's last close, change, change %, volume and day's range;
+- a row with a live quote shows the plugin's price, and the hub's columns are stepped with that live bar;
+- the hub's columns give the US filters and columns (Index, Sector, Mkt cap, RSI, moving averages, performance…) for
+  India;
+- a listing the hub serves and the plugin does not list is still a row; a plugin row the hub does not know (an
+  index) keeps its own quote, and an index row reads instrument Index and its exchange as segment.
+A hub that fails keeps the last state, and the market's status names the hub's error beside the plugin's.
+As merged (27/12/2026): the state is the one copy of REQ-INHUB-013, not a second download per panel, and a live
+row's columns are the hub's stepped ones (REQ-INHUB-012) rather than the plugin's own values.
+Without the hub, the rows are the plugin's alone, as before (REQ-SCREEN-MKT-002.A6).
+
+implementations:
+  - src-tauri/src/plugins/screener.rs:india_table
+  - src-tauri/src/plugins/screener.rs:india_view
+  - src-tauri/src/plugins/screener.rs:catalog_of
+  - src-tauri/src/hub_screener.rs:error
+  - src-tauri/crates/core/src/screener/india.rs:with_listings
+  - src-tauri/crates/core/src/screener/fields.rs:STATE
+
+verifies:
+  - src-tauri/src/plugins/screener.rs:the_hub_state_fills_rows_the_plugin_cannot_price
+  - src-tauri/src/plugins/screener.rs:a_live_quote_wins_over_the_hub
+  - src-tauri/src/plugins/screener.rs:no_listing_is_left_out
+  - src-tauri/crates/core/src/screener/india.rs:listings_add_the_plugins_index_and_fold_invits
+
+## Acceptance
+<!-- id: REQ-SCREEN-MKT-011.A1 -->
+- With the hub set and the broker's login failing, `NSE:RELIANCE` shows the hub's last close, change % and volume, its RSI and SMA50, a Mkt cap in ₹, sector, and NIFTY 50 in its Index cell; the NIFTY 50 filter matches the hub's members.
+<!-- id: REQ-SCREEN-MKT-011.A2 -->
+- With a live quote of 1,560 for `NSE:RELIANCE`, its price reads 1,560, while its SMA50 is still the hub's.
+<!-- id: REQ-SCREEN-MKT-011.A3 -->
+- A listing in the hub's state and not in the plugin's rows is listed; `NSE:NIFTY_50`, which the hub does not serve, keeps the plugin's row and reads instrument Index.
+<!-- id: REQ-SCREEN-MKT-011.A4 -->
+- When the hub cannot be reached after a state was read, the rows keep that state's values and the status names the error.
+
+<!-- id: REQ-SCREEN-MKT-012 -->
+## A row's Symbol MUST show its ticker without the exchange, and sort by it
+
+As the US market's rows do, India's Symbol cell shows `7SEASL`, not `BSE:7SEASL`; the exchange stays in the row's
+tooltip and its Exchange column. Sorting by Symbol orders rows by that ticker, so a company's NSE and BSE rows sit
+together and NSE rows are not pushed after every BSE row.
+
+implementations:
+  - src/window/screener/ScreenerTable.tsx:ScreenerTable
+  - src-tauri/crates/core/src/screener/scan.rs:run
+
+verifies:
+  - src-tauri/crates/core/src/screener/scan.rs:sorting_by_ticker_ignores_the_exchange
+
+## Acceptance
+<!-- id: REQ-SCREEN-MKT-012.A1 -->
+- `BSE:7SEASL`'s Symbol cell reads `7SEASL`; its tooltip reads `BSE:7SEASL − 7SEAS ENTERTAINMENT`.
+<!-- id: REQ-SCREEN-MKT-012.A2 -->
+- Sorted by Symbol ascending, `BSE:ABB` and `NSE:ABB` are next to each other, before `NSE:ACC`; USA's order is unchanged.
 
 <!-- id: REQ-SCREEN-MKT-004 -->
 ## India's technical columns MUST be computed from the daily bars in the Zerodha plugin's bar store
@@ -322,8 +395,8 @@ implementations:
 <!-- id: REQ-SCREEN-MKT-010 -->
 ## India MUST offer an Instrument filter by kind of security
 
-For India, an **Instrument** filter (and column) gives each row's kind: **Equity**, **ETF**, **Bond / debenture** or
-**REIT / InvIT**. The kind comes from the hub's India screener reference (market-data-hub REQ-ISR-001, its `kind`;
+For India, an **Instrument** filter (and column) gives each row's kind: **Equity**, **ETF**, **Bond / debenture**,
+**REIT / InvIT** or **Index** (an exchange's index, such as NIFTY 50). The kind comes from the hub's India screener reference (market-data-hub REQ-ISR-001, its `kind`;
 REIT and InvIT both show as REIT / InvIT). A row of unknown kind, or one the hub does not list, shows "—" and matches no kind. Rows are matched to the
 hub's by exchange and symbol (`symbol` on NSE, `bse_symbol` on BSE). The India market still lists cash
 instruments only: no futures, options, commodities or currency (REQ-SCREEN-MKT-003).
@@ -339,3 +412,5 @@ implementations:
 - Instrument = Bond / debenture matches `BSE:0360OPL27`; Instrument = Equity does not.
 <!-- id: REQ-SCREEN-MKT-010.A3 -->
 - No `NFO:`, `MCX:` or `CDS:` row is listed whatever the Instrument filter.
+<!-- id: REQ-SCREEN-MKT-010.A4 -->
+- Instrument = Index matches `NSE:NIFTY_50` and no stock.

@@ -45,6 +45,8 @@ pub struct Copy {
     pub retry_at: Option<Instant>,
     /// Bumped at each new copy (the tables built from it).
     pub version: u32,
+    /// Why the last check failed; the copy held stays (specs/screener-plugin-markets.md REQ-SCREEN-MKT-011.A4).
+    pub error: Option<String>,
 }
 
 static COPY: Mutex<Option<Copy>> = Mutex::new(None);
@@ -60,6 +62,11 @@ fn with_copy<T>(f: impl FnOnce(&mut Copy) -> T) -> T {
 /// The state held (None until a check read one for the current token).
 pub fn held() -> Option<(Arc<StateFile>, u32)> {
     with_copy(|c| c.state.clone().map(|s| (s, c.version)))
+}
+
+/// Why the last check of the state failed, while it has not succeeded since.
+pub fn error() -> Option<String> {
+    with_copy(|c| c.error.clone())
 }
 
 /// Whether the hub refused India to this token.
@@ -297,7 +304,14 @@ pub fn init(app: &AppHandle) {
                     load(&who);
                     loaded = true;
                 }
-                match check_as(&address, &who, &bearer).await {
+                let outcome = check_as(&address, &who, &bearer).await;
+                let failed = match &outcome {
+                    Outcome::Failed(e) => Some(e.clone()),
+                    Outcome::Skipped => with_copy(|c| c.error.clone()),
+                    _ => None,
+                };
+                with_copy(|c| c.error = failed);
+                match outcome {
                     Outcome::Updated => crate::plugins::screener::india_state_changed(&app),
                     Outcome::NotAllowed => crate::plugins::screener::india_state_changed(&app),
                     Outcome::NotReady(w) => wait = w,

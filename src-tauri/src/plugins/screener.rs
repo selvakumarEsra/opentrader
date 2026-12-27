@@ -19,7 +19,7 @@ use super::Plugins;
 use chrono::NaiveDate;
 use opentrader_core::data::market_rest::{MarketRow, RefTicker};
 use opentrader_core::screener::fields::{self, FieldInfo};
-use opentrader_core::screener::india::Holidays;
+use opentrader_core::screener::india::{Extra, Holidays};
 use opentrader_core::screener::scan::{self, ScanRequest, ScanResult};
 use opentrader_core::screener::state::{StateFile, STATE_VERSION};
 use opentrader_core::screener::table::{Join, Row, Table};
@@ -165,7 +165,7 @@ pub fn table_of(version: u32, a: &Answer, today: NaiveDate) -> Table {
 
 /// The field catalog of a plugin market: a state field is available only when the plugin gives it.
 pub fn catalog_of(t: &Table) -> Vec<FieldInfo> {
-    let held = |k: &str| t.state.as_ref().is_some_and(|s| s.num.contains_key(k));
+    let held = |k: &str| t.state.as_ref().is_some_and(|s| s.num.contains_key(k) || s.text.contains_key(k));
     fields::catalog(t)
         .into_iter()
         .map(|mut f| {
@@ -181,30 +181,62 @@ pub fn catalog_of(t: &Table) -> Vec<FieldInfo> {
         .collect()
 }
 
-/// India from the hub's state, each listing's live bar the plugin's row of it (REQ-INHUB-012).
+/// A plugin row's quote.
+fn quote_of(r: &AnswerRow, live: bool) -> MarketRow {
+    MarketRow {
+        ticker: r.ticker.clone(),
+        last: r.price,
+        change: r.change,
+        change_percent: r.change_percent,
+        open: r.open,
+        high: r.high,
+        low: r.low,
+        volume: r.volume,
+        prev_close: r.prev_close,
+        live,
+        updated_ms: r.time,
+        ext: Default::default(),
+    }
+}
+
+/// India's view of the hub's state (`india::with_listings`), kept while the state and the extra listings are the same.
+static INDIA_VIEW: Mutex<Option<(usize, Vec<String>, Arc<StateFile>)>> = Mutex::new(None);
+
+fn india_view(state: &Arc<StateFile>, extra: Vec<Extra>) -> Arc<StateFile> {
+    let key = (Arc::as_ptr(state) as *const u8 as usize, extra.iter().map(|e| e.ticker.clone()).collect::<Vec<_>>());
+    let mut held = INDIA_VIEW.locked();
+    if let Some((p, t, v)) = held.as_ref() {
+        if (*p, t) == (key.0, &key.1) {
+            return v.clone();
+        }
+    }
+    let view = opentrader_core::screener::india::with_listings(state, &extra);
+    *held = Some((key.0, key.1, view.clone()));
+    view
+}
+
+/// India from the hub's state, each listing's live bar the plugin's row of it (REQ-INHUB-012). A listing only the
+/// plugin lists (an index the hub does not serve) is a row too, with the plugin's quote (REQ-SCREEN-MKT-011.A3).
 fn india_table(version: u32, state: Arc<StateFile>, a: &Answer, holidays: &Holidays) -> Table {
-    let live: HashMap<String, MarketRow> = a
-        .rows
-        .iter()
-        .filter(|r| r.live && r.time > 0.0)
-        .map(|r| {
-            (r.ticker.to_ascii_uppercase(), MarketRow {
-                ticker: r.ticker.clone(),
-                last: r.price,
-                change: r.change,
-                change_percent: r.change_percent,
-                open: r.open,
-                high: r.high,
-                low: r.low,
-                volume: r.volume,
-                prev_close: r.prev_close,
-                live: true,
-                updated_ms: r.time,
-                ext: Default::default(),
-            })
-        })
-        .collect();
-    opentrader_core::screener::india::build_with(version, state, &live, opentrader_core::clock::utc_for(opentrader_core::clock::Market::India), holidays)
+    let live: HashMap<String, MarketRow> =
+        a.rows.iter().filter(|r| r.live && r.time > 0.0).map(|r| (r.ticker.to_ascii_uppercase(), quote_of(r, true))).collect();
+    let extra_rows: Vec<&AnswerRow> = {
+        let held = state.index();
+        a.rows.iter().filter(|r| !held.contains_key(r.ticker.as_str())).collect()
+    };
+    let extra = extra_rows.iter().map(|r| Extra { ticker: r.ticker.clone(), name: r.name.clone(), exchange: r.exchange.clone(), kind: r.kind.clone() }).collect();
+    let base = state.tickers.len();
+    let view = india_view(&state, extra);
+    let mut t = opentrader_core::screener::india::build_with(version, view, &live, opentrader_core::clock::utc_for(opentrader_core::clock::Market::India), holidays);
+    // A plugin listing with no live bar (no price yet, its broker login failed) keeps its row as the plugin sends it.
+    let shown: HashSet<usize> = t.rows.iter().filter_map(|r| r.st).collect();
+    for (k, r) in extra_rows.iter().enumerate() {
+        let i = base + k;
+        if !shown.contains(&i) {
+            t.rows.push(Row { m: quote_of(r, r.live), r: Some(i), st: Some(i), join: Join::AtClose, day: None });
+        }
+    }
+    t
 }
 
 /// NSE's holidays of the configured hub's calendar (REQ-INHUB-012), kept by hub_market.rs; none until read.
@@ -222,7 +254,7 @@ fn hub_table(app: &AppHandle) -> Arc<Table> {
             };
             Arc::new(opentrader_core::screener::india::build_with(
                 version.wrapping_add(live_version),
-                state,
+                india_view(&state, Vec::new()),
                 &live,
                 opentrader_core::clock::utc_for(opentrader_core::clock::Market::India),
                 &nse_holidays(app),
@@ -474,14 +506,20 @@ async fn poll(app: AppHandle, market: PluginMarket) {
                         ("IN", Some((state, _))) => india_table(version, state, &a, &nse_holidays(&app)),
                         _ => table_of(version, &a, today),
                     });
+                    // The hub's last failure is named beside the plugin's; its last state stays (REQ-SCREEN-MKT-011.A4).
+                    let hub_error = if market.market == "IN" { crate::hub_screener::error() } else { None };
+                    let error = match (a.error, hub_error) {
+                        (Some(p), Some(h)) => Some(format!("{p} · {h}")),
+                        (p, h) => p.or(h),
+                    };
                     s.status = PluginMarketStatus {
                         key: market.key.clone(),
-                        rows: a.rows.len() as u32,
+                        rows: s.table.rows.len() as u32,
                         currency: a.currency.clone(),
-                        updated_ms: a.updated,
+                        updated_ms: a.updated.or(s.table.updated_ms),
                         status: a.status.clone(),
-                        error_ms: a.error.as_ref().map(|_| now_ms),
-                        error: a.error,
+                        error_ms: error.as_ref().map(|_| now_ms),
+                        error,
                     };
                 }
                 // The last rows stay (REQ-SCREEN-MKT-002.A3).
@@ -575,8 +613,8 @@ fn hub_status() -> PluginMarketStatus {
         currency: "INR".into(),
         updated_ms: held.map(|(s, _)| opentrader_core::screener::india::ist_midnight_ms(s.asof) + 15.5 * 3_600_000.0),
         status: None,
-        error: None,
-        error_ms: None,
+        error_ms: crate::hub_screener::error().map(|_| opentrader_core::clock::now_ms()),
+        error: crate::hub_screener::error(),
     }
 }
 
@@ -799,5 +837,75 @@ mod tests {
         let t = india_table(1, hub_state(false), &a, &Holidays::new());
         let r = scan::run(&t, &serde_json::from_value(json!({"columns": ["close", "RSI"], "filter": [], "range": [0, 10]})).unwrap()).unwrap();
         assert_eq!(serde_json::to_value(&r.rows[0]).unwrap()["d"][0], json!(1560.0), "the live price");
+    }
+
+    /// India's hub state (specs/screener-plugin-markets.md REQ-SCREEN-MKT-011): RELIANCE on NSE and BSE, an ETF and an
+    /// InvIT only the hub lists.
+    fn india_state() -> Arc<StateFile> {
+        Arc::new(serde_json::from_value(json!({"version": 1, "asof": "2025-12-24", "tickers": ["NSE:RELIANCE", "BSE:RELIANCE", "NSE:GOLDBEES", "NSE:PGINVIT"],
+            "num": {"close": [1550.0, 1549.0, 80.0, 90.0], "bar.prev_close": [1500.0, 1500.0, 79.0, 89.0], "change": [3.333, 3.267, 1.27, 1.12],
+                    "change_abs": [50.0, 49.0, 1.0, 1.0], "bar.volume": [9e6, 5e5, 1e6, 1e4],
+                    "bar.time": [1766514600000.0, 1766514600000.0, 1766514600000.0, 1766514600000.0],
+                    "SMA50": [1400.0, 1401.0, null, null], "RSI": [61.0, 60.0, 55.0, 50.0], "shares": [1.0e10, 1.0e10, null, null]},
+            "text": {"name": ["RELIANCE INDUSTRIES", "RELIANCE INDUSTRIES", "NIPPON GOLD BEES", "POWERGRID INVIT"],
+                     "exchange": ["NSE", "BSE", "NSE", "NSE"], "listing": ["primary", "secondary", "primary", "primary"],
+                     "type": ["stock", "stock", "fund", "fund"], "indexes": ["NIFTY_50,NIFTY_100", "NIFTY_50,NIFTY_100", null, null],
+                     "sector": ["Oil Gas & Consumable Fuels", "Oil Gas & Consumable Fuels", null, null],
+                     "instrument": ["equity", "equity", "etf", "invit"], "segment": ["NSE", "BSE", "NSE", "NSE"]}})).unwrap())
+    }
+
+    /// The plugin's rows with no price (its broker login failed), plus an index the hub does not serve.
+    fn unpriced() -> Answer {
+        let row = |t: &str, kind: &str| json!({"ticker": t, "name": t, "exchange": &t[..3], "type": kind, "time": 0, "live": false,
+            "price": 0, "change": 0, "changePercent": 0, "open": 0, "high": 0, "low": 0, "volume": 0, "values": {}});
+        serde_json::from_value(json!({"currency": "INR", "error": "Kite login: no request token",
+            "rows": [row("NSE:RELIANCE", "stock"), row("BSE:RELIANCE", "secondary"), row("NSE:NIFTY_50", "index")]})).unwrap()
+    }
+
+    fn row_of(r: &ScanResult, ticker: &str) -> serde_json::Value {
+        r.rows.iter().map(|x| serde_json::to_value(x).unwrap()).find(|d| d["s"] == json!(ticker) || d["d"][0] == json!(ticker)).unwrap_or_else(|| panic!("no {ticker}"))["d"].clone()
+    }
+
+    /// REQ-SCREEN-MKT-011.A1: rows the plugin cannot price read the hub's last bar and columns, and the US filters work
+    /// on them.
+    #[test]
+    fn the_hub_state_fills_rows_the_plugin_cannot_price() {
+        let t = india_table(1, india_state(), &unpriced(), &Holidays::new());
+        let r = scan(&t, json!({"columns": ["name", "close", "change", "volume", "SMA50", "RSI", "market_cap_basic", "sector", "indexes"],
+            "filter": [{"left": "indexes", "operation": "in_range", "right": ["NIFTY_50"]}], "range": [0, 50]}));
+        assert_eq!(r.total_count, 2);
+        assert_eq!(row_of(&r, "BSE:RELIANCE"), json!(["BSE:RELIANCE", 1549.0, 3.267, 5e5, 1401.0, 60.0, 1549.0e10, "Oil Gas & Consumable Fuels", "NIFTY_50,NIFTY_100"]));
+        let cat = catalog_for("zerodha:IN", &t);
+        let avail = |id: &str| cat.iter().find(|f| f.id == id).map(|f| f.available);
+        assert_eq!((avail("indexes"), avail("sector"), avail("RSI"), avail("market_cap_basic"), avail("instrument")), (Some(true), Some(true), Some(true), Some(true), Some(true)));
+    }
+
+    /// REQ-SCREEN-MKT-011.A2: a live quote gives the price; the hub's columns stay the hub's (REQ-INHUB-012).
+    #[test]
+    fn a_live_quote_wins_over_the_hub() {
+        let mut a = unpriced();
+        a.rows[0].price = 1560.0;
+        a.rows[0].live = true;
+        // 11:00 India time on the state's own session (24/12/2025): the state's values are read as they are.
+        a.rows[0].time = 1766554200000.0;
+        let t = india_table(1, india_state(), &a, &Holidays::new());
+        let r = scan(&t, json!({"columns": ["name", "close", "SMA50"], "filter": [], "range": [0, 50]}));
+        assert_eq!(row_of(&r, "NSE:RELIANCE"), json!(["NSE:RELIANCE", 1560.0, 1400.0]));
+    }
+
+    /// REQ-SCREEN-MKT-011.A3, REQ-SCREEN-MKT-010.A4: a listing only the hub serves is a row; an index the hub does not
+    /// serve keeps the plugin's row and reads instrument Index; an InvIT reads REIT / InvIT.
+    #[test]
+    fn no_listing_is_left_out() {
+        let t = india_table(1, india_state(), &unpriced(), &Holidays::new());
+        let all = scan(&t, json!({"columns": ["name", "instrument", "segment"], "filter": [], "range": [0, 50]}));
+        assert_eq!(all.total_count, 5);
+        assert_eq!(row_of(&all, "NSE:GOLDBEES"), json!(["NSE:GOLDBEES", "etf", "NSE"]));
+        assert_eq!(row_of(&all, "NSE:NIFTY_50"), json!(["NSE:NIFTY_50", "index", "NSE"]));
+        assert_eq!(row_of(&all, "NSE:PGINVIT"), json!(["NSE:PGINVIT", "reit", "NSE"]));
+        let idx = scan(&t, json!({"columns": ["name"], "filter": [{"left": "instrument", "operation": "in_range", "right": ["index"]}], "range": [0, 50]}));
+        assert_eq!(idx.total_count, 1);
+        // Without the hub, the plugin's rows alone, as before.
+        assert_eq!(table_of(1, &unpriced(), NaiveDate::from_ymd_opt(2026, 12, 26).unwrap()).rows.len(), 3);
     }
 }

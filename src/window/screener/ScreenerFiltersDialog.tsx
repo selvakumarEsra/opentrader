@@ -7,7 +7,7 @@
 import { Dialog } from "../../components/Dialog";
 import { FilterPills } from "./FilterPills";
 
-export function ScreenerFiltersDialog(props: { has: (field: string) => boolean; onClose: () => void }) {
+export function ScreenerFiltersDialog(props: { has: (field: string) => boolean; unheld?: () => ReadonlySet<string>; onClose: () => void }) {
   return (
     <Dialog
       look="settings"
@@ -25,7 +25,7 @@ export function ScreenerFiltersDialog(props: { has: (field: string) => boolean; 
         props.onClose();
       }}
     >
-      <FilterPills has={props.has} dialog onOk={() => props.onClose()} />
+      <FilterPills has={props.has} unheld={props.unheld} dialog onOk={() => props.onClose()} />
     </Dialog>
   );
 }

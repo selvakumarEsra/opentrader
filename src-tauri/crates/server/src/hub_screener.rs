@@ -233,7 +233,8 @@ impl HubScreener {
                 if let Err(e) = state.check() {
                     return Outcome::Failed(format!("India screener state: {e}"));
                 }
-                let state = Arc::new(state);
+                // REITs and InvITs are one Instrument choice (specs/screener-plugin-markets.md REQ-SCREEN-MKT-010).
+                let state = india::with_listings(&Arc::new(state), &[]);
                 update(&|c| {
                     c.state = Some(state.clone());
                     c.etag = new_etag.clone();

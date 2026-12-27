@@ -9,7 +9,7 @@
  * else it shows the state's last bar, at the close of the state's session.
  */
 use crate::data::market_rest::{ExtHours, MarketRow, RefTicker};
-use crate::screener::state::StateFile;
+use crate::screener::state::{NumColumn, StateFile, TextColumn};
 use crate::screener::table::{Join, Row, Table};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
 use std::collections::{BTreeSet, HashMap};
@@ -136,6 +136,58 @@ pub fn build_with(version: u32, state: Arc<StateFile>, live: &HashMap<String, Ma
         .collect();
     let updated_ms = rows.iter().map(|r| r.m.updated_ms).filter(|t| *t > 0.0).reduce(f64::max);
     Table { version, updated_ms, rows, refs: Arc::new(refs), state: Some(state), blbr: None, complete: true, session: Some(last_opened_session(now, holidays)) }
+}
+
+/// A data plugin's listing the hub's state does not hold (an index), kept as a row of India (specs/screener-plugin-markets.md
+/// REQ-SCREEN-MKT-011.A3).
+pub struct Extra {
+    pub ticker: String,
+    pub name: String,
+    pub exchange: String,
+    /// The plugin's `type`: `stock`, `secondary`, `index`…
+    pub kind: String,
+}
+
+/// An extra listing's value of text column `key`: an index reads instrument Index and its exchange as segment
+/// (REQ-SCREEN-MKT-010.A4).
+fn extra_text(key: &str, e: &Extra) -> Option<String> {
+    match key {
+        "name" => Some(e.name.clone()),
+        "exchange" => Some(e.exchange.clone()),
+        "type" => Some(e.kind.clone()),
+        "listing" => Some(if e.kind == "secondary" { "secondary" } else { "primary" }.into()),
+        "instrument" if e.kind == "index" => Some("index".into()),
+        "segment" if e.kind == "index" => Some(e.exchange.clone()),
+        _ => None,
+    }
+}
+
+/// The state as India's screener reads it: REITs and InvITs are one Instrument choice (REQ-SCREEN-MKT-010), and the
+/// `extra` listings follow the state's, no value of their own but their reference. The state itself when nothing
+/// changes.
+pub fn with_listings(state: &Arc<StateFile>, extra: &[Extra]) -> Arc<StateFile> {
+    let invit = state.text.get("instrument").is_some_and(|c| (0..c.len()).any(|i| c.get(i) == Some("invit")));
+    if extra.is_empty() && !invit {
+        return state.clone();
+    }
+    let n = state.tickers.len();
+    let tickers: Vec<String> = state.tickers.iter().cloned().chain(extra.iter().map(|e| e.ticker.clone())).collect();
+    let num = state.num.iter().map(|(k, c)| (k.clone(), (0..n).map(|i| c.get(i)).chain(extra.iter().map(|_| None)).collect::<NumColumn>())).collect();
+    let mut keys: BTreeSet<String> = state.text.keys().cloned().collect();
+    if !extra.is_empty() {
+        keys.extend(["name", "exchange", "type", "listing", "instrument", "segment"].map(String::from));
+    }
+    let text = keys
+        .into_iter()
+        .map(|k| {
+            let col = state.text.get(&k);
+            let own: Vec<Option<String>> = extra.iter().map(|e| extra_text(&k, e)).collect();
+            let held = (0..n).map(|i| col.and_then(|c| c.get(i)).map(|v| if k == "instrument" && v == "invit" { "reit" } else { v }));
+            let c: TextColumn = held.chain(own.iter().map(|v| v.as_deref())).collect();
+            (k, c)
+        })
+        .collect();
+    Arc::new(StateFile { version: state.version, asof: state.asof, tickers: tickers.into(), num, text })
 }
 
 /// The field catalog of a table `build_with` made: a field of the state, `f.` fundamentals included, is offered only
@@ -289,5 +341,21 @@ mod tests {
         assert_eq!(prev_trading_day(d(2026, 12, 28), &none), d(2026, 12, 25));
         assert_eq!(last_opened_session(ist(2026, 12, 26, 12, 0), &none), d(2026, 12, 25), "a Saturday");
         assert_eq!(ist_date_ms(ist_midnight_ms(d(2026, 12, 24))), Some(d(2026, 12, 24)));
+    }
+
+    /// specs/screener-plugin-markets.md REQ-SCREEN-MKT-010, REQ-SCREEN-MKT-011.A3: an InvIT reads REIT / InvIT; a
+    /// plugin's index the state does not hold follows its rows, instrument Index and its exchange as segment.
+    #[test]
+    fn listings_add_the_plugins_index_and_fold_invits() {
+        let s: Arc<StateFile> = Arc::new(serde_json::from_value(serde_json::json!({"version": 1, "asof": "2026-12-24", "tickers": ["NSE:PGINVIT", "NSE:EMBASSY"],
+            "num": {"close": [90.0, 400.0]}, "text": {"instrument": ["invit", "reit"]}})).unwrap());
+        assert_eq!(with_listings(&s, &[]).text("instrument", 0), Some("reit"));
+        let v = with_listings(&s, &[Extra { ticker: "NSE:NIFTY_50".into(), name: "NIFTY 50".into(), exchange: "NSE".into(), kind: "index".into() }]);
+        assert_eq!(v.tickers.len(), 3);
+        assert_eq!((v.text("instrument", 0), v.text("instrument", 1), v.text("instrument", 2)), (Some("reit"), Some("reit"), Some("index")));
+        assert_eq!((v.text("segment", 2), v.text("listing", 2), v.num("close", 2)), (Some("NSE"), Some("primary"), None));
+        assert!(v.check().is_ok());
+        let plain: Arc<StateFile> = Arc::new(serde_json::from_value(serde_json::json!({"version": 1, "asof": "2026-12-24", "tickers": ["NSE:A"], "num": {}, "text": {}})).unwrap());
+        assert!(Arc::ptr_eq(&with_listings(&plain, &[]), &plain), "nothing to change: the state itself");
     }
 }
