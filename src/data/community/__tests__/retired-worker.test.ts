@@ -9,6 +9,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 // @ts-expect-error node builtin (the project has no @types/node)
 import { join } from "node:path";
+// @ts-expect-error node builtin (the project has no @types/node)
+import { fileURLToPath } from "node:url";
 
 /*
  * The fork's copy of the community Worker is retired (specs/hub-community.md REQ-COMC-008): the hub serves the
@@ -17,7 +19,8 @@ import { join } from "node:path";
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 declare const process: any;
-const ROOT = new URL("../../../../", import.meta.url).pathname;
+// A file path on every OS (`URL.pathname` reads `/D:/…` on Windows).
+const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
 describe("the community Worker is retired (REQ-COMC-008.A1)", () => {
   it("has no deploy/community and no community deploy workflow", () => {
@@ -83,14 +86,15 @@ describe("community-post.mjs against a fake hub (REQ-COMC-008.A3, A4)", () => {
     );
     writeFileSync(join(dir, "rules.txt"), "Buy the gap.");
     writeFileSync(join(dir, "stocks.json"), "[]");
-    writeFileSync(join(dir, "s", "NSE:TCS.json"), "{}");
-    writeFileSync(join(dir, "s", "NSE:INFY.json"), "{}");
+    // No `:` in the names: Windows refuses it in a file name.
+    writeFileSync(join(dir, "s", "NSE_TCS.json"), "{}");
+    writeFileSync(join(dir, "s", "NSE_INFY.json"), "{}");
     const token = "mdh_live_secret_token";
     const r = await run(["backtest", dir, "Gap strategy"], { COMMUNITY_URL: base, COMMUNITY_TOKEN: token, COMMUNITY_RETRY_MS: "10" });
     expect(r.code).toBe(0);
     expect(r.out).not.toContain(token);
     const puts = hits.filter((h) => h.method === "PUT" && h.auth === `Bearer ${token}`).map((h) => h.url);
-    expect(new Set(puts)).toEqual(new Set(["/community/bot/backtests/bt1/stocks.json", "/community/bot/backtests/bt1/s/NSE:TCS.json", "/community/bot/backtests/bt1/s/NSE:INFY.json"]));
+    expect(new Set(puts)).toEqual(new Set(["/community/bot/backtests/bt1/stocks.json", "/community/bot/backtests/bt1/s/NSE_TCS.json", "/community/bot/backtests/bt1/s/NSE_INFY.json"]));
     expect(puts.length).toBe(4); // one tried again
     expect(hits[0]).toMatchObject({ method: "POST", url: "/community/bot/communities/c%3Abacktests/posts" });
   });
