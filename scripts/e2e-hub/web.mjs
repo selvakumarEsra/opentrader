@@ -58,6 +58,10 @@ const IMAGE = env("E2E_WEB_IMAGE", "");
  */
 const GATEWAY_TOKEN = process.env.OT_GATEWAY_TOKEN || process.env.OPENTRADER_GATEWAY_TOKEN || "";
 const DOCKER_NETWORK = env("E2E_DOCKER_NETWORK", "mdh-e2e-net");
+/** seed: the stack's seed values are checked; real: the stack holds real data (run.sh E2E_HUB_DATA), checked by shape */
+const REAL = env("E2E_HUB_DATA", "seed") === "real";
+/** RELIANCE's instrument token on the stack: the NATS subjects of the stream checks (run.sh reads it from ClickHouse) */
+const REL_TOKEN = env("E2E_RELIANCE_TOKEN", "2885");
 const HUB_HOST = env("E2E_HUB_HOST", "host.docker.internal");
 const STATIC_DIR = env("E2E_STATIC_DIR", path.join(ROOT, "dist-web"));
 const RUN = crypto.randomBytes(3).toString("hex");
@@ -492,14 +496,16 @@ async function main() {
     check(d.status === 200 && dd?.ticker === "NSE:RELIANCE" && dd?.isin === "INE002A01018", "ticker details", st(d));
     check(d.headers.get("x-server-time") && Math.abs(Number(d.headers.get("x-server-time")) - Date.now()) < 10_000, "X-Server-Time on a relayed answer", d.headers.get("x-server-time"));
     const s = await A.b.api("GET", "/hub/market/v1/snapshot/NSE:RELIANCE");
-    check(s.status === 200 && s.data?.quote?.bid === 100.5 && s.data?.quote?.ask === 100.6, "snapshot with its quote", st(s));
+    // real data on a closed day: the realtime loader wrote no quote, so the snapshot has none or a real one
+    const realQuote = (x) => x == null || (x.bid > 0 && x.ask >= x.bid);
+    check(s.status === 200 && (REAL ? s.data?.prev?.c > 0 && realQuote(s.data?.quote) : s.data?.quote?.bid === 100.5 && s.data?.quote?.ask === 100.6), "snapshot with its quote", st(s));
     check(s.headers.get("x-server-time"), "X-Server-Time on the snapshot");
     const q = await A.b.api("GET", "/hub/market/v1/quote/NSE:RELIANCE");
-    check(q.status === 200 && q.data?.quote?.bid === 100.5, "quote route", st(q));
+    check(q.status === 200 && (REAL ? realQuote(q.data?.quote) : q.data?.quote?.bid === 100.5), "quote route", st(q));
     const bars = await A.b.api("GET", "/hub/market/v1/bars/NSE:RELIANCE?tf=1d&from=2019-01-01&to=2026-12-31");
     check(bars.status === 200 && Array.isArray(bars.data?.t) && bars.data.t.length > 0 && bars.data.c?.length === bars.data.t.length, "daily bars", st(bars));
     const sp = await A.b.api("GET", "/hub/market/v1/splits?ticker=NSE:INFY");
-    check(sp.status === 200 && sp.data?.corrected === "2026-12-20T10:00:00.000Z" && Array.isArray(sp.data?.splits), "splits carry corrected", st(sp));
+    check(sp.status === 200 && (REAL ? "corrected" in (sp.data ?? {}) : sp.data?.corrected === "2026-12-20T10:00:00.000Z") && Array.isArray(sp.data?.splits), "splits carry corrected", st(sp));
     const nf = await A.b.api("GET", "/hub/market/v1/tickers/NSE:NOSUCH");
     check(nf.status === 404 && nf.data?.code === "NOT_FOUND", "an unknown ticker is the hub's 404", st(nf));
     check(![d, s, q, bars, sp].some((r) => r.text.includes("mdh_live_")), "no token in any market answer");
@@ -556,9 +562,9 @@ async function main() {
     const now = Date.now();
     const minute = now - (now % 60_000);
     await natsPublish([
-      ["mdh.rt.dhan.2885.trade", JSON.stringify({ p: 101.5, s: 10, t: now })],
-      ["mdh.rt.dhan.2885.bar", JSON.stringify({ o: 100, h: 102, l: 99.5, c: 101.5, v: 35, closed: false, t: minute })],
-      ["mdh.rt.dhan.2885.quote", JSON.stringify({ bp: 100.5, bs: 200, ap: 100.6, as: 150, t: now })],
+      [`mdh.rt.dhan.${REL_TOKEN}.trade`, JSON.stringify({ p: 101.5, s: 10, t: now })],
+      [`mdh.rt.dhan.${REL_TOKEN}.bar`, JSON.stringify({ o: 100, h: 102, l: 99.5, c: 101.5, v: 35, closed: false, t: minute })],
+      [`mdh.rt.dhan.${REL_TOKEN}.quote`, JSON.stringify({ bp: 100.5, bs: 200, ap: 100.6, as: 150, t: now })],
     ]);
     // (a new subscriber may first get the last bar or quote the hub holds: the newest of each kind is checked)
     const got = await eventually(8000, () => w.messages.some((m) => m.type === "bar" && m.t === minute) && ["trade", "quote"].every((k) => w.messages.some((m) => m.type === k)));

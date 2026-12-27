@@ -4,6 +4,10 @@
 //!   OPENTRADER_E2E_HUB=http://127.0.0.1:25088 OPENTRADER_E2E_USER=<email> OPENTRADER_E2E_PASSWORD=<password> \
 //!   OPENTRADER_E2E_NATS=127.0.0.1:25422 cargo test --lib hub_e2e -- --ignored --nocapture
 //!
+//! OPENTRADER_E2E_DATA=real (run.sh E2E_HUB_DATA=real): the stack holds real data (the hub's dhan-batch.sh), so the
+//! seed-only values (its quote, its Muhurat row, Republic Day 2027) are checked by shape; OPENTRADER_E2E_RELIANCE_TOKEN
+//! is RELIANCE's instrument token there (default the seed's 2885), the NATS subjects the live check publishes on.
+//!
 //! Covers the loopback sign-in (specs/hub-sign-in.md, scripted: the portal's login and consent are made by an HTTP
 //! client in place of the browser), the Market API client (india-hub-market.md), account sync's calls
 //! (account-sync.md) and the live task on the hub's real-time stream (hub-live-stream.md), fed by trades, bars and
@@ -171,6 +175,8 @@ async fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
 async fn the_desktop_hub_client_against_a_running_hub() {
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set (scripts/e2e-hub/run.sh sets it)"));
     let (address, email, password, nats) = (env("OPENTRADER_E2E_HUB"), env("OPENTRADER_E2E_USER"), env("OPENTRADER_E2E_PASSWORD"), env("OPENTRADER_E2E_NATS"));
+    let real = std::env::var("OPENTRADER_E2E_DATA").is_ok_and(|v| v == "real");
+    let rel = std::env::var("OPENTRADER_E2E_RELIANCE_TOKEN").unwrap_or_else(|_| "2885".into());
     let mut passed = 0;
 
     // ── sign-in: loopback OAuth, the portal's login and consent scripted ──
@@ -205,15 +211,26 @@ async fn the_desktop_hub_client_against_a_running_hub() {
     let snap = crate::hub_market::snapshot(&route("NSE:RELIANCE")).await.expect("snapshot");
     assert!(snap.last > 0.0, "{:?}", serde_json::to_string(&snap));
     let q = crate::hub_market::quote(&route("NSE:RELIANCE")).await.expect("quote");
-    assert_eq!((q.bid, q.ask), (Some(100.5), Some(100.6)), "{q:?}");
+    if real {
+        // a closed day: no realtime quote (each empty side is sent as 0, chart_quote), or a real one
+        let (b, a) = (q.bid.unwrap_or(0.0), q.ask.unwrap_or(0.0));
+        assert!((b == 0.0 && a == 0.0) || (b > 0.0 && a >= b), "{q:?}");
+    } else {
+        assert_eq!((q.bid, q.ask), (Some(100.5), Some(100.6)), "{q:?}");
+    }
     let daily = crate::hub_market::daily(&route("NSE:RELIANCE"), 4000).await.expect("daily bars");
     assert!(!daily.is_empty());
     // INFY's bars were corrected (the stack's seed): its daily read goes through the corrected check.
     assert!(!crate::hub_market::daily(&route("NSE:INFY"), 4000).await.expect("INFY daily").is_empty());
     // The session follows the hub's NSE calendar (the stack's seed: Christmas, Republic Day, a Muhurat session).
     let session = crate::hub_market::session(&route("NSE:RELIANCE")).await;
-    assert!(session.holidays.contains("20261225") && session.holidays.contains("20270126"), "{}", session.holidays);
-    assert_eq!(session.corrections, "1800-1915:20261108");
+    if real {
+        // NSE's own list as the hub's reference job loads it
+        assert!(session.holidays.contains("20261225"), "{}", session.holidays);
+    } else {
+        assert!(session.holidays.contains("20261225") && session.holidays.contains("20270126"), "{}", session.holidays);
+        assert_eq!(session.corrections, "1800-1915:20261108");
+    }
     passed += 1;
     eprintln!(
         "  ok   [desktop] market: details, snapshot ({}), quote {:?}/{:?}, {} daily bars, holidays {}",
@@ -253,9 +270,9 @@ async fn the_desktop_hub_client_against_a_running_hub() {
     let now = chrono::Utc::now().timestamp_millis();
     let minute = now - now % 60_000;
     nats_publish(&nats, &[
-        ("mdh.rt.dhan.2885.trade".into(), format!(r#"{{"p":104.25,"s":3,"t":{now}}}"#)),
-        ("mdh.rt.dhan.2885.bar".into(), format!(r#"{{"o":104,"h":105,"l":103.5,"c":104.25,"v":7,"closed":false,"t":{minute}}}"#)),
-        ("mdh.rt.dhan.2885.quote".into(), format!(r#"{{"bp":104.2,"bs":20,"ap":104.3,"as":15,"t":{now}}}"#)),
+        (format!("mdh.rt.dhan.{rel}.trade"), format!(r#"{{"p":104.25,"s":3,"t":{now}}}"#)),
+        (format!("mdh.rt.dhan.{rel}.bar"), format!(r#"{{"o":104,"h":105,"l":103.5,"c":104.25,"v":7,"closed":false,"t":{minute}}}"#)),
+        (format!("mdh.rt.dhan.{rel}.quote"), format!(r#"{{"bp":104.2,"bs":20,"ap":104.3,"as":15,"t":{now}}}"#)),
     ])
     .await;
     wait_for("the trade, bar and quote", 10, || {

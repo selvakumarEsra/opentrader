@@ -47,6 +47,21 @@ alike: a forwarder container (`alpine:3.20` + socat) in the server container's n
 portal. Five more checks: the image's user, allocator setting and ports, the server process not root, and the compose
 file's health check. Containers and volume are removed at the end.
 
+## Real Indian data
+
+The hub's `deploy/tests/e2e/dhan-batch.sh` loads real Dhan bars into the same stack (no seed). With
+`DHAN_BATCH_KEEP=1` it leaves the stack up, and this suite runs against it:
+
+```bash
+E2E_HUB_RUNNING=1 E2E_HUB_DATA=real MDH_E2E_WORK=<the hub run's folder> scripts/e2e-hub/run.sh
+```
+
+`E2E_HUB_RUNNING=1` uses the running stack and neither starts nor stops it. `E2E_HUB_DATA=real` checks the seed's
+own values by shape instead: the seeded quote (a closed day has none), INFY's correction time, the closed XYZ and
+the Muhurat row. The NATS checks publish on RELIANCE's token as the stack holds it (200002885). The browser
+version's headless check runs on the same stack: `GUIDE_WORK=<dir> node scripts/guide-shots/env.mjs &`, then
+`GUIDE_WORK=<dir> node scripts/guide-shots/check-india.mjs`.
+
 ## US listings
 
 ```sh

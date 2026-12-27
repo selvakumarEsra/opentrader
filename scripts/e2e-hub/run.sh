@@ -14,6 +14,10 @@
 #   E2E_WEB_IMAGE    the web server as this image in a container (e.g. opentrader-web:e2e, built from
 #                    src-tauri/crates/server/Dockerfile) instead of the binary; needs MDH_E2E_NATIVE=0 (the hub's
 #                    Docker network). See README.md.
+#   E2E_HUB_RUNNING=1 use the hub stack already up on the e2e ports (MDH_E2E_WORK its scratch folder): no up/down here
+#   E2E_HUB_DATA     seed (default): the checks of the stack's seed values; real: the stack holds real data
+#                    (market-data-hub deploy/tests/e2e/dhan-batch.sh with DHAN_BATCH_KEEP=1), so the seed-only values
+#                    (the seeded quote, INFY's correction time, the closed XYZ, the Muhurat row) are checked by shape
 #   OT_GATEWAY_TOKEN the OpenTrader gateway's token: US listings checked too (the web server's against the real gateway,
 #                    and the desktop crate's gated test). Passed through the environment only; cargo never sees it
 #                    under the name build.rs would compile in.
@@ -23,12 +27,20 @@ HUB=${MDH_HUB_DIR:-$(cd "$FORK/../.." && pwd)/market-data-hub-supertrader}
 [[ -x $HUB/deploy/tests/e2e/stack.sh ]] || { echo "e2e-hub: no hub checkout at $HUB (set MDH_HUB_DIR)" >&2; exit 2; }
 WORK=${E2E_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/ot-e2e-hub.XXXXXX")}
 mkdir -p "$WORK"
-export MDH_E2E_NATIVE=${MDH_E2E_NATIVE:-1} MDH_E2E_WORK=$WORK/hub
+RUNNING=${E2E_HUB_RUNNING:-0}
+export E2E_HUB_DATA=${E2E_HUB_DATA:-seed}
+[[ $E2E_HUB_DATA == seed || $E2E_HUB_DATA == real ]] || { echo "e2e-hub: E2E_HUB_DATA must be seed or real" >&2; exit 2; }
+if [[ $RUNNING == 1 ]]; then
+  [[ -n ${MDH_E2E_WORK:-} ]] || { echo "e2e-hub: E2E_HUB_RUNNING=1 needs MDH_E2E_WORK (the running stack's folder)" >&2; exit 2; }
+  export MDH_E2E_NATIVE=${MDH_E2E_NATIVE:-1}
+else
+  export MDH_E2E_NATIVE=${MDH_E2E_NATIVE:-1} MDH_E2E_WORK=$WORK/hub
+fi
 log() { echo "e2e-hub: $*"; }
 
 cleanup() {
   [[ ${E2E_KEEP:-0} == 1 ]] && { log "kept: stack up, scratch $WORK"; return; }
-  bash "$HUB/deploy/tests/e2e/stack.sh" down >/dev/null 2>&1 || true
+  [[ $RUNNING == 1 ]] || bash "$HUB/deploy/tests/e2e/stack.sh" down >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -45,8 +57,17 @@ if [[ -z ${E2E_WEB_IMAGE:-} ]] && [[ ${E2E_BUILD:-0} == 1 || ! -f $FORK/dist-web
   (cd "$FORK" && npm run build:web)
 fi
 
-log "hub stack up ($HUB)"
-bash "$HUB/deploy/tests/e2e/stack.sh" up
+if [[ $RUNNING == 1 ]]; then
+  curl -sf http://127.0.0.1:25089/healthz >/dev/null && curl -sf http://127.0.0.1:25088/healthz >/dev/null \
+    || { echo "e2e-hub: E2E_HUB_RUNNING=1 but no hub stack answers on 25088/25089" >&2; exit 2; }
+  log "the running hub stack ($E2E_HUB_DATA data)"
+else
+  log "hub stack up ($HUB)"
+  bash "$HUB/deploy/tests/e2e/stack.sh" up
+fi
+# RELIANCE's instrument token on the stack (the seed's 2885, Dhan's real 200002885): the subject the NATS checks publish on
+RELIANCE_TOKEN=$(curl -sf http://127.0.0.1:25123/ --data-binary "SELECT instrument_token FROM ohlcv_in.instruments_latest WHERE exchange = 'NSE' AND tradingsymbol = 'RELIANCE'" || true)
+export E2E_RELIANCE_TOKEN=${RELIANCE_TOKEN:-2885}
 
 status=0
 log "web: the server against the hub"
@@ -57,14 +78,14 @@ if [[ -f $WORK/desktop-user.json ]]; then
   user=$(node -p "require('$WORK/desktop-user.json').email")
   pass=$(node -p "require('$WORK/desktop-user.json').password")
   (cd "$FORK/src-tauri" && OPENTRADER_E2E_HUB=http://127.0.0.1:25088 OPENTRADER_E2E_USER=$user OPENTRADER_E2E_PASSWORD=$pass \
-    OPENTRADER_E2E_NATS=127.0.0.1:25422 env -u OPENTRADER_GATEWAY_TOKEN cargo test --lib hub_e2e -- --ignored --nocapture) || status=1
+    OPENTRADER_E2E_NATS=127.0.0.1:25422 OPENTRADER_E2E_DATA=$E2E_HUB_DATA OPENTRADER_E2E_RELIANCE_TOKEN=$E2E_RELIANCE_TOKEN env -u OPENTRADER_GATEWAY_TOKEN cargo test --lib hub_e2e -- --ignored --nocapture) || status=1
 else
   log "desktop: skipped (the web run made no user)"; status=1
 fi
 if [[ -f $WORK/market-token ]]; then
   log "web server crate: the hub's Market API as the browser version reads it (india_e2e.rs)"
   (cd "$FORK/src-tauri" && OPENTRADER_E2E_MARKET=http://127.0.0.1:25089 OPENTRADER_E2E_MARKET_TOKEN=$(cat "$WORK/market-token") \
-    env -u OPENTRADER_GATEWAY_TOKEN cargo test -p opentrader-server india_e2e -- --ignored --nocapture) || status=1
+    OPENTRADER_E2E_DATA=$E2E_HUB_DATA env -u OPENTRADER_GATEWAY_TOKEN cargo test -p opentrader-server india_e2e -- --ignored --nocapture) || status=1
 fi
 if [[ -n ${OT_GATEWAY_TOKEN:-} ]]; then
   log "desktop: US listings through the real gateway"
