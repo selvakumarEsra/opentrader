@@ -6,10 +6,10 @@ import path from "node:path";
 
 const require = createRequire(import.meta.url);
 
-export async function openApp({ work, width = 1456, height = 900, scale = 1, theme = "dark", channel = process.env.GUIDE_CHROME_CHANNEL ?? "chrome" }) {
+export async function openApp({ work, width = 1456, height = 900, scale = 1, theme = "dark", channel = process.env.GUIDE_CHROME_CHANNEL ?? "chrome", session = "session.json", profile = "profile" }) {
   const { chromium } = require(process.env.GUIDE_PLAYWRIGHT ?? "playwright");
-  const s = JSON.parse(fs.readFileSync(path.join(work, "session.json"), "utf8"));
-  const context = await chromium.launchPersistentContext(path.join(work, "profile"), {
+  const s = JSON.parse(fs.readFileSync(path.join(work, session), "utf8"));
+  const context = await chromium.launchPersistentContext(path.join(work, profile), {
     channel: channel || undefined,
     args: [`--host-resolver-rules=MAP app.e2e.test 127.0.0.1:${s.proxyPort}`, "--ignore-certificate-errors", "--lang=en-GB"],
     viewport: { width, height },

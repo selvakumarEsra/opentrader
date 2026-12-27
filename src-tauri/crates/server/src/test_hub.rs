@@ -43,6 +43,9 @@ pub struct Stub {
     pub india_status: Mutex<u16>,
     /// `<Authorization> <query>` of each `/market/v1/snapshot?tickers=` request.
     pub snapshots: Mutex<Vec<String>>,
+    /// `<Authorization> <path>` of each owner-only fundamentals request (`/v1/listings/…/fundamentals/company`,
+    /// `/v1/fundamentals/companies`).
+    pub fundamentals: Mutex<Vec<String>>,
 }
 
 /// The India screener state the stub answers: RELIANCE on NSE and BSE (its secondary listing) and INFY, as of Thu
@@ -211,6 +214,37 @@ pub async fn stub_hub(scope: &str) -> (String, Arc<Stub>) {
                 r.headers_mut().insert("etag", axum::http::HeaderValue::from_static("\"s1\""));
                 r.headers_mut().insert("x-server-time", axum::http::HeaderValue::from_static("1798300000000"));
                 r
+            }),
+        )
+        .route(
+            "/v1/listings/{listing}/fundamentals/company",
+            get(|State(s): State<Arc<Stub>>, axum::extract::Path(listing): axum::extract::Path<String>, headers: HeaderMap| async move {
+                let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                s.fundamentals.locked().push(format!("{auth} /v1/listings/{listing}/fundamentals/company"));
+                // As the hub (REQ-SCR-009): only the owner's token reads; anyone else gets the same 404 as no data.
+                if auth != format!("Bearer {}", s.valid.locked()) {
+                    return hub_error(StatusCode::NOT_FOUND, "not_found");
+                }
+                match listing.as_str() {
+                    "NSE:ABB" => Json(serde_json::json!({"listing_id": 7, "exchanges": ["NSE", "BSE"], "as_of": "2026-12-26T08:41:48Z",
+                        "companies": [{"basis": "consolidated", "company_name": "ABB INDIA LTD", "face_value": 2, "current_price": 5600, "market_cap": 160414.64, "as_of": "2026-12-26T08:41:48Z"}],
+                        "financials": {"consolidated": {"results_annual": [{"item": "sales", "period_end": "2025-12-31", "value": 12000.5, "unit": "inr_crore"}]}}}))
+                    .into_response(),
+                    "US:AAPL" => hub_error(StatusCode::NOT_FOUND, "market_not_enabled"),
+                    _ => hub_error(StatusCode::NOT_FOUND, "not_found"),
+                }
+            }),
+        )
+        .route(
+            "/v1/fundamentals/companies",
+            get(|State(s): State<Arc<Stub>>, headers: HeaderMap| async move {
+                let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                s.fundamentals.locked().push(format!("{auth} /v1/fundamentals/companies"));
+                if auth != format!("Bearer {}", s.valid.locked()) {
+                    return hub_error(StatusCode::NOT_FOUND, "not_found");
+                }
+                Json(serde_json::json!({"companies": [{"listing": "NSE:ABB", "company_name": "ABB INDIA LTD", "bases": ["consolidated"], "exchanges": ["NSE", "BSE"], "market_cap": 160414.64, "as_of": "2026-12-26T08:41:48Z"}]}))
+                    .into_response()
             }),
         )
         .route(

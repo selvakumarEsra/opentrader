@@ -675,6 +675,39 @@ mod tests {
         assert_eq!(r.status(), 404);
     }
 
+    // specs/fundamentals-view.md REQ-FUND-VIEW-014.A4: the company page's two owner-only reads go to the hub with the
+    // visitor's session token, and the hub's answer, a 404 included, comes back unchanged.
+    #[tokio::test]
+    async fn fundamentals_reach_the_hub_with_the_visitors_token() {
+        let (hub, stub) = stub_hub("rest:read web").await;
+        let (origin, _auth, b) = web(&hub).await;
+        let company = format!("{origin}/hub/v1/listings/NSE%3AABB/fundamentals/company");
+        let r = b.get(&company).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+        assert!(stub.fundamentals.locked().is_empty(), "nothing sent to the hub without a session");
+        let cookie = sign_in(&origin, &b).await;
+        let r = b.get(&company).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let v: serde_json::Value = r.json().await.unwrap();
+        assert_eq!(v["companies"][0]["company_name"], "ABB INDIA LTD");
+        assert_eq!(v["exchanges"], serde_json::json!(["NSE", "BSE"]));
+        let r = b.get(format!("{origin}/hub/v1/fundamentals/companies")).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let body = r.text().await.unwrap();
+        assert!(body.contains("NSE:ABB") && !body.contains("mdh_"));
+        for (listing, code) in [("NSE:NOSUCH", "not_found"), ("US:AAPL", "market_not_enabled")] {
+            let r = b.get(format!("{origin}/hub/v1/listings/{listing}/fundamentals/company")).header("cookie", &cookie).send().await.unwrap();
+            assert_eq!(r.status(), 404, "{listing}");
+            let v: serde_json::Value = r.json().await.unwrap();
+            assert_eq!(v["error"]["code"], code, "the hub's 404 body passes through");
+        }
+        let seen = stub.fundamentals.locked().clone();
+        assert_eq!(seen.len(), 4);
+        assert!(seen.iter().all(|s| s.starts_with("Bearer mdh_live_access0 ")), "{seen:?}");
+        assert_eq!(seen[0], "Bearer mdh_live_access0 /v1/listings/NSE:ABB/fundamentals/company");
+        assert_eq!(seen[1], "Bearer mdh_live_access0 /v1/fundamentals/companies");
+    }
+
     // REQ-HSI-009.A3
     #[tokio::test]
     async fn a_state_not_issued_or_used_is_refused() {

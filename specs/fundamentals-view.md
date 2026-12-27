@@ -37,6 +37,11 @@ REQ-SCR-001). It serves them through its owner-only endpoint `GET /v1/listings/{
 from those raw values (REQ-FUND-VIEW-005): Expenses, Operating Profit, OPM %, Tax %, Dividend Payout %, TTM, Net
 Worth, P/E and the ratios.
 
+Update (owner, 27/12/2026): the page reads the hub with the **hub sign-in** (specs/hub-sign-in.md). While signed in,
+its calls carry the session's token and the token pasted in Settings is not used; the pasted token serves only while
+signed out (REQ-HSI-008). The browser version reads the two endpoints through its web server, which attaches the
+visitor's session token; the page never holds a hub token (REQ-FUND-VIEW-014).
+
 **Personal use.** The data is licensed for the owner's personal use (REQ-SCR-009). The app shows it only to whoever
 holds the hub token. It never passes the data on: no MCP tool, agent guide, community post or shared layout carries
 it. Following AGENTS.md, the code and the interface text never name the hub's upstream source. The page's source
@@ -67,6 +72,9 @@ A **Test** button checks the address and the token against the hub and shows the
 
 Until an address and a token are set, the company page says how to set them (REQ-FUND-VIEW-003.A4).
 
+The pasted token is the signed-out path only: while the app is signed in to the hub at this address, the session's
+token is used instead (REQ-FUND-VIEW-014, REQ-HSI-008). The browser version has no token field (REQ-HSI-009).
+
 implementations:
   - src/window/header/app-settings/HubTab.tsx:HubTab
   - src/window/header/AppSettingsDialog.tsx:AppSettingsDialog
@@ -95,7 +103,7 @@ verifies:
 ## The app MUST read a company's raw fundamentals from the hub and report each failure plainly
 
 A Tauri command, `hub_company_fundamentals(listing)`, calls `GET <address>/v1/listings/{listing}/fundamentals/company`
-with the token as a Bearer header. It returns the hub's answer, typed as REQ-SCR-009 fixes it:
+with the session's token (signed in) or the pasted token (signed out) as a Bearer header (REQ-FUND-VIEW-014). It returns the hub's answer, typed as REQ-SCR-009 fixes it:
 - `listing_id`;
 - `as_of`;
 - `companies[]`, each with `basis`, `company_name`, `face_value`, `current_price` and `market_cap`;
@@ -110,9 +118,10 @@ The command maps each failure to one of these outcomes, never to an empty page:
 
 | Hub answer | Outcome shown |
 |---|---|
-| no address or token set | `not_configured` |
-| 401 (missing, invalid, expired or revoked token) | `token_rejected` |
-| 404 `not_found` | `no_data` ("No fundamentals stored for this company yet.") |
+| no hub address set (desktop) | `not_configured` |
+| not signed in and no pasted token; or the hub ended the session (desktop: the app signs out, REQ-HSI-007); browser version: the web server answers 401 (no session) | `signed_out` |
+| 401 to the pasted token (missing, invalid, expired or revoked) | `token_rejected` |
+| 404 `not_found` (also what a signed-in user who is not the hub's owner gets: the hub does not tell them apart) | `no_data` ("No fundamentals stored for this company yet.") |
 | 404 `market_not_enabled` | `market_not_enabled` |
 | other status, timeout, unreadable body | `unavailable`, with the hub's `ref` when it gives one |
 
@@ -188,6 +197,7 @@ verifies:
 <!-- id: REQ-FUND-VIEW-003.A4 -->
 - Each outcome of REQ-FUND-VIEW-002 shows its own message in the page:
   - `not_configured` says to set the hub in Settings, with a button that opens that section;
+  - `signed_out` says to sign in to the market data hub, with a Sign in button (REQ-FUND-VIEW-014);
   - `token_rejected` says the hub refused the token;
   - `no_data` says no fundamentals are stored yet;
   - `market_not_enabled` says fundamentals are for Indian companies only;
@@ -448,7 +458,7 @@ implementations:
 <!-- id: REQ-FUND-VIEW-011 -->
 ## The main menu's Markets MUST list each market's companies with stored fundamentals and open a company's page
 
-The main menu (desktop) has a **Markets** row. It opens the Markets dialog:
+The main menu has a **Markets** row, in the desktop app and in the browser version (REQ-FUND-VIEW-014). It opens the Markets dialog:
 - tabs of the markets, today **India** only: the one market the hub stores fundamentals for;
 - a search box that filters the list by name or symbol, every word, in any case;
 - the count of companies shown;
@@ -458,11 +468,14 @@ The main menu (desktop) has a **Markets** row. It opens the Markets dialog:
 Clicking a company closes the dialog and opens its company page (REQ-FUND-VIEW-003) for that listing. The list is
 read when the dialog opens. A failure says why in the list, the outcomes of REQ-FUND-VIEW-002:
 - `not_configured` and `token_rejected` offer a button that opens Settings > Market data hub;
+- `signed_out` offers Sign in;
 - `no_data` reads "No companies with stored fundamentals.";
 - `unavailable` shows the hub's detail.
 
 implementations:
   - src/window/shell/MainMenu.tsx:MainMenu
+  - src/window/company/sign-in.ts:sessionAccount
+  - src/window/company/sign-in.ts:signIn
   - src/window/shell/TabPanelActions.tsx:TabPanelActions
   - src/window/markets/MarketsDialog.tsx:MarketsDialog
   - src/data/markets.ts:filterCompanies
@@ -563,3 +576,71 @@ verifies:
 - With tabs [chart, POLYCAB, 506906] open, restarting the app shows the same three tabs in that order, and the active one is the same.
 <!-- id: REQ-FUND-VIEW-013.A5 -->
 - The tab menu of a company tab offers no Duplicate and no Move to new window, and dragging it out of the strip does not open a window.
+
+<!-- id: REQ-FUND-VIEW-014 -->
+## The company page and the Markets list MUST read the hub with the hub sign-in, in the desktop app and the browser version
+
+Owner decision (27/12/2026): when signed in, the session's token replaces the pasted Settings token; the pasted token
+is used only while signed out.
+
+**Desktop.** `hub_company_fundamentals` and `hub_fundamentals_companies` send their request through the hub session
+(`hub_session::send`): signed in to the hub at Settings' address, the session's access token (refreshed when due, one
+retry after a 401); signed out, the pasted token; neither, no request and the outcome `signed_out`. A session the hub
+ended is `signed_out` (the app is signed out, REQ-HSI-007), never a fall back to the pasted token (REQ-HSI-008.A4).
+
+**Browser version.** The page reads `GET /hub/v1/listings/{listing}/fundamentals/company` and
+`GET /hub/v1/fundamentals/companies` on its own web server, with no `Authorization` header. The web server's hub relay
+(REQ-HSI-009) sends them to the hub with the visitor's session token and passes the hub's status and body back
+unchanged, a 404 included, so the owner-only semantics of REQ-SCR-009/012 hold: a visitor who is not the owner gets
+the hub's 404 `not_found`. The relay never uses the web server's own hub token (`OPENTRADER_HUB_TOKEN`) for these
+paths: the data is for the owner's personal use. The page maps the answer to the outcomes of REQ-FUND-VIEW-002 itself
+(401 → `signed_out`, the relay's 502 `unreachable` → `unavailable` "hub not reachable") and keeps a company's answer
+30 minutes per signed-in account.
+
+**Both.** Signing in, out or into another account reads an open company page and the Markets list again. Markets is
+in the main menu of both builds, and a stock's name in the Screener's India market opens the company page in both.
+
+**Clear states:**
+
+| State | Outcome | Page shows |
+|---|---|---|
+| not signed in (no pasted token on the desktop) | `signed_out` | "Sign in to your market data hub to see company fundamentals." + Sign in |
+| signed in, not the hub's owner, or no rows for the company | `no_data` | "No fundamentals stored for this company yet." |
+| a non-Indian listing | `market_not_enabled` | "Company fundamentals are for Indian companies only." |
+| hub down | `unavailable` | the hub-unavailable text with "hub not reachable" |
+
+implementations:
+  - src-tauri/src/hub.rs:get_text
+  - src-tauri/src/hub.rs:configured
+  - src-tauri/src/hub.rs:hub_company_fundamentals
+  - src-tauri/src/hub.rs:hub_fundamentals_companies
+  - src/data/hub/fundamentals.ts:companyFundamentals
+  - src/data/hub/fundamentals.ts:fundamentalsCompanies
+  - src/data/hub/fundamentals.ts:failureOf
+  - src/data/company-page.ts:failureNote
+  - src/window/company/CompanyPage.tsx:CompanyPage
+  - src/window/markets/MarketsDialog.tsx:MarketsDialog
+  - src/window/shell/MainMenu.tsx:MainMenu
+  - src/window/company/sign-in.ts:sessionAccount
+  - src/window/company/sign-in.ts:signIn
+  - src-tauri/crates/server/src/hub_auth.rs:proxy
+
+verifies:
+  - src-tauri/src/hub_session.rs:the_session_token_reads_the_fundamentals
+  - src-tauri/src/hub.rs:signed_out_without_a_session_or_a_token
+  - src/data/hub/__tests__/fundamentals.test.ts:reqFundView014A3
+  - src/data/hub/__tests__/fundamentals.test.ts:reqFundView014A1
+  - src/data/__tests__/company-page.test.ts:reqFundView014A2
+  - src-tauri/crates/server/src/hub_auth.rs:fundamentals_reach_the_hub_with_the_visitors_token
+
+## Acceptance
+<!-- id: REQ-FUND-VIEW-014.A1 -->
+- Desktop, signed in with a pasted token also saved: the request for `NSE:ABB` carries the session's access token, not the pasted one. Signed out with the pasted token: it carries the pasted one.
+<!-- id: REQ-FUND-VIEW-014.A2 -->
+- Desktop, address set but signed out with no pasted token: the page shows the `signed_out` message with a Sign in button, and no request is made. With no address: `not_configured`.
+<!-- id: REQ-FUND-VIEW-014.A3 -->
+- Browser version: the page asks `/hub/v1/listings/NSE%3AABB/fundamentals/company` with no `Authorization` header; a 404 `not_found` yields `no_data`, a 404 `market_not_enabled` yields `market_not_enabled`, a 401 `missing_session` yields `signed_out` and the relay's 502 yields `unavailable` "hub not reachable".
+<!-- id: REQ-FUND-VIEW-014.A4 -->
+- The web server relays both fundamentals paths with the visitor's session token, passes a 404 `not_found` body through unchanged, and answers 401 without sending anything to the hub when there is no session; its own hub token is never sent for them.
+<!-- id: REQ-FUND-VIEW-014.A5 -->
+- Against a local hub seeded with real companies, the owner, signed in, opens NSE:ABB from Markets and from the Screener's India row in both builds, and Summary, Profit & Loss, Balance Sheet and Quarters show the hub's values; the Consolidated / Standalone switch changes them. A signed-in user who is not the owner sees the `no_data` state.

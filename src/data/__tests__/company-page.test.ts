@@ -19,6 +19,9 @@ describe("exchangeBadges", () => {
 const pageSource = Object.values(
   import.meta.glob("../../window/company/CompanyPage.tsx", { query: "?raw", import: "default", eager: true }) as Record<string, string>,
 )[0];
+const raw = (g: Record<string, unknown>) => Object.values(g)[0] as string;
+const marketsSource = raw(import.meta.glob("../../window/markets/MarketsDialog.tsx", { query: "?raw", import: "default", eager: true }));
+const menuSource = raw(import.meta.glob("../../window/shell/MainMenu.tsx", { query: "?raw", import: "default", eager: true }));
 
 // specs/fundamentals-view.md REQ-FUND-VIEW-003.A2
 function reqFundView003A2() {
@@ -64,9 +67,24 @@ function reqFundView003A6() {
   expect(pageSource).not.toContain("onKeyDown");
 }
 
+// specs/fundamentals-view.md REQ-FUND-VIEW-014.A2: signed out with no pasted token, the page offers Sign in; the
+// Markets list too, and the main menu offers Markets in both builds.
+function reqFundView014A2() {
+  const n = failureNote({ code: "signed_out", detail: null });
+  expect(n.text).toBe("Sign in to your market data hub to see company fundamentals.");
+  expect(n.signIn).toBe(true);
+  expect(n.settings).toBeNull();
+  expect(failureNote({ code: "not_configured", detail: null }).signIn).toBeFalsy();
+  expect(pageSource).toContain('data-name="company-sign-in"');
+  expect(marketsSource).toContain('data-name="markets-sign-in"');
+  expect(menuSource).toMatch(/out\.push\(\{ label: "Markets"/);
+  expect(menuSource).not.toMatch(/if \(desktop\) out\.push\(\{ label: "Markets"/);
+}
+
 describe("company page", () => {
   it("REQ-FUND-VIEW-003.A2: only India's names open the company page", reqFundView003A2);
   it("REQ-FUND-VIEW-003.A4: each outcome has its own message", reqFundView003A4);
   it("REQ-FUND-VIEW-003.A5: loading shows the row's name and a loading state per section", reqFundView003A5);
   it("REQ-FUND-VIEW-003.A6: no back link and no Esc close", reqFundView003A6);
+  it("REQ-FUND-VIEW-014.A2: signed out offers Sign in, and Markets is in both builds", reqFundView014A2);
 });

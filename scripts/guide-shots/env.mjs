@@ -7,7 +7,9 @@
  *
  * Env: GUIDE_WORK (scratch folder), GUIDE_PORTAL, GUIDE_GATEWAY, GUIDE_WEB_PORT, GUIDE_PROXY_PORT, GUIDE_SERVER_BIN,
  *      GUIDE_STATIC_DIR, GUIDE_ADMIN_EMAIL, GUIDE_ADMIN_PASSWORD (the stack's bootstrap password), GUIDE_GATEWAY_TOKEN
- *      (optional: the OpenTrader gateway's token, the server's US listings).
+ *      (optional: the OpenTrader gateway's token, the server's US listings), GUIDE_OWNER_SESSION=1 (also signs the stack's
+ *      admin, the hub's fundamentals owner, in and writes its cookie to $GUIDE_WORK/owner-session.json: the company
+ *      page's checks, check-company.mjs).
  */
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -131,19 +133,31 @@ async function main() {
   await startProxy({ listen: `127.0.0.1:${PROXY_PORT}`, target: `127.0.0.1:${PORT}`, dir: WORK });
 
   // the hub's sign-in: portal login, the server's gate, authorize, consent, callback
-  const b = new Browser();
-  const l = await b.req("POST", `${PORTAL}/api/auth/login`, { json: { email, password } });
-  if (l.status !== 200) throw new Error(`portal login: ${l.status}`);
-  const r0 = await b.req("GET", `${PUBLIC}/`);
-  if (r0.status !== 302) throw new Error(`gate: ${r0.status} ${r0.text.slice(0, 200)}`);
-  const a = await b.req("GET", r0.location);
-  const rid = new URL(a.location, PORTAL).searchParams.get("request");
-  const dec = await b.req("POST", `${PORTAL}/api/oauth/requests/${rid}`, { json: { approve: true, markets: ["IN"] } });
-  if (!dec.data?.redirect) throw new Error(`consent: ${dec.status} ${dec.text}`);
-  await b.req("GET", dec.data.redirect);
-  const session = b.cookies("app.e2e.test").get("ot_hub_session");
-  if (!session) throw new Error("no session cookie");
-  fs.writeFileSync(path.join(WORK, "session.json"), JSON.stringify({ origin: PUBLIC, proxyPort: PROXY_PORT, cookie: { name: "ot_hub_session", value: session } }));
+  const signIn = async (who, pass) => {
+    const b = new Browser();
+    const l = await b.req("POST", `${PORTAL}/api/auth/login`, { json: { email: who, password: pass } });
+    if (l.status !== 200) throw new Error(`portal login: ${l.status}`);
+    const r0 = await b.req("GET", `${PUBLIC}/`);
+    if (r0.status !== 302) throw new Error(`gate: ${r0.status} ${r0.text.slice(0, 200)}`);
+    const a = await b.req("GET", r0.location);
+    const rid = new URL(a.location, PORTAL).searchParams.get("request");
+    const dec = await b.req("POST", `${PORTAL}/api/oauth/requests/${rid}`, { json: { approve: true, markets: ["IN"] } });
+    if (!dec.data?.redirect) throw new Error(`consent: ${dec.status} ${dec.text}`);
+    await b.req("GET", dec.data.redirect);
+    const session = b.cookies("app.e2e.test").get("ot_hub_session");
+    if (!session) throw new Error("no session cookie");
+    return { origin: PUBLIC, proxyPort: PROXY_PORT, cookie: { name: "ot_hub_session", value: session } };
+  };
+  fs.writeFileSync(path.join(WORK, "session.json"), JSON.stringify(await signIn(email, password)));
+  if (process.env.GUIDE_OWNER_SESSION === "1") {
+    // The stack's MDH_SCREENER_OWNERS is its admin: the browser version's account for the owner-only fundamentals.
+    const list = await admin.req("GET", `${PORTAL}/api/admin/users?q=${encodeURIComponent(ADMIN_EMAIL)}`);
+    const rows = list.data?.users ?? list.data?.items ?? (Array.isArray(list.data) ? list.data : []);
+    const aid = rows.find((u) => u.email === ADMIN_EMAIL)?.id;
+    const ga = await admin.req("PUT", `${PORTAL}/api/admin/users/${aid}/app-scopes`, { json: { scopes: ["sync:rw", "stream:rt", "web"] } });
+    if (ga.status !== 200) throw new Error(`admin app scopes: ${ga.status} ${ga.text}`);
+    fs.writeFileSync(path.join(WORK, "owner-session.json"), JSON.stringify(await signIn(ADMIN_EMAIL, ADMIN_PASSWORD)));
+  }
   console.log(`guide-shots env: up (server ${LOCAL}, ${PUBLIC} on 127.0.0.1:${PROXY_PORT}), session in ${WORK}/session.json`);
   if (process.send) process.send("ready");
   await new Promise(() => {});

@@ -9,7 +9,7 @@
  *
  * The data is for the owner's personal use: nothing here hands it to the MCP server, the agent or a shared file.
  */
-use crate::hub_session::SendError;
+use crate::hub_session::{Hub, SendError};
 use opentrader_core::net::SharedClient;
 use opentrader_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
@@ -97,7 +97,7 @@ struct CompanyList {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HubFailure {
-    /// `not_configured`, `token_rejected`, `no_data`, `market_not_enabled` or `unavailable`.
+    /// `not_configured`, `signed_out`, `token_rejected`, `no_data`, `market_not_enabled` or `unavailable`.
     pub code: String,
     /// For `unavailable`: what the hub or the network said.
     pub detail: Option<String>,
@@ -145,11 +145,11 @@ pub fn checked_address(address: &str) -> Option<String> {
     (url.scheme() == "https" || (url.scheme() == "http" && local)).then(|| a.to_string())
 }
 
-/// A hub GET with the session's token, or `token` (the pasted one) while signed out: the answer's status and body.
-async fn get_text(address: &str, token: &str, url: &str) -> Result<(u16, String), HubFailure> {
-    let resp = crate::hub_session::send(address, Some(token), |t| CLIENT.get().get(url).bearer_auth(t)).await.map_err(|e| match e {
-        SendError::NotConfigured => HubFailure::new("not_configured", None),
-        SendError::Ended => HubFailure::new("token_rejected", None),
+/// A hub GET with the session's token, or `token` (the pasted one) while signed out: the answer's status and body
+/// (REQ-FUND-VIEW-014). Neither, or a session the hub ended (the app is then signed out), is `signed_out`.
+async fn get_text(hub: Option<&Hub>, address: &str, token: &str, url: &str) -> Result<(u16, String), HubFailure> {
+    let resp = crate::hub_session::send_via(hub, address, Some(token), |t| CLIENT.get().get(url).bearer_auth(t)).await.map_err(|e| match e {
+        SendError::NotConfigured | SendError::Ended => HubFailure::new("signed_out", None),
         SendError::Unreachable => HubFailure::new("unavailable", Some("hub not reachable".into())),
     })?;
     let status = resp.status().as_u16();
@@ -157,10 +157,19 @@ async fn get_text(address: &str, token: &str, url: &str) -> Result<(u16, String)
     Ok((status, body))
 }
 
-/// `GET <address>/v1/listings/{listing}/fundamentals/company` with the token.
+/// The app's hub session, when it has one.
+fn session() -> Option<&'static Hub> {
+    crate::hub_session::current().map(|h| &**h)
+}
+
+/// `GET <address>/v1/listings/{listing}/fundamentals/company` with the session's token or the pasted one.
 pub async fn fetch(address: &str, token: &str, listing: &str) -> Result<HubFundamentals, HubFailure> {
+    fetch_via(session(), address, token, listing).await
+}
+
+pub(crate) async fn fetch_via(hub: Option<&Hub>, address: &str, token: &str, listing: &str) -> Result<HubFundamentals, HubFailure> {
     let path = format!("{address}/v1/listings/{}/fundamentals/company", listing.trim().to_uppercase());
-    let (status, body) = get_text(address, token, &path).await?;
+    let (status, body) = get_text(hub, address, token, &path).await?;
     if status != 200 {
         return Err(failure_of(status, &body));
     }
@@ -169,7 +178,11 @@ pub async fn fetch(address: &str, token: &str, listing: &str) -> Result<HubFunda
 
 /// `GET <address>/v1/fundamentals/companies` with the token (REQ-FUND-VIEW-011).
 pub async fn fetch_companies(address: &str, token: &str) -> Result<Vec<HubListedCompany>, HubFailure> {
-    let (status, body) = get_text(address, token, &format!("{address}/v1/fundamentals/companies")).await?;
+    fetch_companies_via(session(), address, token).await
+}
+
+pub(crate) async fn fetch_companies_via(hub: Option<&Hub>, address: &str, token: &str) -> Result<Vec<HubListedCompany>, HubFailure> {
+    let (status, body) = get_text(hub, address, token, &format!("{address}/v1/fundamentals/companies")).await?;
     if status != 200 {
         return Err(failure_of(status, &body));
     }
@@ -201,11 +214,20 @@ fn status_of(token: Option<&str>) -> HubStatus {
 }
 
 /// The checked address and the pasted token, when the app may call the hub: signed in to it, or a token pasted
-/// (empty while only signed in).
-fn configured(app: &AppHandle, address: &str) -> Option<(String, String)> {
-    let address = checked_address(address)?;
+/// (empty while only signed in). Else why not: no address (`not_configured`), or neither a session nor a pasted
+/// token (`signed_out`, REQ-FUND-VIEW-014.A2).
+fn configured(app: &AppHandle, address: &str) -> Result<(String, String), HubFailure> {
+    let address = checked_address(address).ok_or_else(|| HubFailure::new("not_configured", None))?;
     let pasted = token(app).unwrap_or_default();
-    (crate::hub_session::signed_in_to(&address) || !pasted.is_empty()).then_some((address, pasted))
+    usable(&address, crate::hub_session::signed_in_to(&address), pasted)
+}
+
+fn usable(address: &str, signed_in: bool, pasted: String) -> Result<(String, String), HubFailure> {
+    if signed_in || !pasted.is_empty() {
+        Ok((address.to_string(), pasted))
+    } else {
+        Err(HubFailure::new("signed_out", None))
+    }
 }
 
 /// The hub session changed (signed in, out, or another account): nothing read with the old one is reused.
@@ -259,7 +281,7 @@ pub fn hub_forget_token(app: AppHandle) -> Result<HubStatus, String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn hub_test(app: AppHandle, address: String) -> String {
-    let Some((address, token)) = configured(&app, &address) else {
+    let Ok((address, token)) = configured(&app, &address) else {
         return "not_configured".into();
     };
     // Any listing will do: only whether the hub takes the token (the session's, else the pasted one) matters.
@@ -278,15 +300,15 @@ pub async fn hub_test(app: AppHandle, address: String) -> String {
 #[tauri::command]
 #[specta::specta]
 pub async fn hub_company_fundamentals(app: AppHandle, address: String, listing: String) -> Result<HubFundamentals, HubFailure> {
-    let Some((address, token)) = configured(&app, &address) else {
-        return Err(HubFailure::new("not_configured", None));
-    };
+    let (address, token) = configured(&app, &address)?;
     company(&address, &token, &listing).await
 }
 
 /// The company's answer, from the memo while it is fresh, else from the hub.
 async fn company(address: &str, token: &str, listing: &str) -> Result<HubFundamentals, HubFailure> {
-    let key = format!("{address}|{}", listing.trim().to_uppercase());
+    // Per account: another account (an owner and a non-owner) gets its own answer (REQ-FUND-VIEW-014).
+    let account = crate::hub_session::account_of(address).unwrap_or_default();
+    let key = format!("{address}|{account}|{}", listing.trim().to_uppercase());
     if let Some((at, v)) = MEMO.0.locked().get(&key) {
         if at.elapsed() < FRESH {
             return Ok(v.clone());
@@ -301,9 +323,7 @@ async fn company(address: &str, token: &str, listing: &str) -> Result<HubFundame
 #[tauri::command]
 #[specta::specta]
 pub async fn hub_fundamentals_companies(app: AppHandle, address: String) -> Result<Vec<HubListedCompany>, HubFailure> {
-    let Some((address, token)) = configured(&app, &address) else {
-        return Err(HubFailure::new("not_configured", None));
-    };
+    let (address, token) = configured(&app, &address)?;
     fetch_companies(&address, &token).await
 }
 
@@ -417,9 +437,21 @@ mod tests {
         let a = company(&addr, "t", "NSE:POLYCAB").await.unwrap();
         let b = company(&addr, "t", "nse:polycab").await.unwrap();
         assert_eq!(a, b);
-        let key = format!("{addr}|NSE:POLYCAB");
+        let key = format!("{addr}||NSE:POLYCAB");
         MEMO.0.locked().get_mut(&key).unwrap().0 = Instant::now() - FRESH;
         assert!(company(&addr, "t", "NSE:POLYCAB").await.is_err(), "a stale answer asks the hub again");
+    }
+
+    // specs/fundamentals-view.md REQ-FUND-VIEW-014.A2: no session and no pasted token make no request.
+    #[tokio::test]
+    async fn signed_out_without_a_session_or_a_token() {
+        assert_eq!(usable("https://hub.example", false, String::new()).unwrap_err().code, "signed_out");
+        assert!(usable("https://hub.example", true, String::new()).is_ok());
+        assert!(usable("https://hub.example", false, "mdh_live_x".into()).is_ok());
+        let (addr, req) = stub(200, POLYCAB).await;
+        assert_eq!(fetch_via(None, &addr, "", "NSE:POLYCAB").await.unwrap_err().code, "signed_out");
+        assert_eq!(fetch_companies_via(None, &addr, "").await.unwrap_err().code, "signed_out");
+        req.abort();
     }
 
     #[test]

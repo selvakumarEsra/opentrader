@@ -254,6 +254,39 @@ async fn the_desktop_hub_client_against_a_running_hub() {
     passed += 1;
     eprintln!("  ok   [desktop] sync: state, write, read back, delete");
 
+    // ── the company page's reads with the session (specs/fundamentals-view.md REQ-FUND-VIEW-014.A5) ──
+    // This user is not the hub's owner: the hub's 404 not_found, shown as "no data", whatever pasted token is saved.
+    let company = std::env::var("OPENTRADER_E2E_COMPANY").unwrap_or_else(|_| "NSE:RELIANCE".into());
+    let e = crate::hub::fetch_via(Some(&hub), &address, "mdh_live_pasted_not_used", &company).await.unwrap_err();
+    assert_eq!(e.code, "no_data", "{e:?}");
+    assert_eq!(crate::hub::fetch_companies_via(Some(&hub), &address, "").await.unwrap_err().code, "no_data");
+    passed += 1;
+    eprintln!("  ok   [desktop] fundamentals: a user who is not the owner gets no data for {company}");
+    if let (Ok(owner), Ok(owner_password)) = (std::env::var("OPENTRADER_E2E_OWNER"), std::env::var("OPENTRADER_E2E_OWNER_PASSWORD")) {
+        let oh = Hub::new(Box::new(MemVault(Mutex::new(None))), Box::new(|_| {}));
+        let (a, e, p) = (address.clone(), owner.clone(), owner_password);
+        let approved: Arc<Mutex<Option<tokio::task::JoinHandle<Result<(), String>>>>> = Arc::default();
+        let handle = approved.clone();
+        oh.sign_in(&address, move |url| {
+            *handle.locked() = Some(tokio::spawn(approve(a, e, p, url.to_string())));
+            Ok(())
+        })
+        .await
+        .expect("the owner's sign-in");
+        let task = approved.locked().take().unwrap();
+        task.await.unwrap().expect("the scripted browser (owner)");
+        let f = crate::hub::fetch_via(Some(&oh), &address, "", &company).await.expect("the owner's company");
+        let values: usize = f.financials.values().flat_map(|b| b.values()).map(Vec::len).sum();
+        assert!(!f.companies.is_empty() && values > 0, "{company}: {} companies, {values} values", f.companies.len());
+        assert_eq!(f.exchanges.first().map(String::as_str), Some("NSE"), "{:?}", f.exchanges);
+        let list = crate::hub::fetch_companies_via(Some(&oh), &address, "").await.expect("the owner's list");
+        assert!(list.iter().any(|c| c.listing == company), "{company} in the Markets list");
+        passed += 1;
+        eprintln!("  ok   [desktop] fundamentals: the owner reads {company} ({values} values, exchanges {:?}) and the Markets list ({})", f.exchanges, list.len());
+    } else {
+        eprintln!("  skip [desktop] fundamentals as the owner: OPENTRADER_E2E_OWNER is not set");
+    }
+
     // ── the live task on the hub's real-time stream ──
     let rec = Arc::new(Rec::default());
     let source = Arc::new(Session {
