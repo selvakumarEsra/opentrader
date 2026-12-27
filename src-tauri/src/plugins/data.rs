@@ -2047,7 +2047,8 @@ mod tests {
         let mod_rs = std::fs::read_to_string(dir.join("mod.rs")).unwrap();
         assert!(!mod_rs.contains("mod outbox"));
         // data.rs hands every quote's events to the batch, and sends at once only the bar a quote closes.
-        let data_rs = std::fs::read_to_string(dir.join("data.rs")).unwrap();
+        // A Windows checkout has CRLF line ends.
+        let data_rs = std::fs::read_to_string(dir.join("data.rs")).unwrap().replace("\r\n", "\n");
         let body = &data_rs[data_rs.find("fn on_quote(").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
         assert_eq!(body.matches(".emit").count(), 0, "on_quote emits nothing itself");
