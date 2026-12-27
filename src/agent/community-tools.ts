@@ -25,7 +25,7 @@ function postView(p: Post) {
     replies: p.comment_count,
     excerpt: p.excerpt,
     ...(p.idea
-      ? { idea: { direction: p.idea.direction, entry: p.idea.entry, stop: p.idea.stop, target: p.idea.target, expires: p.idea.expires, status: p.idea.status, resultR: p.idea.result_r } }
+      ? { idea: { direction: p.idea.direction, entry: p.idea.entry, stop: p.idea.stop, target: p.idea.target, expires: p.idea.expires, status: p.idea.status, resultR: p.idea.result_r, priceSource: p.idea.price_source ?? "hub" } }
       : {}),
     ...(p.chart ? { chart: `${p.chart.symbol}, ${p.chart.interval}` } : {}),
   };

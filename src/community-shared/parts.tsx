@@ -13,6 +13,7 @@ import { api, CommunityError, type Idea, type Post, type ReportReason } from "..
 import { TYPE_LABEL, age, dateTime, day, ideaState, postState, price, recordLine } from "../data/community/format";
 import { access, signIn, cancelSignIn, signingIn } from "../data/community/session";
 import { translate, translatePlural, translateWith } from "../i18n/translator";
+import { clientPriced } from "./idea-price";
 
 /** The community rules, the terms of use and the app's download page: addresses the fork's build sets
  *  (REQ-COMC-001); a link whose address is not set is not shown. */
@@ -221,6 +222,7 @@ export function IdeaLevels(props: { idea: Idea; /** A private idea's levels: sti
       <div class="cm-idea-state">
         <span style={{ color: st().color }}>{st().text}</span>
         <Show when={i().last_price != null && (i().status === "open" || i().status === "pending")}><span class="cm-muted">{" · "}{translateWith("last {0}", price(i().last_price))}</span></Show>
+        <Show when={clientPriced(i())}><span class="cm-muted">{" · "}{"price stated by the author, not tracked"}</span></Show>
         <span class="cm-muted">{" · "}{props.levels === "editable" ? "levels can change until the entry triggers" : props.levels === "triggered" ? "levels locked since the entry triggered" : "levels locked at posting"}</span>
       </div>
     </div>

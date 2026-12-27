@@ -13,6 +13,9 @@ import { go, siteHref, navigate } from "./router";
 import { Avatar, DOWN, FOG, TickerTag, TypeTag, UP, age, date, fmtR, outcome, postHref, price, rColor, signInPath, tickerName } from "./ui";
 
 
+/** A settled idea's dot: green won, red lost, grey when the hub kept no result. */
+export const curveDotColor = (result: number | null): string => (result == null ? FOG : result > 0 ? UP : DOWN);
+
 /** The cumulative R after each settled idea, a dot per idea (green won, red lost). */
 function Curve(props: { points: Profile["curve"] }) {
   const W = 900, H = 220, PAD = 50;
@@ -43,7 +46,7 @@ function Curve(props: { points: Profile["curve"] }) {
       </For>
       <path d={`${line()}L${X(pts().length - 1)},${Y(0)}L0,${Y(0)}Z`} fill="rgba(41,98,255,0.12)" />
       <path d={line()} fill="none" stroke="#2962ff" stroke-width="2" />
-      <For each={props.points}>{(p, i) => <circle cx={X(i() + 1)} cy={Y(p.r)} r="2.5" fill={p.result > 0 ? UP : DOWN} />}</For>
+      <For each={props.points}>{(p, i) => <circle cx={X(i() + 1)} cy={Y(p.r)} r="2.5" fill={curveDotColor(p.result)} />}</For>
     </svg>
   );
 }

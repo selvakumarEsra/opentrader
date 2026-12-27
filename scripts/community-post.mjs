@@ -55,7 +55,13 @@ const picture = () => {
   if (!imageFile) return {};
   const type = IMAGE_TYPES[imageFile.split(".").pop().toLowerCase()];
   if (!type) usage();
-  return { image: readFileSync(imageFile).toString("base64"), image_type: type };
+  const bytes = readFileSync(imageFile);
+  // The hub's limit (its parseImage, src/data/community/chart-share.ts MAX_PICTURE_BYTES): refused before sending.
+  if (bytes.length > 1_500_000) {
+    console.error("The picture is too large: 1.5 MB at most.");
+    process.exit(2);
+  }
+  return { image: bytes.toString("base64"), image_type: type };
 };
 const [command, ...args] = argv;
 const text = (f) => readFileSync(f === "-" ? 0 : f, "utf8").trim();

@@ -126,3 +126,11 @@ describe("announcements (REQ-COMC-016.A2)", () => {
     expect(canAnnounce(undefined)).toBe(false);
   });
 });
+
+describe("a member's profile (REQ-COMC-021.A1)", () => {
+  it("a curve point without a result is drawn grey, not as a loss", async () => {
+    const { curveDotColor } = await import("../ProfilePage");
+    const { DOWN, FOG, UP } = await import("../ui");
+    expect([curveDotColor(1.5), curveDotColor(-1), curveDotColor(null)]).toEqual([UP, DOWN, FOG]);
+  });
+});

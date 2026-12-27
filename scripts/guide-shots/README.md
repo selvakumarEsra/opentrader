@@ -54,3 +54,12 @@ Adding a screenshot: add its entry to the hub's `screenshots.json` and the guide
 companies' rows (`scripts/e2e-hub/seed-fundamentals.sh`). The owner opens NSE:ABB from Markets and an India row of the
 Screener; Summary, Profit & Loss, Balance Sheet and Quarters are compared with the stack's ClickHouse, and the
 Consolidated / Standalone switch; a user who is not the owner sees the not-available states.
+
+## Public ideas in the browser
+
+`check-ideas.mjs` posts ideas in headless Chrome (specs/hub-community.md REQ-COMC-020): with `env.mjs` serving a web
+build made with `VITE_COMMUNITY_ENABLED=1` (`GUIDE_STATIC_DIR`), and the stack's community website folder
+(`$MDH_E2E_WORK/community-site`) holding this repo's `dist-community`. In the browser version's Community panel and on
+the website, an idea on NASDAQ:AAPL states its price ("Price now") and shows "price stated by the author, not
+tracked"; an idea on NSE:RELIANCE is priced by the hub and asks for no price. The hub allows a new account three posts
+a day: run it once per `env.mjs` start (the website's member is new on each run).

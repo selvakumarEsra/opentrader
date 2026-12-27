@@ -11,7 +11,7 @@ import { SegmentedControl } from "../../../components/SegmentedControl";
 import { showConfirm } from "../../../components/Dialogs";
 import { api, type Post } from "../../../data/community/api";
 import { AuthImage } from "../../../community-shared/AuthImage";
-import { blobToBase64, chartBridge, type ChartCapture } from "../../../data/community/chart-share";
+import { chartBridge, pictureUpload, type ChartCapture } from "../../../data/community/chart-share";
 import { shortIntervalLabel } from "../../chart/interval-favorites";
 import { ErrorBanner, MarkdownBody, errorText, growToText, keepGrownToText } from "../../../community-shared/parts";
 import { numberText } from "../../../i18n/format";
@@ -74,7 +74,7 @@ export function PostEditor(props: { post: Post; body?: string; script?: string; 
     setError(null);
     try {
       const c = captured();
-      const change = chart() === "remove" ? "remove" : chart() === "replace" && c ? { chart: c.chart, image: await blobToBase64(c.image), imageType: c.image.type || "image/png" } : "keep";
+      const change = chart() === "remove" ? "remove" : chart() === "replace" && c ? { chart: c.chart, ...(await pictureUpload(c.image)) } : "keep";
       props.onDone((await api.editPost(p.id, body(), change)).post);
     } catch (e) {
       setError(errorText(e));

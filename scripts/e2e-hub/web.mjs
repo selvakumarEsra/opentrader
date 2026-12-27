@@ -658,6 +658,22 @@ async function main() {
     const g = await B.b.api("GET", `/api/community/posts/${postID}`);
     const gp = g.data?.post ?? g.data;
     check(g.status === 200 && gp?.comment_count === 1, "the post counts its reply", `${g.status} ${g.text.slice(0, 200)}`);
+    // Ideas (hub REQ-COM-023, REQ-COMC-020): the hub prices an Indian listing itself; any other takes the stated ref_price.
+    const expires = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+    const snap = await A.b.api("GET", "/hub/market/v1/snapshot/NSE:RELIANCE");
+    const px = [snap.data?.lastTrade?.p, snap.data?.day?.c, snap.data?.prev?.c, snap.data?.min?.c].find((v) => v > 0);
+    const lv = (p) => ({ direction: "long", entry: +(p * 1.02).toFixed(2), stop: +(p * 0.97).toFixed(2), target: +(p * 1.1).toFixed(2), expires, entry_rule: "close" });
+    const inIdea = await A.b.api("POST", "/api/community/communities/t:NSE:RELIANCE/posts", { type: "idea", title: `RELIANCE long ${RUN}`, body: "", idea: lv(px ?? 100) });
+    const inPost = inIdea.data?.post ?? inIdea.data;
+    check(inIdea.status === 201 && inPost?.idea?.price_source === "hub", "an idea on NSE:RELIANCE is priced by the hub (price_source hub)", `${inIdea.status} ${inIdea.text.slice(0, 300)}`);
+    const usIdea = await A.b.api("POST", "/api/community/communities/t:NASDAQ:AAPL/posts", { type: "idea", title: `AAPL long ${RUN}`, body: "", idea: { ...lv(200), ref_price: 200 } });
+    const usPost = usIdea.data?.post ?? usIdea.data;
+    check(usIdea.status === 201 && usPost?.idea?.price_source === "client" && usPost?.idea?.ref_price === 200 && usPost?.idea?.status === "pending",
+      "an idea on NASDAQ:AAPL with ref_price 200 is client-priced and pending", `${usIdea.status} ${usIdea.text.slice(0, 300)}`);
+    const noPrice = await A.b.api("POST", "/api/community/communities/t:NASDAQ:AAPL/posts", { type: "idea", title: `AAPL no price ${RUN}`, body: "", idea: lv(200) });
+    check(noPrice.status === 503 && /^No price/.test(noPrice.data?.error ?? ""), "an idea on NASDAQ:AAPL without ref_price: 503 No price", `${noPrice.status} ${noPrice.text.slice(0, 200)}`);
+    const badPrice = await A.b.api("POST", "/api/community/communities/t:NASDAQ:AAPL/posts", { type: "idea", title: `AAPL bad price ${RUN}`, body: "", idea: { ...lv(200), ref_price: 20_000_000 } });
+    check(badPrice.status === 400 && (badPrice.data?.error ?? "").includes("ref_price"), "a ref_price above 10,000,000: 400", `${badPrice.status} ${badPrice.text.slice(0, 200)}`);
     const dr = await D.b.api("GET", "/api/community/me");
     check(dr.status === 403, "dave (no community:rw): the hub's 403 through the server", `${dr.status} ${dr.text.slice(0, 200)}`);
     const droom = wsOpen(D.b, `/api/community/posts/${postID}/live`);
