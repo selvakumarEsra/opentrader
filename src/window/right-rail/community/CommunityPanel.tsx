@@ -28,7 +28,7 @@ import { COMMUNITY_ENABLED, COMMUNITY_URL, GENERAL, api, myTickers, tickerCommun
 import { AuthImage } from "../../../community-shared/AuthImage";
 import { communityPrefix } from "../../../community-shared/post-path";
 import { TYPE_LABEL, TYPES } from "../../../data/community/format";
-import { blobToBase64, chartBridge, type ChartCapture } from "../../../data/community/chart-share";
+import { chartBridge, pictureUpload, type ChartCapture } from "../../../data/community/chart-share";
 import { shortIntervalLabel } from "../../chart/interval-favorites";
 import { initSession, me, ready, refreshMe, signOut } from "../../../data/community/session";
 import { watchlistStore, listItems, isSectionId } from "../../../data/watchlist-store";
@@ -41,7 +41,8 @@ import { bodyWithScript, tieSharedPost } from "../../../data/community/post-scri
 import { loadScript } from "../../../data/oakscript-store";
 import { ModQueue } from "./ModQueue";
 import { LevelsForm, PrivateBadge, PrivateIdeaRow, PrivateIdeaView, createLevels } from "./PrivateIdeas";
-import { createPrivateIdea, privateIdeas, settlePrivateIdeas } from "../../../data/community/private-ideas";
+import { createPrivateIdea, lastDailyClose, privateIdeas, settlePrivateIdeas } from "../../../data/community/private-ideas";
+import { hubPricesTicker, ideaErrorText, statedPriceError } from "../../../community-shared/idea-price";
 import { isEconomicSymbol } from "../../../data/datafeed";
 import { isLocalSymbol } from "../../../data/local-series";
 import { isSpreadSymbol } from "../../../data/spread-symbol";
@@ -121,7 +122,8 @@ export function CommunityPanel(props: Props) {
     try {
       const c = await chartBridge()?.capture();
       if (!c) return setError("No chart to send: open a chart first.");
-      await api.addSnapshot(c.chart, await blobToBase64(c.image), c.image.type || "image/png");
+      const pic = await pictureUpload(c.image);
+      await api.addSnapshot(c.chart, pic.image, pic.imageType);
       setNotice(`Snapshot of ${c.chart.symbol}, ${shortIntervalLabel(c.chart.interval)} sent. Attach it to a post or a reply on the website.`);
     } catch (e) {
       setError(errorText(e));
@@ -593,6 +595,15 @@ export function CommunityPanel(props: Props) {
     // "Share to Community" asked for the chart: attached at once.
     if (seed?.attach) queueMicrotask(() => void attach(true));
     const isIdea = () => type() === "idea";
+    // A public idea on a listing the hub does not price (hub REQ-COM-023): the author states the price now, filled
+    // with the listing's last daily close when the app has its bars (REQ-COMC-020).
+    const ideaTicker = () => (target().startsWith("t:") ? target().slice(2) : null);
+    const statesPrice = () => !privately() && isIdea() && !!ideaTicker() && !hubPricesTicker(ideaTicker()!);
+    const [priceNow, setPriceNow] = createSignal("");
+    createEffect(on(() => (statesPrice() ? ideaTicker() : null), (ticker) => {
+      setPriceNow("");
+      if (ticker) void lastDailyClose(ticker).then((c) => { if (c != null && ideaTicker() === ticker && !priceNow()) setPriceNow(String(c)); }, () => {});
+    }));
     const ready = () =>
       title().trim().length >= 3 &&
       (privately() ? !!props.symbol && f.ready() : !!target() && (!isIdea() || (target() !== GENERAL && f.ready())));
@@ -616,9 +627,12 @@ export function CommunityPanel(props: Props) {
       setErr(null);
       setRefused(false);
       try {
+        const stated = statesPrice() ? Number(priceNow().trim() || NaN) : undefined;
+        const wrongPrice = stated === undefined ? null : statedPriceError(stated);
+        if (wrongPrice) throw new Error(wrongPrice);
         const a = attached();
-        const attachment = a ? { chart: a.chart, image: await blobToBase64(a.image), imageType: a.image.type || "image/png" } : null;
-        const l = f.value();
+        const attachment = a ? { chart: a.chart, ...(await pictureUpload(a.image)) } : null;
+        const l = { ...f.value(), ref_price: stated };
         const r = await (api.createPost(target(), {
             type: type(),
             title: title(),
@@ -633,7 +647,7 @@ export function CommunityPanel(props: Props) {
         void reload();
         setView({ kind: "post", id: r.post.id });
       } catch (e) {
-        setErr(errorText(e));
+        setErr(isIdea() && ideaTicker() ? ideaErrorText(e, ideaTicker()!) : errorText(e));
         setRefused(isIdea() && !!props.symbol);
       } finally {
         setBusy(false);
@@ -694,11 +708,18 @@ export function CommunityPanel(props: Props) {
           <Show when={isIdea()}>
             <Show when={!privately() && target() === GENERAL}><div class="cm-muted cm-hint">An idea is on a ticker: pick one above.</div></Show>
             <LevelsForm f={f} label={privately() ? "Levels" : "Levels, locked once posted"} />
-            <div class="cm-muted cm-hint">
-              {privately()
-                ? "Tracked against the symbol's daily bars. The levels can change until the entry triggers."
-                : "Tracked against the price and added to your public record whatever the outcome. You can add updates, not move levels."}
-            </div>
+            <Show when={statesPrice()}>
+              <label class="cm-label">Price now</label>
+              <input class="cm-input" inputMode="decimal" aria-label="Price now" value={priceNow()} onInput={(e) => setPriceNow(e.currentTarget.value)} />
+              <div class="cm-muted cm-hint">The hub has no price for this listing: the idea shows the price you state, and it is not tracked.</div>
+            </Show>
+            <Show when={!statesPrice()}>
+              <div class="cm-muted cm-hint">
+                {privately()
+                  ? "Tracked against the symbol's daily bars. The levels can change until the entry triggers."
+                  : "Tracked against the price and added to your public record whatever the outcome. You can add updates, not move levels."}
+              </div>
+            </Show>
           </Show>
           <Show when={journal}>
             <label class="cm-label">Trades</label>

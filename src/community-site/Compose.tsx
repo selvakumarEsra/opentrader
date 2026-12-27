@@ -10,6 +10,7 @@ import { ANNOUNCEMENTS, GENERAL, api, tickerCommunityId, type Direction, type Po
 import { me } from "../data/community/session";
 import * as kv from "../data/kv";
 import { ErrorBanner, errorText } from "../community-shared/parts";
+import { hubPricesTicker, ideaErrorText, statedPriceError } from "../community-shared/idea-price";
 import { ComposeBar } from "./TopBar";
 import { SNAPSHOT_HOWTO, SnapshotPicker } from "./SnapshotPicker";
 import { go, siteHref, navigate } from "./router";
@@ -35,6 +36,8 @@ type Draft = {
   target: string;
   expires: string;
   rule: "close" | "touch";
+  /** The price now as the author states it, on a listing the hub does not price (REQ-COMC-020). */
+  price?: string;
   linked: string;
   snapshot: string | null;
   savedAt: number | null;
@@ -105,6 +108,11 @@ export function Compose(props: { to: string | null; type: string | null }) {
     return { entry, stop, target, ok, rr: ok ? Math.abs(target - entry) / Math.abs(entry - stop) : null, risk: ok ? Math.abs(entry - stop) : null };
   });
   const isIdea = () => d().type === "idea";
+  // An idea on a listing the hub does not price (hub REQ-COM-023): the author states the price now. The website reads
+  // no bars of such a listing (the hub's ticker bars are Indian only), so it is typed.
+  const ideaTicker = () => (community()?.startsWith("t:") ? community()!.slice(2) : null);
+  const statesPrice = () => isIdea() && !!ideaTicker() && !hubPricesTicker(ideaTicker()!);
+  const stated = () => num(d().price ?? "");
   const words = (re: RegExp) => re.test(d().body);
   const checks = createMemo(() => {
     const list: { l: string; ok: boolean; optional?: boolean }[] = [{ l: "Type selected", ok: true }];
@@ -125,7 +133,7 @@ export function Compose(props: { to: string | null; type: string | null }) {
     }
     return list;
   });
-  const ready = () => !!community() && d().title.trim().length >= 3 && (!isIdea() || (lv().ok && !!d().expires));
+  const ready = () => !!community() && d().title.trim().length >= 3 && (!isIdea() || (lv().ok && !!d().expires && (!statesPrice() || !statedPriceError(stated()))));
 
   const [myIdeas] = createResource(
     () => (d().type === "postmortem" && me() ? me()!.user.name : null),
@@ -143,7 +151,7 @@ export function Compose(props: { to: string | null; type: string | null }) {
           type: x.type,
           title: x.title,
           body: x.body,
-          idea: isIdea() ? { direction: x.direction, entry: lv().entry, stop: lv().stop, target: lv().target, expires: x.expires, entry_rule: x.rule } : undefined,
+          idea: isIdea() ? { direction: x.direction, entry: lv().entry, stop: lv().stop, target: lv().target, expires: x.expires, entry_rule: x.rule, ref_price: statesPrice() ? stated() : undefined } : undefined,
           linked_id: x.type === "postmortem" ? x.linked || null : null,
           attach: x.snapshot ? { snapshotId: x.snapshot } : null,
         }));
@@ -151,7 +159,7 @@ export function Compose(props: { to: string | null; type: string | null }) {
       kv.removeItem(DRAFT_KEY);
       navigate(postHref(r.post), { replace: true });
     } catch (e) {
-      setError(errorText(e));
+      setError(isIdea() && ideaTicker() ? ideaErrorText(e, ideaTicker()!) : errorText(e));
     } finally {
       setBusy(false);
     }
@@ -213,7 +221,14 @@ export function Compose(props: { to: string | null; type: string | null }) {
                   <Field label="Stop"><input class="cs-input" inputMode="decimal" value={d().stop} onInput={(e) => set("stop", e.currentTarget.value)} /></Field>
                   <Field label="Target"><input class="cs-input" inputMode="decimal" value={d().target} onInput={(e) => set("target", e.currentTarget.value)} /></Field>
                   <Field label="Expires"><input class="cs-input" type="date" value={d().expires} onInput={(e) => set("expires", e.currentTarget.value)} /></Field>
+                  <Show when={statesPrice()}>
+                    <Field label="Price now"><input class="cs-input" inputMode="decimal" name="price-now" value={d().price ?? ""} onInput={(e) => set("price", e.currentTarget.value)} /></Field>
+                  </Show>
                 </div>
+                <Show when={statesPrice()}>
+                  <div class="cs-note">The hub has no price for {ideaTicker()}: the idea shows the price you state, and it is not tracked.</div>
+                  <Show when={(d().price ?? "").trim() && statedPriceError(stated())}><div class="cs-warn">{statedPriceError(stated())}</div></Show>
+                </Show>
                 <div class="cs-rr">
                   Reward : risk <strong>{lv().rr == null ? "—" : lv().rr!.toFixed(1)}</strong> · Risk per share {lv().risk == null ? "—" : price(lv().risk)} · Trigger:{" "}
                   <strong>{d().rule === "close" ? "daily close" : "a trade through the entry"}</strong>{" "}
@@ -279,7 +294,7 @@ export function Compose(props: { to: string | null; type: string | null }) {
                 </Show>
               </div>
             </div>
-            <Show when={isIdea()}>
+            <Show when={isIdea() && !statesPrice()}>
               <p class="cs-quiet">
                 This idea will be tracked against {tickerLabel() || "its ticker's"} price and added to your public record whatever the outcome. You can add updates, but not move levels.
               </p>

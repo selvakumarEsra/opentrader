@@ -10,6 +10,7 @@
  * this too" with an optional reason instead of the ratings, the
  * administrators' tools, and other suggestions on the right.
  */
+import { clientPriced } from "../community-shared/idea-price";
 import { For, Show, createMemo, createResource, createSignal } from "solid-js";
 import { CommunityError, api, imageUrl, type Comment, type Idea, type Post, type Reason, type SuggestionStatus } from "../data/community/api";
 import { me } from "../data/community/session";
@@ -510,7 +511,9 @@ export function PostPage(props: { id: string }) {
                         <Show when={i().status === "open"}><span class="cs-strong" style={{ color: rColor(i().result_r) }}>{fmtR(i().result_r)}</span></Show>
                       </Show>
                       <Show when={i().result_r != null && i().status !== "open"}><span class="cs-strong" style={{ color: st().color }}>{fmtR(i().result_r)}</span></Show>
-                      <span class="cs-status-note">Levels locked at posting. Resolves on stop, target, or {day(i().expires)}.</span>
+                      <Show when={clientPriced(i())} fallback={<span class="cs-status-note">Levels locked at posting. Resolves on stop, target, or {day(i().expires)}.</span>}>
+                        <span class="cs-status-note" data-testid="client-priced">Price stated by the author, not tracked. Levels locked at posting.</span>
+                      </Show>
                     </div>
                   </>
                 );

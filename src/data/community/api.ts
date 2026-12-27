@@ -64,7 +64,8 @@ export type * from "../../community-shared/contract";
 /** A chart attached to a new post or reply: its state and picture (base64), or a snapshot sent from the app. */
 export type ChartAttachment = { chart: SharedChart; image: string; imageType: string } | { snapshotId: string };
 
-export type NewIdea = { direction: Direction; entry: number; stop: number; target: number; expires: string; entry_rule: EntryRule };
+/** `ref_price`: the price now as the author states it, for a listing the hub does not price (idea-price.ts). */
+export type NewIdea = { direction: Direction; entry: number; stop: number; target: number; expires: string; entry_rule: EntryRule; ref_price?: number };
 export type NewPost = {
   type: PostType;
   title: string;

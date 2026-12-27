@@ -107,6 +107,13 @@ const anchorOf = (done: DayBar[]): PrivateIdea["anchor"] => {
   return b ? { day: b.day, close: b.c } : null;
 };
 
+/** The symbol's price now as an idea reads it (its last daily bar's close); null without daily bars. A public idea on
+ *  a listing the hub does not price states it (`ref_price`, community-shared/idea-price.ts). */
+export async function lastDailyClose(symbol: string): Promise<number | null> {
+  const bars = await dailyBars(symbol, await clockOf(symbol));
+  return bars[bars.length - 1]?.c ?? null;
+}
+
 /** The levels checked against the symbol's price now (its last bar's close); throws with what is wrong. */
 async function freshState(symbol: string, draft: IdeaLevels, at: number): Promise<{ state: IdeaState; price: number; anchor: PrivateIdea["anchor"] }> {
   const clock = await clockOf(symbol);

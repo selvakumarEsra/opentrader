@@ -575,7 +575,7 @@ mod tests {
         let i = shape_info(&m.route("NSE:RELIANCE").unwrap(), w);
         assert_eq!((i.sector.as_deref(), i.industry.as_deref(), i.isin.as_deref()), (Some("Oil Gas & Consumable Fuels"), Some("Refineries"), Some("INE002A01018")));
         assert_eq!((i.shares_outstanding, i.market_cap, i.country.as_deref()), (Some(13_532_000_000.0), None, Some("IN")));
-        // the owner's token: ₹ crore on the hub, rupees here (docs/hub-api-audit.md)
+        // the owner's token: ₹ crore on the hub, rupees here (scripts/e2e-hub/HUB-API-AUDIT.md)
         let w: WireTicker = serde_json::from_str(r#"{"name":"RELIANCE INDUSTRIES LTD","marketCap":1900000}"#).unwrap();
         assert_eq!(shape_info(&m.route("NSE:RELIANCE").unwrap(), w).market_cap, Some(1.9e13));
         let w: WireTicker = serde_json::from_str(r#"{"name":"X","sector":" ","industry":null}"#).unwrap();

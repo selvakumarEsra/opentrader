@@ -265,6 +265,36 @@ describe("ticker communities (REQ-COMC-005)", () => {
   });
 });
 
+describe("ideas the hub does not price (REQ-COMC-020)", () => {
+  // REQ-COMC-020.A1
+  it("an idea on NASDAQ:AAPL carries the stated price as ref_price, and an idea on NSE none", async () => {
+    on();
+    answer = () => json({ post: { id: "p1", idea: { price_source: "client" } } }, 201);
+    const { api } = await import("../api");
+    const levels = { direction: "long" as const, entry: 200, stop: 190, target: 220, expires: "2027-02-01", entry_rule: "close" as const };
+    await api.createPost("t:NASDAQ:AAPL", { type: "idea", title: "AAPL long", body: "", idea: { ...levels, ref_price: 198.5 } });
+    await api.createPost("t:NSE:ABB", { type: "idea", title: "ABB long", body: "", idea: levels });
+    expect(JSON.parse(seen[0].body!).idea.ref_price).toBe(198.5);
+    expect(JSON.parse(seen[1].body!).idea).not.toHaveProperty("ref_price");
+  });
+
+  // REQ-COMC-020.A3
+  it("the hub's 503 and 400 for an idea's price read plainly", async () => {
+    on();
+    const { api } = await import("../api");
+    const { ideaErrorText } = await import("../../../community-shared/idea-price");
+    answer = () => json({ error: "No price for $NASDAQ:AAPL right now, so the idea can't be tracked. Try again later.", code: "unavailable" }, 503);
+    const e503 = await api.createPost("t:NASDAQ:AAPL", { type: "idea", title: "AAPL", body: "" }).catch((e) => e);
+    expect(ideaErrorText(e503, "NASDAQ:AAPL")).toBe("No price for NASDAQ:AAPL right now, so the idea can't be tracked. Try again later.");
+    answer = () => json({ error: "The price now (ref_price) is a number above 0 and at most 10000000.", code: "bad_request" }, 400);
+    const e400 = await api.createPost("t:NASDAQ:AAPL", { type: "idea", title: "AAPL", body: "" }).catch((e) => e);
+    expect(ideaErrorText(e400, "NASDAQ:AAPL")).toBe("The price now is a number above 0 and at most 10,000,000.");
+    answer = () => json({ error: "Levels must be within 60% of the price now (100).", code: "bad_request" }, 400);
+    const other = await api.createPost("t:NSE:ABB", { type: "idea", title: "ABB", body: "" }).catch((e) => e);
+    expect(ideaErrorText(other, "NSE:ABB")).toBe("Levels must be within 60% of the price now (100).");
+  });
+});
+
 describe("the posts' and replies' actions on the hub", () => {
   // REQ-COMC-009.A1
   it("a reply's thumb down sends its reason and takes the server's counts", async () => {

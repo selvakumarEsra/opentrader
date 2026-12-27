@@ -16,6 +16,11 @@ function zoneLabels(): string[] {
 
 
 const GROUPS: Record<string, string[]> = {
+  "community-shared/idea-price.ts and data/community/chart-share.ts, a new post's price and picture refused before sending (the Community panel's error)": [
+    "The price now is a number above 0 and at most 10,000,000.",
+    "The picture is not valid: send a WebP, PNG or JPEG.",
+    "The picture is too large: 1.5 MB at most.",
+  ],
   "data/cloud-sync/hub.ts and engine.ts, account sync's own messages in Settings > Sync (the hub's are shown as it wrote them)": [
     "The hub could not be reached. Sync tries again in a minute.",
     "Sign in to the hub again to keep syncing.",

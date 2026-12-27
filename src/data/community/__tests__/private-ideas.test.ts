@@ -18,7 +18,7 @@ vi.mock("../../session/symbol-sessions", async () => {
   return { symbolSessions: async () => ({ timeZone: tz, regular: { dayBounds: (day: number) => ({ start: toUtc(tz, day, 555), end: toUtc(tz, day, 930) }) } }) };
 });
 
-const { createPrivateIdea, privateIdea, settlePrivateIdeas, updatePrivateIdea, asIdea } = await import("../private-ideas");
+const { createPrivateIdea, privateIdea, settlePrivateIdeas, updatePrivateIdea, asIdea, lastDailyClose } = await import("../private-ideas");
 
 const TZ = "Asia/Kolkata";
 const dayNum = (iso: string) => Math.round(Date.parse(iso) / 86_400_000);
@@ -80,6 +80,14 @@ describe("private ideas", () => {
     expect(privateIdea(idea.id)!.state.status).toBe("open");
     await expect(updatePrivateIdea(idea.id, { title: "x", body: "", idea: { ...levels, entry: 1030 } })).rejects.toThrow(/locked/);
     expect((await updatePrivateIdea(idea.id, { title: "Text only", body: "b", idea: { ...privateIdea(idea.id)!.state } })).title).toBe("Text only");
+  });
+
+  // specs/hub-community.md REQ-COMC-020.A1: the price a public idea on an unpriced listing states
+  it("the price now is the last daily close, none without daily bars", async () => {
+    market.bars = [bar("2026-11-26", 980, 995, 975, 990), bar("2026-11-27", 990, 1002, 985, 1000)];
+    expect(await lastDailyClose("NASDAQ:AAPL")).toBe(1000);
+    market.bars = [];
+    expect(await lastDailyClose("NASDAQ:AAPL")).toBeNull();
   });
 
   it("refuses levels the public ideas refuse", async () => {

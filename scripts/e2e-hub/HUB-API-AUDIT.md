@@ -1,7 +1,9 @@
-# Hub API audit (27/12/2026)
+# Hub API audit (27/12/2026, updated the same day)
 
-This audit lists every market data hub endpoint the fork calls and checks each against the hub, using the snapshot
-of market-data-hub `origin/main` at 94f8cf1. For each call it compares the route, the method, the auth and scope, the
+This audit lists every market data hub endpoint the fork calls and checks each against the hub. It was first made on
+market-data-hub `origin/main` at 94f8cf1, then checked again at fd24deb (hub PR #26, which closed the hub-side gaps
+below) after the fork's follow-up (REQ-COMC-020, REQ-COMC-021). It lives with the end-to-end scripts, not in `docs/`,
+which is the published website. For each call it compares the route, the method, the auth and scope, the
 parameters, and the fields the fork reads.
 
 Where the fork's calls come from:
@@ -50,15 +52,15 @@ The desktop app asks for `rest:read sync:rw community:rw stream:rt`. The web ser
 | POST `/v1/app-events` | `src-tauri/src/app_events.rs`, `src/data/analytics.ts` | `gateway/app_events.go` | OK. The catalogue is identical on both sides. |
 | GET, POST, DELETE `/app/v1/sync`; GET `/app/v1/sync/state` | `src/data/cloud-sync/hub.ts` through `hub_sync.rs` or `hubFetch` | `portal/app.go`, `sync.go` | OK |
 | GET `/market/v1/bars/{t}` | `src-tauri/src/hub_market.rs`, `server/hub_market.rs` | `gateway/market.go` | OK |
-| GET `/market/v1/snapshot/{t}`, `/market/v1/snapshot?tickers=` | `hub_market.rs`, `core/data/market_stream/hub.rs`, `src/web/hub-live.ts` | `gateway/market.go` | OK. Batches are at most 100 on both sides. |
+| GET `/market/v1/snapshot/{t}`, `/market/v1/snapshot?tickers=` | `hub_market.rs`, `core/data/market_stream/hub.rs`, `src/web/hub-live.ts` | `gateway/market.go` | OK. The hub refuses more than 100 tickers (`too_many_tickers`). The desktop's live task (`src-tauri/src/hub_live.rs` `snapshots`) is called by the shared poller once per chunk of `SNAPSHOT_BATCH` = 100 (`core/data/market_stream/hub.rs`), the India screener's rows chunk by the same constant, and the browser version's `hub-live.ts` by `BATCH` = 100. |
 | GET `/market/v1/quote/{t}` | `hub_market.rs` | `gateway/market_parity.go` | OK |
 | GET `/market/v1/tickers/{t}` | `hub_market.rs` `shape_info`, `server/hub_market.rs` `shape_info` | `gateway/market.go`, `market_parity.go` | **Fixed in the fork** (see below). |
 | GET `/market/v1/tickers?search=` | `hub_market.rs`, `server/hub_market.rs` | `gateway/market.go` | OK |
 | GET `/market/v1/splits?ticker=` | `hub_market.rs` | `gateway/market.go` | OK |
 | GET `/market/v1/calendar/{exchange}` | `hub_market.rs`, `server/hub_market.rs` | `gateway/market_calendar.go` | OK |
 | WS `/market/v1/stream/rt` | `core/data/market_stream/hub.rs`, `server/hub_stream.rs` | `gateway/stream.go` | OK. The auth message, the channels, the frames and the close codes 4401, 4403, 4008 and 4429 all match. |
-| About 50 community REST calls; WS `/community/posts/{id}/live` | `src/data/community/api.ts` | `community/server.go` | OK |
-| GET `/community/me/plan`, POST `/auth/pass`, `/billing/checkout`, `/billing/portal` | `src/data/paid/plan.ts` | none | Hub gap, but only with `VITE_PAID_ENABLED=1`. It is off, following the owner's "no billing" decision. |
+| About 50 community REST calls; WS `/community/posts/{id}/live` | `src/data/community/api.ts` | `community/server.go` | OK. A new idea on a listing the hub does not price sends `idea.ref_price` and is answered `price_source: "client"` (see below). |
+| GET `/community/me/plan`, POST `/auth/pass`, `/billing/checkout`, `/billing/portal` | `src/data/paid/plan.ts` | none | Absent on purpose: the owner decided "no billing", and the fork calls them only with `VITE_PAID_ENABLED=1`, which is off. Not a gap. |
 
 ## Fixed in the fork
 
@@ -73,21 +75,36 @@ The desktop app asks for `rest:read sync:rw community:rw stream:rt`. The web ser
 - **The desktop app's company page.** It reads with the hub sign-in session before any pasted token, and reports
   `signed_out` instead of a misleading "set the token" when no session and no token are set.
 
-## Hub-side gaps and notes (not fixed here)
+## Hub-side gaps, closed
 
-1. **Community ideas need a Market API quote** (`community/ideas.go` `priceIdea`). An idea on a non-Indian ticker
-   always gets 503 "No price".
-2. **A backtest's `files_version` is never returned** (`community/rows.go` `postOut`). A re-uploaded backtest's files
-   can stay cached for up to an hour.
-3. **Configuration risk:** the community live room and the website's writes accept the cookie only when `Origin`
-   equals `MDH_PUBLIC_URL`'s origin (`community/live.go`, `community/auth.go`). If those differ, the website's members
-   are signed out after 10 seconds in a live room, and every write is refused with 403.
-4. **Out-of-date comment:** `gateway/server.go` marks `/v1/screener/india/state` "owner only", but non-owners get a
-   public body.
-5. **Small type differences:** `Profile.curve[].result` can be null on the hub. The hub's picture validation is
-   stricter than the client's.
+Each gap the first audit found, and how it was closed (hub PR #26 at fd24deb, and the fork's follow-up):
 
-## Not verified
+1. **Community ideas needed a Market API quote.** An idea on a non-Indian ticker always got 503 "No price". The hub
+   (REQ-COM-023) now takes the price the client states for a listing it does not price: `idea.ref_price`, a number
+   above 0 and at most 10,000,000, else 400; missing, 503. Such an idea is answered `price_source: "client"`, stays
+   pending, ends `untriggered` after its expiry and never counts in a track record. Indian listings stay priced by the
+   hub (`price_source: "hub"`). The fork (REQ-COMC-020): the Community panel and the website send `ref_price` for a
+   listing outside the hub's exchanges (`src/community-shared/idea-price.ts`). The panel fills it with the listing's
+   last daily close when the app has its bars (`private-ideas.ts` `lastDailyClose`, the price a private idea reads);
+   the website, which has no bars for those listings, asks for it. Both check it as the hub does, show such an idea
+   as "price stated by the author, not tracked", and word the hub's 400 and 503 plainly.
+2. **A backtest's `files_version` was never returned.** The hub now answers it on `post.backtest` (REQ-COM-031), and
+   the fork already sends it with each file request.
+3. **Configuration risk of `MDH_PUBLIC_URL`.** The hub documents the cookie's `Origin` rule and its gateway warns at
+   start when `MDH_PUBLIC_URL` is unset or not an origin.
+4. **Out-of-date comment** on `/v1/screener/india/state`: corrected on the hub.
+5. **Small type differences.** `Profile.curve[].result` is `number | null` in the fork's contract, and a point
+   without a result is drawn grey on the profile page instead of as a loss. The fork checks a picture as the hub's
+   `parseImage` does (WebP, PNG or JPEG, at most 1.5 MB decoded) before sending it, in the Community panel, the post
+   editor, the snapshot upload (`chart-share.ts` `pictureUpload`) and `scripts/community-post.mjs` (REQ-COMC-021).
 
-- Whether `src-tauri/src/hub_live.rs` caps its snapshot list at 100.
-- Readers of `TickerInfo.market_cap` other than the watchlist's details.
+## Checked since the first audit
+
+- **`src-tauri/src/hub_live.rs` and the snapshot cap.** It sends the list it is given; the shared poller gives it at
+  most `SNAPSHOT_BATCH` (100) tickers per call, the hub's limit. No change needed.
+- **Readers of `TickerInfo.market_cap`.** It is filled by `shape_info` in `src-tauri/src/hub_market.rs` and
+  `crates/server/src/hub_market.rs` (₹ crore × 10^7, owner token only), by the US gateway in the currency's units, and
+  left empty by the other sources. The one reader is the watchlist's details (`WatchlistDetail.tsx`, a compact
+  number). The company page and the Markets list read the fundamentals' `market_cap`, which is ₹ crore and shown as
+  crore (`croreText`); the stock panel's market cap comes from a broker plugin's quote, not from the hub. Every reader
+  gets the unit it expects.

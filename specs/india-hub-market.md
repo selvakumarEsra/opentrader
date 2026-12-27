@@ -275,7 +275,7 @@ none. For a hub symbol the details of REQ-INHUB-004 also read the hub's `isin`, 
 `syminfo.expiration_date`; `syminfo.country` is `IN`, `syminfo.currency` `INR` and `syminfo.timezone`
 `Asia/Kolkata`. A field the hub answers `null` (or leaves out) reads `na`; a script never stops on a hub symbol for a
 field of this list. `marketCap` is shown only when the hub gives it (owner token); the hub sends it in ₹ crore, and it
-is read as rupees (× 10^7), the unit the other markets' market cap has (found by docs/hub-api-audit.md, 27/12/2026).
+is read as rupees (× 10^7), the unit the other markets' market cap has (found by scripts/e2e-hub/HUB-API-AUDIT.md, 27/12/2026).
 
 implementations:
   - src-tauri/src/hub_market.rs:shape_info

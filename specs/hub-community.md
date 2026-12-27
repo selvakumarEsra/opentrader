@@ -3,7 +3,7 @@ id: COMC-DOC
 title: The Community on the owner's market data hub
 owner: "@selvakumar"
 priority: medium
-version: 2
+version: 3
 depends_on: [HSI-DOC, COM-DOC]
 ---
 
@@ -612,3 +612,73 @@ verifies:
 - If the archive's build fails, the release stays a draft.
 <!-- id: REQ-COMC-019.A3 -->
 - The release workflow sets no `VITE_*` variable for the archive and names no `*.opentrader.markets` host.
+
+<!-- id: REQ-COMC-020 -->
+## An idea on a listing the hub does not price MUST state its price and show it as not tracked
+
+The hub prices a new idea from its Market API on the Indian exchanges only (hub REQ-COM-023: NSE, BSE, NFO, BFO, CDS,
+BCD, MCX). On any other listing it takes the price the author states, `idea.ref_price`, a number above 0 and at most
+10,000,000 (else 400); without it, it answers 503. Such an idea is answered `price_source: "client"`. It is never
+settled: it stays pending, ends `untriggered` after its expiry and is left out of the track record.
+
+For a public idea on such a listing, the Community panel and the website send `ref_price`. The panel fills a "Price
+now" field with the listing's last daily close, read as a private idea reads its price (`lastDailyClose`), when the
+app has the listing's daily bars. The website has no bars for these listings, so the author types it. Both refuse a
+price the hub would refuse before sending it. An idea on an Indian listing sends none. An idea answered
+`price_source: "client"` shows "price stated by the author, not tracked". The hub's 503 ("No price") and its 400 about
+`ref_price` read as plain sentences. The texts are in every dictionary.
+
+implementations:
+  - src/community-shared/idea-price.ts:hubPricesTicker
+  - src/community-shared/idea-price.ts:statedPriceError
+  - src/community-shared/idea-price.ts:ideaErrorText
+  - src/community-shared/idea-price.ts:clientPriced
+  - src/data/community/private-ideas.ts:lastDailyClose
+  - src/window/right-rail/community/CommunityPanel.tsx:CommunityPanel
+  - src/community-site/Compose.tsx:Compose
+  - src/community-shared/parts.tsx:IdeaLevels
+  - src/community-site/PostPage.tsx:PostPage
+
+verifies:
+  - src/community-shared/__tests__/idea-price.test.ts:the hub prices Indian listings; any other states its price
+  - src/community-shared/__tests__/idea-price.test.ts:a stated price is above 0 and at most 10,000,000, as the hub takes it
+  - src/community-shared/__tests__/idea-price.test.ts:an idea the author priced is client-priced; the hub's and an older hub's are not
+  - src/data/community/__tests__/private-ideas.test.ts:the price now is the last daily close, none without daily bars
+  - src/data/community/__tests__/community-off.test.ts:an idea on NASDAQ:AAPL carries the stated price as ref_price, and an idea on NSE none
+  - src/data/community/__tests__/community-off.test.ts:the hub's 503 and 400 for an idea's price read plainly
+
+**Acceptance**
+<!-- id: REQ-COMC-020.A1 -->
+- A long idea on `NASDAQ:AAPL` posted from the panel with daily bars closing at 198.50 sends `"ref_price": 198.5`; an idea on `NSE:ABB` sends no `ref_price`.
+<!-- id: REQ-COMC-020.A2 -->
+- The hub's answer `price_source: "client"` shows "price stated by the author, not tracked" in the panel and on the website's post page; `"hub"` or no field shows the usual "levels locked at posting".
+<!-- id: REQ-COMC-020.A3 -->
+- A 503 "No price for $NASDAQ:AAPL…" shows "No price for NASDAQ:AAPL right now, so the idea can't be tracked. Try again later."; a 400 naming `ref_price` shows "The price now is a number above 0 and at most 10,000,000."; a price of 0 or 20,000,000 is refused before sending.
+
+<!-- id: REQ-COMC-021 -->
+## The client MUST read the hub's profile curve and check pictures as the hub does
+
+The hub's `Profile.curve[].result` can be null (an idea settled with no result kept). The client's contract types it
+`number | null`, and the profile page draws such a point grey instead of as a loss. The hub stores a picture only if it
+is a WebP, PNG or JPEG of at most 1.5 MB once decoded (`parseImage`). The client checks the same rules before it sends
+a picture, in the Community panel's new post and snapshot, the post editor and `scripts/community-post.mjs`. It shows
+"The picture is not valid: send a WebP, PNG or JPEG." or "The picture is too large: 1.5 MB at most." and sends
+nothing.
+
+implementations:
+  - src/community-shared/contract.ts
+  - src/community-site/ProfilePage.tsx:curveDotColor
+  - src/data/community/chart-share.ts:pictureError
+  - src/data/community/chart-share.ts:pictureUpload
+  - scripts/community-post.mjs
+
+verifies:
+  - src/community-site/__tests__/site.test.ts:a curve point without a result is drawn grey, not as a loss
+  - src/community-shared/__tests__/idea-price.test.ts:only WebP, PNG or JPEG of at most 1.5 MB
+  - src/community-shared/__tests__/idea-price.test.ts:an upload over the limit is refused before it is sent
+
+**Acceptance**
+<!-- id: REQ-COMC-021.A1 -->
+- A profile whose curve has a point `{"result": null}` renders, with that point grey.
+<!-- id: REQ-COMC-021.A2 -->
+- A 1,500,001-byte WebP chart picture is refused with "The picture is too large: 1.5 MB at most." and no request is sent; a GIF is refused as not valid.

@@ -79,6 +79,9 @@ export type Idea = {
   exit_price: number | null;
   last_price: number | null;
   result_r: number | null;
+  /** Who gave `ref_price`: the hub's Market API (an Indian listing), or the author ("client", any other listing: the
+   *  idea is never settled and stays out of the track record). Absent from older hubs: "hub". */
+  price_source?: "hub" | "client";
 };
 
 /** A suggestion's status, the administrators' note, its GitHub issue; external_author: brought in from GitHub, by this login. */
@@ -298,7 +301,8 @@ export type Profile = {
   record: RecordTotals;
   median_hold_days: number | null;
   first_resolved_at: number | null;
-  curve: { at: number; r: number; result: number }[];
+  /** The cumulative R after each settled idea; `result`: that idea's R, null when the hub kept none. */
+  curve: { at: number; r: number; result: number | null }[];
   outcomes: { target: number; stopped: number; expired: number };
   counts: Partial<Record<PostType | "replies", number>>;
   /** Readers' thumbs on the member's posts. */
