@@ -12,17 +12,18 @@
 import type { ChartTypeId } from "../window/chart/chart-types";
 import { TIMEZONES } from "./timezones";
 
-export type SettingsTabIcon = { viewBox: string; fill: string; inner: string };
+/** The name of the tab's icon (src/assets/icons). */
+export type SettingsTabIcon = string;
 export type SettingsTab = { id: string; label: string; icon: SettingsTabIcon };
 
 export const SETTINGS_TABS: SettingsTab[] = [
-  { id: "symbol", label: "Symbol", icon: { viewBox: "0 0 28 28", fill: "currentColor", inner: "<path fill=\"currentColor\" d=\"M12 7h-.75V4h-1.5v3H9a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h.75v3h1.5v-3H12a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1ZM9.5 19.5v-11h2v11h-2Zm8-3v-5h2v5h-2Zm.24-6.5H17a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.75v3h1.5v-3H20a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1h-.76V7h-1.5v3Z\"></path>" } },
-  { id: "legend", label: "Status line", icon: { viewBox: "0 0 28 28", fill: "currentColor", inner: "<path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M7 7h14a1 1 0 1 1 0 2H7a1 1 0 0 1 0-2ZM5 8c0-1.1.9-2 2-2h14a2 2 0 1 1 0 4H7a2 2 0 0 1-2-2Zm13 5H6v1h12v-1Zm0 4H6v1h12v-1ZM6 21h12v1H6v-1Z\"></path>" } },
-  { id: "scales", label: "Scales and lines", icon: { viewBox: "0 0 28 28", fill: "none", inner: "<path stroke=\"currentColor\" d=\"M10.5 20.5a2 2 0 1 1-2-2m2 2a2 2 0 0 0-2-2m2 2h14m-16-2v-14m16 16L21 17m3.5 3.5L21 24M8.5 4.5L12 8M8.5 4.5L5 8\"></path>" } },
-  { id: "canvas", label: "Canvas", icon: { viewBox: "0 0 28 28", fill: "none", inner: "<path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M18.965 5a2.5 2.5 0 0 1 1.666.73l1.637 1.637c.489.49.733 1.132.732 1.773a2.5 2.5 0 0 1-.73 1.762l-.789.789L10.171 23H4.998v-5.17l.147-.146 1.116-1.117L16.309 6.519l.785-.787A2.5 2.5 0 0 1 18.964 5M5.998 18.243v3.758h3.759l.615-.616-3.758-3.759zm1.323-1.324 3.76 3.759 9.339-9.34-3.758-3.759zM19.924 6.438a1.5 1.5 0 0 0-2.122 0l-.434.433 3.759 3.758.434-.434a1.5 1.5 0 0 0 0-2.12z\"></path>" } },
-  { id: "trading", label: "Trading", icon: { viewBox: "0 0 28 28", fill: "none", inner: "<path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M17.138 18.207a2.098 2.098 0 0 1-2.461 3.4l-4.68-3.359-4.673 3.357a2.097 2.097 0 0 1-2.463-3.398L9.997 13zm-13.687.808a1.097 1.097 0 0 0-.222 1.555 1.1 1.1 0 0 0 1.512.223l5.256-3.775 5.263 3.776a1.1 1.1 0 0 0 1.289-1.78l-6.552-4.777zM22.677 6.394a2.098 2.098 0 0 1 2.46 3.4L17.998 15l-7.136-5.207a2.097 2.097 0 0 1 2.463-3.397l4.673 3.356zm2.095 1.035a1.1 1.1 0 0 0-1.512-.223l-5.263 3.776-5.256-3.775a1.1 1.1 0 0 0-1.512.223 1.097 1.097 0 0 0 .222 1.555l6.546 4.778 6.552-4.778c.499-.364.6-1.067.223-1.556\"></path>" } },
-  { id: "alerts", label: "Alerts", icon: { viewBox: "0 0 28 28", fill: "currentColor", inner: "<path fill=\"currentColor\" d=\"M20.1 4 25 9.32l-.73.68-4.9-5.32.73-.68ZM7.9 4 3 9.32l.73.68 4.91-5.32L7.91 4ZM14 15v-5h1v6h-4v-1h3Z\"></path><path fill=\"currentColor\" d=\"M5 15a9 9 0 1 1 18 0 9 9 0 0 1-18 0Zm9-8a8 8 0 1 0 0 16 8 8 0 0 0 0-16Z\"></path>" } },
-  { id: "events", label: "Events", icon: { viewBox: "0 0 28 28", fill: "none", inner: "<path fill=\"currentColor\" d=\"M10 6h8V4h1v2h1.5A2.5 2.5 0 0 1 23 8.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 5 19.5v-11A2.5 2.5 0 0 1 7.5 6H9V4h1zM6 19.5A1.5 1.5 0 0 0 7.5 21h13a1.5 1.5 0 0 0 1.5-1.5V11H6zM7.5 7A1.5 1.5 0 0 0 6 8.5V10h16V8.5A1.5 1.5 0 0 0 20.5 7H19v1h-1V7h-8v1H9V7z\"></path>" } },
+  { id: "symbol", label: "Symbol", icon: "header-candles" },
+  { id: "legend", label: "Status line", icon: "ui-settings-tab-legend-28" },
+  { id: "scales", label: "Scales and lines", icon: "ui-settings-tab-scales-28" },
+  { id: "canvas", label: "Canvas", icon: "ui-settings-tab-canvas-28" },
+  { id: "trading", label: "Trading", icon: "ui-settings-tab-trading-28" },
+  { id: "alerts", label: "Alerts", icon: "ui-settings-tab-alerts-28" },
+  { id: "events", label: "Events", icon: "ui-settings-tab-events-28" },
 ];
 
 export const DEFAULT_SETTINGS_TAB = 'symbol';
@@ -64,8 +65,9 @@ export type Control =
   | { c: 'slider'; value: number }
   | { c: 'multicheck'; options: string[]; on: string[] };
 
-/** Show a row only while another row's select (same form) has one of `values`. */
-export type VisibleWhen = { id: string; values: string[] };
+/** Show a row only while another row's select (same form) has one of `values`,
+ *  and, with `checked`, while a row's check box is in state `on`. */
+export type VisibleWhen = { id: string; values: string[]; checked?: { id: string; on: boolean } };
 
 export type FormRow = {
   /** Stable draft key (default: the label). Required when label is null. */
@@ -101,6 +103,8 @@ export type FormRow = {
   symbolEvents?: boolean;
   /** Shown only while the focused chart's broker takes exit levels (#330). */
   exitLevels?: boolean;
+  /** Shown only while the chart's symbol has ticks on an interval of 1D or lower (footprint tick calculation). */
+  ticksOnly?: boolean;
   /** Shown disabled (greyed, not editable): no ported surface (e.g. Trading). */
   inert?: boolean;
   /** Stored chart setting with no dialog row (set from a chart menu). */
@@ -208,6 +212,87 @@ const boxInputs = (sizeLabel: 'Box size' | 'Reversal amount', sizeDefault: numbe
   row({ label: 'Percentage', controls: [num(1, 0, 100, 0.01, false, '%')], visibleWhen: { id: 'Style', values: ['Percentage LTP'] } }),
 ];
 
+/** Volume footprint colours of the dark standard theme; the light theme's in
+ *  LIGHT_FOOTPRINT_COLORS. A gradient has four colours, from the least volume
+ *  to the most. */
+export const FOOTPRINT_COLORS = {
+  sellGradient: ['#331F20', '#991F29', '#CC2F3C', '#F7525F'],
+  buyGradient: ['#082621', '#004D40', '#06806B', '#22AB94'],
+  totalGradient: ['#142E61', '#143EB2', '#1E53E5', '#3179F5'],
+  sell: '#991F29', buy: '#004D40', total: '#143EB2', poc: '#DBDBDB',
+};
+export const LIGHT_FOOTPRINT_COLORS: typeof FOOTPRINT_COLORS = {
+  sellGradient: ['#FAA1A4', '#F7525F', '#CC2F3C', '#802028'],
+  buyGradient: ['#70CCBD', '#22AB94', '#06806B', '#004D40'],
+  totalGradient: ['#90BFF9', '#3179F5', '#1E53E5', '#143EB2'],
+  sell: '#F7525F', buy: '#22AB94', total: '#3179F5', poc: '#000000',
+};
+/** Footprint types whose cells show buys and sells apart. */
+const FOOTPRINT_SIDED = ['Buy and sell', 'Ladder', 'Delta'];
+/** Rows of the footprint's summary table, with their factory state. */
+export const FOOTPRINT_TABLE_ROWS: { id: string; label: string; on: boolean }[] = [
+  { id: 'volume', label: 'Volume', on: true },
+  { id: 'volumeChange', label: 'Volume change, %', on: false },
+  { id: 'buy', label: 'Buy volume', on: false },
+  { id: 'buyPct', label: 'Buy volume, %', on: false },
+  { id: 'sell', label: 'Sell volume', on: false },
+  { id: 'sellPct', label: 'Sell volume, %', on: false },
+  { id: 'delta', label: 'Delta', on: true },
+  { id: 'deltaPct', label: 'Delta, %', on: false },
+  { id: 'minDelta', label: 'Min delta', on: false },
+  { id: 'maxDelta', label: 'Max delta', on: false },
+  { id: 'sessionCvd', label: 'Session CVD', on: true },
+  { id: 'poc', label: 'POC', on: true },
+  { id: 'hlRange', label: 'HL range', on: false },
+];
+export const footprintTableRowId = (id: string) => `Table ${id}`;
+const colors = (list: string[]): Control[] => list.map((color) => ({ c: 'color', color }));
+const gradientOn = (on: boolean) => ({ id: 'Apply gradient to background', on });
+function footprintRows(): FormItem[] {
+  const c = FOOTPRINT_COLORS;
+  return [
+    section('Candles'),
+    prevCloseRow(),
+    ...candleRows(),
+    section('Volume footprint'),
+    // Shown while the symbol has ticks and the interval is 1D or lower.
+    row({
+      cb: true, checked: false, label: 'Tick-based calculation', ticksOnly: true,
+      info: 'Recalculates the latest footprints using tick data. This improves the classification of volume as buys and sells. Available on intervals of 1D and lower.',
+    }),
+    row({ id: 'Row size', label: 'Row size', controls: [{ c: 'select', value: 'Auto (ATR)', options: ['Auto (ATR)', 'Manual'] }] }),
+    row({ label: 'ATR length', controls: [num(14, 1, 100, 1, true)], visibleWhen: { id: 'Row size', values: ['Auto (ATR)'] } }),
+    row({ label: 'Ticks per row', controls: [num(100, 1, 1e6, 1, true)], visibleWhen: { id: 'Row size', values: ['Manual'] } }),
+    row({ label: 'Display', controls: [{ c: 'select', value: 'Cluster', options: ['Cluster', 'Profile'] }] }),
+    row({ label: 'Type', controls: [{ c: 'select', value: 'Buy and sell', options: ['Buy and sell', 'Delta', 'Total', 'Ladder'] }] }),
+    row({
+      cb: true, checked: true, label: 'Apply gradient to background',
+      info: 'If enabled, the individual squares within a footprint chart will be colored according to how volume of the current price level relates to footprint volume range:\n1st when ratio <= 25%\n2nd when 25% < ratio <= 50%\n3rd when 50% < ratio <= 75%\n4th when ratio > 75%',
+    }),
+    row({ id: 'Sell background gradient', label: 'Sell background', controls: colors(c.sellGradient), visibleWhen: { id: 'Type', values: FOOTPRINT_SIDED, checked: gradientOn(true) } }),
+    row({ id: 'Buy background gradient', label: 'Buy background', controls: colors(c.buyGradient), visibleWhen: { id: 'Type', values: FOOTPRINT_SIDED, checked: gradientOn(true) } }),
+    row({ id: 'Background gradient', label: 'Background', controls: colors(c.totalGradient), visibleWhen: { id: 'Type', values: ['Total'], checked: gradientOn(true) } }),
+    row({ id: 'Sell background', label: 'Sell background', controls: [{ c: 'color', color: c.sell }], visibleWhen: { id: 'Type', values: FOOTPRINT_SIDED, checked: gradientOn(false) } }),
+    row({ id: 'Buy background', label: 'Buy background', controls: [{ c: 'color', color: c.buy }], visibleWhen: { id: 'Type', values: FOOTPRINT_SIDED, checked: gradientOn(false) } }),
+    row({ id: 'Background', label: 'Background', controls: [{ c: 'color', color: c.total }], visibleWhen: { id: 'Type', values: ['Total'], checked: gradientOn(false) } }),
+    row({ cb: true, checked: false, label: 'Unfinished auction', controls: [{ c: 'color', color: '#D500F9', noOpacity: true }, { c: 'color', color: '#00E5FF', noOpacity: true }] }),
+    row({ cb: true, checked: true, label: 'Value area', controls: [num(70, 0, 100, 1, true, '%')] }),
+    section('Labels'),
+    row({ cb: true, checked: true, label: 'POC', controls: [{ c: 'color', color: c.poc }] }),
+    row({ cb: true, checked: true, label: 'Show summary info', controls: [{ c: 'select', value: 'Info box', options: ['Info box', 'Table'] }] }),
+    ...FOOTPRINT_TABLE_ROWS.map((t) => row({
+      id: footprintTableRowId(t.id), cb: true, checked: t.on, label: t.label, indent: true, child: true,
+      visibleWhen: { id: 'Show summary info', values: ['Table'], checked: { id: 'Show summary info', on: true } },
+    })),
+    section('Imbalance'),
+    row({ label: 'Imbalance', controls: [num(300, 0, 1e6, 1, true, '%')] }),
+    row({ cb: true, checked: true, label: 'Highlighting', controls: [{ c: 'color', color: '#089981', noOpacity: true }, { c: 'color', color: '#F23645', noOpacity: true }] }),
+    row({ cb: true, checked: false, label: 'Stacked levels', controls: [num(3, 0, 1000, 1, true)] }),
+    row({ label: 'Minimal volume', controls: [num(0, 0, 1e12, 0.1)] }),
+    row({ cb: true, checked: false, label: 'Ignore zeros', info: 'Levels with volume = 0 are not taken into account when calculating imbalances.' }),
+  ];
+}
+
 export const STYLE_FORMS: Record<StyleGroup, FormItem[]> = {
   bar: [
     prevCloseRow(),
@@ -294,10 +379,11 @@ export const STYLE_FORMS: Record<StyleGroup, FormItem[]> = {
     row({ label: 'Projection candles', controls: [{ c: 'colorPair', up: UP_PROJ, down: DOWN_PROJ }], visibleWhen: { id: 'Style', values: ['Candles'] } }),
     row({ cb: true, checked: false, label: 'Phantom bars' }),
   ],
-  // Volume footprint and TPO: their settings pages need renderers this app
-  // does not have (tick-based imbalance / stacked levels / summary rows; TPO
-  // letters, blocks, initial balance). No rows until those renderers exist.
-  volFootprint: [],
+  // Volume footprint (four groups, no chart-type title), factory
+  // volFootprintStyle and its inputs.
+  volFootprint: footprintRows(),
+  // TPO: its page needs renderers this app does not have (letters, blocks,
+  // initial balance). No rows until those exist.
   tpo: [],
   // Session volume profile (three groups, no chart-type title), factory
   // svpStyle / VbPSessions inputs.
@@ -393,10 +479,10 @@ export const TAB_FORMS: Record<string, FormItem[]> = {
     row({ label: 'High and low', controls: [{ c: 'multicheck', options: ['Value', 'Line'], on: ['Value'] }, { c: 'color', color: '', width: 1, noOpacity: true }] }),
     row({ label: 'Bid and ask', controls: [{ c: 'multicheck', options: ['Value', 'Line'], on: ['Value', 'Line'] }, { c: 'color', color: '#2962FF' }, { c: 'color', color: '#F7525F' }] }),
     section('Time Scale'),
-    row({ cb: true, checked: true, label: 'Day of week on labels' }),
+    row({ cb: true, checked: true, label: 'Weekday on date labels' }),
     row({ label: 'Date format', controls: [{ c: 'select', value: "Mon 29 Sep '97", options: DATE_FORMAT, data: true }] }),
     row({ label: 'Time hours format', controls: [{ c: 'select', value: '24-hours', options: ['24-hours', '12-hours'] }] }),
-    row({ cb: true, checked: false, label: 'Save chart left edge position when changing interval' }),
+    row({ cb: true, checked: false, label: 'Keep the left edge of the chart when the interval changes' }),
   ],
 
   // ── Canvas ───────────────────────────────────────────────────────────────
@@ -440,7 +526,7 @@ export const TAB_FORMS: Record<string, FormItem[]> = {
     section('Appearance'),
     row({ cb: true, checked: true, label: 'Positions and orders', info: true, card: { art: 'positions', title: 'Your orders, where the price is', text: 'Your open position and working orders sit on the chart at their prices. Drag one to move it.' } }),
     row({ cb: true, checked: true, label: 'Reverse position button', indent: true, child: true, parent: 'Positions and orders', desc: 'Adds the reverse button next to the open position on the chart' }),
-    row({ cb: true, checked: true, label: 'Project order for market orders', desc: 'Shows a project order on the chart before sending a market order' }),
+    row({ cb: true, checked: true, label: 'Draft order for market orders', desc: 'Shows the order as a draft on the chart before a market order is sent' }),
     row({ cb: true, checked: true, label: 'Profit and loss value', info: true }),
     row({ cb: true, checked: true, label: 'Positions', indent: true, child: true, parent: 'Profit and loss value', controls: [{ c: 'select', value: 'Money', options: PL_DISPLAY_OPTIONS }] }),
     row({ cb: true, checked: true, label: 'Brackets', indent: true, child: true, parent: 'Profit and loss value', controls: [{ c: 'select', value: 'Money', options: PL_DISPLAY_OPTIONS }] }),

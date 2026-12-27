@@ -25,11 +25,13 @@ import {
   markEditedPanes,
   newPaneId,
   newTabId,
+  reviveStudies,
   saveTabs,
   type CompanyTabLink,
   type PaneChart,
   type TabChart,
 } from "./tabs";
+import { cloneScreen, newScreen, type ScreenKind, type ScreenTab } from "../screens/screen-tab";
 import { popClosed, pushClosed } from "./closed-stack";
 import { findStripAt, reopenTabIn, screenToClient, sendTabTo } from "./shell-bus";
 import {
@@ -70,7 +72,7 @@ export function createAppTabs(windowLabel: string) {
     setMountedTabs(new Set([...cur].filter((x) => ids.has(x)).concat(id)));
   });
   const tabById = createMemo(() => new Map(tabs().map((t) => [t.id, t] as const)));
-  // An editor tab (#325) and a company tab (REQ-FUND-VIEW-003) draw no chart: they have no grid.
+  // An editor tab (#325), a company tab (REQ-FUND-VIEW-003) and a screen tab draw no chart: they have no grid.
   const gridTabIds = createMemo(() => tabs().filter((t) => isChartTab(t) && mountedTabs().has(t.id)).map((t) => t.id));
 
   /** Patch one tab's (tab-level) state. */
@@ -225,6 +227,31 @@ export function createAppTabs(windowLabel: string) {
     setTabs(arr);
     activateTab(t.id);
   }
+  /** A Script Lab tab (#444, the "+" menu): one chart on the focused chart's symbol and interval, no study yet, with the editor
+   *  beside it; after the active tab, shown. */
+  function newLabTab() {
+    const from = activePaneState();
+    const t: TabChart = {
+      ...makeTab({ layout: "s", symbol: from.symbol, interval: from.interval, session: from.session, indicators: [] }),
+      lab: {},
+    };
+    const arr = tabs().slice();
+    arr.splice(insertPosition(arr, false, arr.findIndex((x) => x.id === activeTabId()) + 1), 0, t);
+    setTabs(arr);
+    activateTab(t.id);
+  }
+  /** A Scalping Desk or Themes tab (the "+" menu): a screen tab of `kind`, after the active tab, shown. */
+  function newScreenTab(kind: ScreenKind) {
+    const t: TabChart = { ...makeTab({ isChart: false }), screen: newScreen(kind) };
+    const arr = tabs().slice();
+    arr.splice(insertPosition(arr, false, arr.findIndex((x) => x.id === activeTabId()) + 1), 0, t);
+    setTabs(arr);
+    activateTab(t.id);
+  }
+  /** A screen tab's own state, replaced (its view writes what it keeps). */
+  function patchScreen(id: string, screen: ScreenTab) {
+    if (tabOf(id)?.screen) patchTab(id, { screen });
+  }
   /** The editor tab goes back in place (#325, "Open editor ▸ In-place"): it closes, not kept for "Reopen closed tab",
    *  and its chart tab is shown. */
   function closeEditorTab(id: string) {
@@ -282,6 +309,8 @@ export function createAppTabs(windowLabel: string) {
       isChart: src.isChart,
       sync: { ...src.sync },
       layoutSizes: src.layoutSizes,
+      lab: src.lab && { ...src.lab },
+      screen: src.screen && cloneScreen(src.screen),
     };
     const arr = tabs().slice();
     // An unpinned copy goes after the pinned block.
@@ -300,6 +329,9 @@ export function createAppTabs(windowLabel: string) {
     const open = tab.company && tabs().find((t) => t.company?.listing === tab.company!.listing);
     if (open) return activateTab(open.id);
     const arr = tabs().slice();
+    // Closed before one of its scripts was deleted: that script's studies don't come back.
+    const charts = (panes: PaneChart[]) => panes.map((p) => ({ ...p, ...reviveStudies(p) }));
+    tab = { ...tab, panes: charts(tab.panes), hiddenPanes: tab.hiddenPanes && charts(tab.hiddenPanes) };
     const t = arr.some((x) => x.id === tab.id) ? { ...tab, id: newTabId() } : tab;
     arr.splice(insertPosition(arr, !!t.pinned, index), 0, t);
     setTabs(arr);
@@ -371,9 +403,8 @@ export function createAppTabs(windowLabel: string) {
     // The last chart tab closed beside company or editor tabs: a new chart tab opens (REQ-FUND-VIEW-013).
     const next = withChartTab(arr.filter((t) => t.id !== id));
     setTabs(next);
-    if (activeTabId() === id) {
-      activateTab(next[Math.min(idx, next.length - 1)].id);
-    }
+    // A close for a tab no longer in the list (a click on a tab bar an interrupted update left behind) shows the first.
+    if (activeTabId() === id) activateTab(next[idx < 0 ? 0 : Math.min(idx, next.length - 1)].id);
   }
   /** Tear a tab off into a new window, then drop it from this one. No-ops (stays
    *  put) outside Tauri or when it's the only tab. */
@@ -481,6 +512,9 @@ export function createAppTabs(windowLabel: string) {
     activateTab,
     newTab,
     newEditorTab,
+    newLabTab,
+    newScreenTab,
+    patchScreen,
     closeEditorTab,
     openCompanyTab,
     chartTabFor,

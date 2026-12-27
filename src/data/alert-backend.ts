@@ -28,7 +28,8 @@ import { createEffect, createRoot } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import type { Drawing } from "lightweight-charts-drawing/core/types";
 import { commands, type AlertFired, type AlertLeader, type EngineGrid, type EngineRule } from "../bindings";
-import { alertStore, type AlertRule } from "./alert-store";
+import { alertStore, runsHere, type AlertRule } from "./alert-store";
+import { readAccountBeforeFire } from "./cloud-sync/device";
 import { conditionRules, drawingValues, isBandOperator, isMovingOperator, LEVEL_OPERATORS, ruleQuoteSymbol, type TimeAxis } from "./alert-condition";
 import { cachedSymbolSessions, localDay, localToUtc, sessionsVersion, type SymbolSessions } from "./session";
 import type { SessionId } from "./session/symbol-sessions";
@@ -39,6 +40,7 @@ import * as kv from "./kv";
 import { ruleSignature } from "./alert-rule-state";
 import { onTradeTick } from "./datafeed";
 import { intervalSeconds, parseInterval as parseIntervalId, type IntervalUnit } from "./interval";
+import { serverNow } from "./server-clock";
 
 const HAS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -286,8 +288,18 @@ export type BackendFire = { rule: AlertRule; price: number; barTime: number | nu
 let started = false;
 let lastKey: string | null = null;
 
+/** `deliver` for the fires of rules this computer still runs once the account was read: with account sync, another
+ *  computer may have taken a rule over since the last read, and the rule then fires there only. */
+function ownerChecked(deliver: (fire: BackendFire) => void): (fire: BackendFire) => void {
+  return (fire) =>
+    void readAccountBeforeFire().then(() => {
+      const rule = alertStore.rule(fire.rule.id);
+      if (rule?.enabled && runsHere(rule)) deliver({ ...fire, rule });
+    });
+}
+
 function sync(): void {
-  const now = Date.now();
+  const now = serverNow();
   const { rules, grids, key } = compileBackendRules(Math.floor(now / 1000), Math.floor(now / RENEW_MS));
   if (key === lastKey) return;
   lastKey = key;
@@ -306,9 +318,10 @@ function trackRules(): void {
 
 /** Hand the backend its rules and keep them current; `deliver` receives its
  *  fires. Call in the window that runs the alerts. Idempotent. */
-export function startAlertBackend(deliver: (fire: BackendFire) => void, windowLabel: string): void {
+export function startAlertBackend(deliverAny: (fire: BackendFire) => void, windowLabel: string): void {
   if (started) return;
   started = true;
+  const deliver = ownerChecked(deliverAny);
   if (!HAS_TAURI) {
     startWindowEngine(deliver);
     return;
@@ -324,7 +337,7 @@ export function startAlertBackend(deliver: (fire: BackendFire) => void, windowLa
       price: f.price,
       barTime: f.barTime == null ? null : f.barTime * 1000,
       offline: f.offline,
-      fireTime: f.offline ? f.time * 1000 : Date.now(),
+      fireTime: f.offline ? f.time * 1000 : serverNow(),
     });
   });
 
@@ -399,10 +412,10 @@ function runWindowEngine(deliver: (fire: BackendFire) => void, previous: Record<
   const toFire = (f: EvalFire, offline: boolean): BackendFire | null => {
     const rule = alertStore.rule(f.ruleId);
     if (!rule || !rule.enabled) return null;
-    return { rule, price: f.price, barTime: f.barTime == null ? null : f.barTime * 1000, offline, fireTime: offline ? f.time * 1000 : Date.now() };
+    return { rule, price: f.price, barTime: f.barTime == null ? null : f.barTime * 1000, offline, fireTime: offline ? f.time * 1000 : serverNow() };
   };
   const push = () => {
-    const now = Date.now();
+    const now = serverNow();
     const { rules, grids, key } = compileBackendRules(Math.floor(now / 1000), Math.floor(now / RENEW_MS));
     if (key === lastKey) return;
     lastKey = key;
@@ -417,11 +430,10 @@ function runWindowEngine(deliver: (fire: BackendFire) => void, previous: Record<
       });
     }
   };
-  // This run's last quotes over the previous run's: a symbol without a quote this time keeps its time.
   let savedAt = Date.now();
   const save = () => {
     savedAt = Date.now();
-    kv.setItem(LAST_QUOTES_KEY, JSON.stringify({ ...previous, ...Object.fromEntries(engine.last) }));
+    kv.setItem(LAST_QUOTES_KEY, JSON.stringify(Object.fromEntries(engine.evaluated)));
   };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("pagehide", save);
   createRoot(() => {
@@ -435,7 +447,7 @@ function runWindowEngine(deliver: (fire: BackendFire) => void, previous: Record<
     // The latest minute bar, as the backend gets it with a quote (its open is not read).
     const p = t.tradePrice;
     const bar = t.tradeTime != null && p != null ? { time: t.tradeTime, open: p, high: t.tradeHigh ?? p, low: t.tradeLow ?? p, close: p } : null;
-    for (const f of engine.sample(t.symbol.toUpperCase(), t.price, bar, Date.now() / 1000)) {
+    for (const f of engine.sample(t.symbol.toUpperCase(), t.price, bar, serverNow() / 1000)) {
       const fire = toFire(f, false);
       if (fire) deliver(fire);
     }

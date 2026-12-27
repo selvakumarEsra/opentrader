@@ -1,8 +1,11 @@
 pub mod calendar;
 pub mod daily_archive;
 pub mod gateway;
+#[cfg(test)]
+mod gateway_us_e2e;
 pub mod install_token;
 pub mod interval;
+pub mod listings;
 pub mod market_rest;
 pub mod market_stream;
 pub mod pass;

@@ -5,8 +5,8 @@
  */
 import { createSignal, onCleanup } from "solid-js";
 import { type Row } from "../../../data/watchlist";
-import { watchlistStore } from "../../../data/watchlist-store";
-import { resolveSymbol } from "../../../data/datafeed";
+import { isSectionId, sectionId, sectionNameOf, sectionParents, watchlistStore } from "../../../data/watchlist-store";
+import { isFullSymbol, resolveSymbol, shownTicker } from "../../../data/datafeed";
 import { type WatchlistCx } from "./context";
 import type { Accessor } from "solid-js";
 
@@ -47,7 +47,7 @@ export function createAddSymbols(cx: WatchlistCx): AddSymbolsApi {
   // Add a symbol from the search dialog at the current anchor (deduped). The
   // chart symbol and the dialog stay as they are.
   const addSymbol = (name: string) => {
-    const short = name.split(":").pop() || name;
+    const short = shownTicker(name);
     afterAdd(watchlistStore.addSymbols(
       [{ ticker: name, short, last: "—", changePercent: "0.00%", prePostChange: "0.00%", flag: null }],
       addAnchor(),
@@ -55,15 +55,18 @@ export function createAddSymbols(cx: WatchlistCx): AddSymbolsApi {
   };
   // Comma mode: resolve each bare name to "EXCHANGE:TICKER" (a name that
   // does not resolve is kept as typed), then insert them all, in order, at
-  // the anchor.
+  // the anchor. A `###NAME` item is a section header, not resolved.
   const addMany = (names: string[]) => {
     const anchor = addAnchor();
     void Promise.all(
-      names.map((n) => (n.includes(":") ? Promise.resolve(n) : resolveSymbol(n).then((i) => i.fullName).catch(() => n))),
+      names.map((n) =>
+        isFullSymbol(n) || isSectionId(n) ? Promise.resolve(n) : resolveSymbol(n).then((i) => i.fullName).catch(() => n),
+      ),
     ).then((full) => {
       afterAdd(watchlistStore.addSymbols(
         full.map((name) => ({
-          ticker: name, short: name.split(":").pop() || name, last: "—", changePercent: "0.00%", prePostChange: "0.00%", flag: null,
+          ticker: isSectionId(name) ? sectionId(sectionNameOf(name).trim()) : name,
+          short: shownTicker(name), last: "—", changePercent: "0.00%", prePostChange: "0.00%", flag: null,
         })),
         anchor,
       ));
@@ -76,11 +79,15 @@ export function createAddSymbols(cx: WatchlistCx): AddSymbolsApi {
     const a = addAnchor();
     if (a && a.after === name) setAddAnchor(null);
   };
-  // "Go to symbol": open its section if collapsed,
-  // then highlight and scroll to it.
+  // "Go to symbol": open its section (and the section holding that one) if
+  // collapsed, then highlight and scroll to it.
   const goToSymbol = (name: string) => {
     const g = groups().find((g) => g.rows.some((r) => r.ticker === name));
-    if (g && isCollapsed(g.name)) setCollapse([g.name], false);
+    if (g) {
+      const parent = sectionParents(groups()).get(g.name);
+      const closed = [g.name, ...(parent != null ? [parent] : [])].filter(isCollapsed);
+      if (closed.length) setCollapse(closed, false);
+    }
     highlightRows([name]);
   };
 

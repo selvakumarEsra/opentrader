@@ -3,7 +3,8 @@
  * Three files: the llama.cpp server for this system (a pinned build: Vulkan where there is one, with a CPU build to
  * fall back on; Metal on Apple silicon), the open base model (Qwen3-4B-Instruct-2507, Q4_K_M) and OpenTrader's
  * fine-tune of it (a LoRA, the small file that changes with each version). Each is checked against its sha256; a
- * download stopped midway goes on from where it was.
+ * download stopped midway goes on from where it was, from OpenTrader's copy of the files when the first source refuses
+ * or keeps failing (MIRROR, none in the fork: REQ-UPS-015).
  *
  * Fine-tunes are versioned (ADAPTERS): the newest one on disk runs, and the window sends it the prompt it was trained
  * with (src/data/assistant/prompts.ts). A computer with an older one is offered the newest (Update in the assistant
@@ -97,6 +98,17 @@ const ADAPTERS: &[Adapter] = &[
             url: "https://github.com/deepentropy/opentrader/releases/download/assistant-model-v3/opentrader-assistant-v3-lora-f16.gguf",
             sha256: "c3a52e482f91b9af261124afc9459c60d638ab63fc545eb166abcca0ec13668e",
             size: 66_095_200,
+        },
+    },
+    // v4: says what it is, hands script requests to a coding agent, shows dates and panels, checks its drawings;
+    // trained with src/data/assistant/compact-v3.txt.
+    Adapter {
+        version: 4,
+        asset: Asset {
+            file: "opentrader-assistant-v4-lora-f16.gguf",
+            url: "https://github.com/deepentropy/opentrader/releases/download/assistant-model-v4/opentrader-assistant-v4-lora-f16.gguf",
+            sha256: "0b351ccd7ef4591216dccef923bd17f2ce9b63f094a16a3b5094e168210e8eec",
+            size: 66_095_360,
         },
     },
 ];
@@ -290,37 +302,47 @@ async fn fetch(base: &Path, a: &Asset, on: &Channel<LocalProgress>, t: &mut Tall
         have = 0;
     }
     if have < a.size {
-        let mut req = CLIENT.get().get(a.url);
-        if have > 0 {
-            req = req.header("Range", format!("bytes={have}-"));
-        }
-        let mut res = req.send().await.map_err(|e| format!("Download of {} failed: {e}", a.file))?;
-        if !res.status().is_success() {
-            return Err(format!("Download of {} failed: HTTP {}", a.file, res.status().as_u16()));
-        }
-        // A server that ignores the range sends the whole file again.
-        if have > 0 && res.status().as_u16() != 206 {
-            have = 0;
-        }
-        let mut f = tokio::fs::OpenOptions::new().create(true).append(have > 0).write(true).truncate(have == 0).open(&part).await.map_err(|e| e.to_string())?;
-        let mut last = std::time::Instant::now();
+        // A connection that drops goes on from where it was, after a pause, without the user starting it again (on
+        // a weak line a download of gigabytes drops many times).
+        // The first source, then the mirror when it refuses the file or keeps failing (and back, the other way).
+        let sources = [a.url.to_string(), mirror_url(a)];
+        let mut source = 0;
+        let mut failures = 0;
+        let mut on_source = 0;
+        let mut refused = [false, false];
         loop {
-            let chunk = tokio::select! {
-                c = res.chunk() => c.map_err(|e| format!("Download of {} stopped: {e}", a.file))?,
-                _ = &mut *stop => {
-                    f.flush().await.ok();
-                    return Err("Stopped.".into());
+            match download(&sources[source], &part, a, &mut have, &send, stop).await {
+                Ok(()) => break,
+                Err(Dl::Fail(e)) => return Err(e),
+                Err(Dl::Refused(e)) => {
+                    refused[source] = true;
+                    if refused.iter().all(|r| *r) {
+                        return Err(e);
+                    }
+                    source = 1 - source;
+                    on_source = 0;
                 }
-            };
-            let Some(bytes) = chunk else { break };
-            f.write_all(&bytes).await.map_err(|e| e.to_string())?;
-            have += bytes.len() as u64;
-            if last.elapsed() > Duration::from_millis(250) {
-                last = std::time::Instant::now();
-                send(a.file.into(), have);
+                Err(Dl::Retry { error, progressed }) => {
+                    if progressed {
+                        failures = 0;
+                        on_source = 0;
+                    }
+                    failures += 1;
+                    on_source += 1;
+                    if failures > RETRIES {
+                        return Err(error);
+                    }
+                    if on_source >= SWITCH_AFTER && !refused[1 - source] {
+                        source = 1 - source;
+                        on_source = 0;
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(retry_pause(failures)) => {}
+                        _ = &mut *stop => return Err("Stopped.".into()),
+                    }
+                }
             }
         }
-        f.flush().await.map_err(|e| e.to_string())?;
     }
     send(format!("Checking {}", a.file), a.size);
     let p = part.clone();
@@ -339,6 +361,103 @@ async fn fetch(base: &Path, a: &Asset, on: &Channel<LocalProgress>, t: &mut Tall
     }
     std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
     t.before += a.size;
+    Ok(())
+}
+
+/// Failed tries in a row (none received a byte) before a download gives up.
+const RETRIES: u32 = 6;
+
+/// A copy of every file (same name, same bytes, checked by the same sha256): where a download goes when the first
+/// source refuses it or does not answer. The fork has no copy of its own and asks no `*.opentrader.markets` host but
+/// the market-data gateway (specs/upstream-sync.md REQ-UPS-015), so the "other" source is the first one again.
+const MIRROR: Option<&str> = None;
+
+fn mirror_url(a: &Asset) -> String {
+    match MIRROR {
+        Some(m) => format!("{m}{}", a.file),
+        None => a.url.to_string(),
+    }
+}
+
+/// Failed tries in a row on one source before the download moves to the other.
+const SWITCH_AFTER: u32 = 2;
+
+/// The pause before try `n` again: 2, 4, 8, 16, then 30 seconds.
+fn retry_pause(n: u32) -> Duration {
+    Duration::from_secs((1u64 << n.min(5)).min(30))
+}
+
+enum Dl {
+    /// The connection failed or dropped, or the server was busy: try again.
+    Retry { error: String, progressed: bool },
+    /// The source refused the file (an HTTP error other than busy): the other source may serve it.
+    Refused(String),
+    /// Stopped, or the disk failed: trying again would not help.
+    Fail(String),
+}
+
+/// One try at the rest of `a` from `url` into its `.part` file (`have` bytes already there, kept up to date).
+async fn download(
+    url: &str,
+    part: &Path,
+    a: &Asset,
+    have: &mut u64,
+    send: &(dyn Fn(String, u64) + Sync),
+    stop: &mut oneshot::Receiver<()>,
+) -> Result<(), Dl> {
+    let mut req = CLIENT.get().get(url);
+    if *have > 0 {
+        req = req.header("Range", format!("bytes={have}-"));
+    }
+    let retry = |error: String, progressed: bool| Dl::Retry { error, progressed };
+    let mut res = req.send().await.map_err(|e| retry(format!("Download of {} failed: {e}", a.file), false))?;
+    let status = res.status();
+    if !status.is_success() {
+        let error = format!("Download of {} failed: HTTP {}", a.file, status.as_u16());
+        return Err(if status.is_server_error() || status.as_u16() == 429 { retry(error, false) } else { Dl::Refused(error) });
+    }
+    // A server that ignores the range sends the whole file again.
+    if *have > 0 && status.as_u16() != 206 {
+        *have = 0;
+    }
+    let mut f = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(*have > 0)
+        .write(true)
+        .truncate(*have == 0)
+        .open(part)
+        .await
+        .map_err(|e| Dl::Fail(e.to_string()))?;
+    let mut got = 0u64;
+    let mut last = std::time::Instant::now();
+    loop {
+        let chunk = tokio::select! {
+            c = res.chunk() => match c {
+                Ok(c) => c,
+                Err(e) => {
+                    f.flush().await.ok();
+                    return Err(retry(format!("Download of {} stopped: {e}", a.file), got > 0));
+                }
+            },
+            _ = &mut *stop => {
+                f.flush().await.ok();
+                return Err(Dl::Fail("Stopped.".into()));
+            }
+        };
+        let Some(bytes) = chunk else { break };
+        f.write_all(&bytes).await.map_err(|e| Dl::Fail(e.to_string()))?;
+        *have += bytes.len() as u64;
+        got += bytes.len() as u64;
+        if last.elapsed() > Duration::from_millis(250) {
+            last = std::time::Instant::now();
+            send(a.file.into(), *have);
+        }
+    }
+    f.flush().await.map_err(|e| Dl::Fail(e.to_string()))?;
+    // The connection ended early without an error: the rest on the next try.
+    if *have < a.size {
+        return Err(retry(format!("Download of {} stopped early", a.file), got > 0));
+    }
     Ok(())
 }
 
@@ -628,6 +747,23 @@ mod tests {
         assert_eq!(latest().version, ADAPTERS.iter().map(|a| a.version).max().unwrap());
         assert_eq!(prefix_file(2), "prefix-v2.bin");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn retries_wait_longer_each_time_up_to_30_seconds() {
+        let secs: Vec<u64> = (1..=RETRIES).map(|n| retry_pause(n).as_secs()).collect();
+        assert_eq!(secs, [2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn every_file_has_its_copy_on_the_mirror() {
+        let files: Vec<Asset> = runtimes().into_iter().chain([BASE]).chain(ADAPTERS.iter().map(|a| a.asset)).collect();
+        for a in files {
+            // REQ-UPS-015: no upstream host; without a copy of the fork's own the first source is asked again.
+            assert_eq!(mirror_url(&a), a.url.to_string());
+            assert!(!mirror_url(&a).contains("opentrader.markets"), "{}", a.file);
+            assert!(!a.file.contains('/'), "a file name, not a path: {}", a.file);
+        }
     }
 
     #[test]

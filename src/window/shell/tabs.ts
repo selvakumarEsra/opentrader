@@ -12,6 +12,7 @@ import { isScaleKey, type ScaleKey } from "../chart/scales/scale-layout";
 import { DEFAULT_LAYOUT, LAYOUT_NUMBERING, LAYOUT_SPECS, renumberCharts, type LayoutId } from "../chart/layouts";
 import type { SavedReplay } from "../../data/replay";
 import { CHART_TYPE_IDS, DEFAULT_CHART_TYPE, type ChartTypeId } from "../chart/chart-types";
+import type { SavedView } from "../chart/saved-view";
 import { SYMBOLS } from "../../data/symbol-search";
 import type { LinkChannels, LinkColor, TabLink } from "./tab-linking";
 import { linkGroup, setLinkGroup } from "../../data/link-groups";
@@ -22,7 +23,11 @@ import type { SessionId } from "../../data/datafeed";
 import type { IndicatorStyleOverrides } from "../chart/indicators/indicator-layer";
 import type { IndicatorOptions } from "../chart/indicators/indicator-options";
 import { currentStudies } from "../chart/indicators/retired-ids";
+import { revivePaneSizes, type PaneSizes } from "../chart/pane-sizes";
+import { scriptIdOfStudy, withoutDeletedScripts } from "../chart/indicators/script-studies";
 import { COMPARE_COLORS, reviveCompareStyle, type CompareStyleState } from "../chart/compare/compare-style";
+import { reviveScreen, type ScreenTab } from "../screens/screen-tab";
+import { reviveLayoutStep, type LayoutStep } from "./layout-step";
 
 /** A study's persisted overrides — the inputs + plot styles the user set in the
  *  indicator Settings dialog. Keyed by indicator registry id on the pane. */
@@ -153,6 +158,9 @@ export type PaneChart = {
   /** Pane group of the study pane the main series was dragged into (it
    *  shares that pane, on its own scale); absent = a pane of its own. */
   seriesPane?: string;
+  /** Sizes and collapsed states of the panes, by the source ids each pane holds (pane-sizes.ts); absent = the
+   *  chart's default sizes. */
+  paneSizes?: PaneSizes;
   /** Scale the main series is pinned to (series menu "Pin to scale": scale-layout.ts key or "none"); absent = the
    *  chart's scales side. */
   seriesScale?: ScaleKey | "none";
@@ -187,7 +195,7 @@ export type PaneChart = {
    *  anchored view instead of snapping to the latest bar. Ignored on restore
    *  when out of bounds for the loaded bar count (e.g. a shorter-history
    *  symbol), in which case the default framing is used. */
-  visibleLogicalRange?: { from: number; to: number; last?: number; barSpacing?: number; rightOffset?: number };
+  visibleLogicalRange?: SavedView;
   /** A chart added by a larger template opens at the active chart's bar
    *  spacing and right offset (bars from the last bar to the right edge), as
    *  the reference app copies them to a new chart; dropped once the chart
@@ -239,6 +247,9 @@ export type TabChart = {
   /** Cached display name of `savedLayoutId` — shown in the header save badge
    *  without a store lookup. Kept in sync on save / open / rename. */
   savedLayoutName?: string;
+  /** What the tab and its saved layout held when they were last in step (layout-step.ts): tells a change made here from
+   *  one made on another computer or in another window. */
+  layoutStep?: LayoutStep;
   /** Bar Replay left with "Save this replay": continued on the next open. */
   replaySession?: SavedReplay;
   /** The panels the tab shows (see app-dialogs `showPanels`). Absent = a new tab's. */
@@ -251,6 +262,11 @@ export type TabChart = {
   /** A company page tab (specs/fundamentals-view.md REQ-FUND-VIEW-003, -013), not a chart: the company it shows. Its
    *  `panes` are a placeholder, never drawn. */
   company?: CompanyTabLink;
+  /** A Script Lab tab (#444): one chart with the editor beside it, the bar inspector and the development footer. */
+  lab?: LabState;
+  /** A screen tab (the Scalping Desk, the Themes browser), not a chart: its view and that view's state
+   *  (window/screens/screen-tab.ts). Its `panes` are a placeholder, never drawn. */
+  screen?: ScreenTab;
 };
 
 /** The chart tab an editor tab is linked to. */
@@ -260,9 +276,9 @@ export type EditorTabLink = { chartTab: string };
  *  page's header while it loads) and the chart tab it was opened from ("Open chart" goes back there). */
 export type CompanyTabLink = { listing: string; name: string; fromTab: string };
 
-/** A tab that draws charts: neither an editor tab nor a company tab. */
+/** A tab that draws charts: neither an editor tab, a company tab nor a screen tab. */
 export function isChartTab(tab: TabChart): boolean {
-  return !tab.editor && !tab.company;
+  return !tab.editor && !tab.company && !tab.screen;
 }
 
 /** A company tab's label: the listing's ticker (`NSE:POLYCAB` → `POLYCAB`, REQ-FUND-VIEW-013.A1). */
@@ -276,6 +292,26 @@ export function reviveCompanyLink(raw: unknown): CompanyTabLink | undefined {
   const c = raw as Partial<CompanyTabLink> | null | undefined;
   if (!c || typeof c.listing !== "string" || !c.listing) return undefined;
   return { listing: c.listing, name: typeof c.name === "string" ? c.name : c.listing, fromTab: typeof c.fromTab === "string" ? c.fromTab : "" };
+}
+
+/** The bars a Script Lab tab's scripts run on: [from, to], UNIX seconds, both bars included. */
+export type TestRange = { from: number; to: number };
+
+/** A Script Lab tab's own state. */
+export type LabState = {
+  /** Pinned test data: the scripts run on these bars only, and on no new bar. Absent = every loaded bar, live. */
+  range?: TestRange;
+  /** The pinned data split in and out of sample (#445): the first bar of the out-of-sample part, UNIX seconds, inside
+   *  the range. */
+  split?: number;
+};
+
+export function reviveLab(raw: unknown): LabState | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const { range: r, split } = raw as { range?: { from?: unknown; to?: unknown }; split?: unknown };
+  const range = r && typeof r.from === "number" && typeof r.to === "number" && r.from <= r.to ? { from: r.from, to: r.to } : undefined;
+  if (!range) return {};
+  return typeof split === "number" && split > range.from && split <= range.to ? { range, split } : { range };
 }
 
 /** The panels of a tab: the right panel's page (null = closed), the screener (right or bottom panel), the OakScript
@@ -433,7 +469,7 @@ export function makeTab(partial: MakeTabPartial = {}): TabChart {
 
 /** Studies of a stored chart: ids the indicator library retired come back
  *  as their replacement, with their settings and places in the orders. */
-export function reviveStudies(p: Partial<PaneChart>): Pick<PaneChart, "indicators" | "indicatorSettings" | "paneOrder" | "sourceOrder" | "seriesPane"> {
+export function reviveStudies(p: Partial<PaneChart>): Pick<PaneChart, "indicators" | "indicatorSettings" | "paneOrder" | "sourceOrder" | "seriesPane" | "paneSizes"> {
   const studies = currentStudies(
     Array.isArray(p.indicators) ? [...p.indicators] : [],
     p.indicatorSettings && typeof p.indicatorSettings === "object" ? p.indicatorSettings : undefined,
@@ -441,7 +477,16 @@ export function reviveStudies(p: Partial<PaneChart>): Pick<PaneChart, "indicator
   const order = (ids: unknown) =>
     Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string").map((id) => studies.renamed.get(id) ?? id) : undefined;
   const seriesPane = typeof p.seriesPane === "string" && p.seriesPane ? studies.renamed.get(p.seriesPane) ?? p.seriesPane : undefined;
-  return { indicators: studies.ids, indicatorSettings: studies.settings, paneOrder: order(p.paneOrder), sourceOrder: order(p.sourceOrder), seriesPane };
+  // A script deleted since: its study has nothing to run, and no legend row to remove it by.
+  const kept = withoutDeletedScripts(studies.ids, studies.settings);
+  return {
+    indicators: kept.ids,
+    indicatorSettings: kept.settings,
+    paneOrder: order(p.paneOrder),
+    sourceOrder: order(p.sourceOrder),
+    seriesPane,
+    paneSizes: revivePaneSizes(p.paneSizes, studies.renamed),
+  };
 }
 
 /** One stored chart read back into the current shape. */
@@ -459,6 +504,7 @@ function revivePane(p: Partial<PaneChart>): PaneChart {
     compare: reviveCompare(p.compare),
     paneOrder: studies.paneOrder,
     seriesPane: studies.seriesPane,
+    paneSizes: studies.paneSizes,
     seriesScale: p.seriesScale === "none" || isScaleKey(p.seriesScale) ? p.seriesScale : undefined,
     sourceOrder: studies.sourceOrder,
     linkGroup: Number.isInteger(p.linkGroup) && (p.linkGroup as number) >= 0 && (p.linkGroup as number) <= 4 ? p.linkGroup : undefined,
@@ -472,6 +518,7 @@ function revivePane(p: Partial<PaneChart>): PaneChart {
             ...(typeof p.visibleLogicalRange.last === "number" ? { last: p.visibleLogicalRange.last } : {}),
             ...(typeof p.visibleLogicalRange.barSpacing === "number" ? { barSpacing: p.visibleLogicalRange.barSpacing } : {}),
             ...(typeof p.visibleLogicalRange.rightOffset === "number" ? { rightOffset: p.visibleLogicalRange.rightOffset } : {}),
+            ...(typeof p.visibleLogicalRange.series === "string" ? { series: p.visibleLogicalRange.series } : {}),
           }
         : undefined,
     seriesHidden: p.seriesHidden === true ? true : undefined,
@@ -511,7 +558,11 @@ export function migrateTab(raw: any): TabChart {
   // Hidden charts come back the way a save keeps them: the edited ones only.
   const hiddenPanes = savedHiddenPanes(Array.isArray(raw?.hiddenPanes) ? raw.hiddenPanes.map(revivePane) : undefined);
   const stub: TabChart = { id, layout, activePane, panes, hiddenPanes, numbering: LAYOUT_NUMBERING, isChart, sync };
-  const reconciled = reconcilePanes(stub, layout);
+  // A screen tab's charts are its windows' (screens/screen-charts.ts), not its layout's cells.
+  const screenCharts = !raw?.editor?.chartTab && raw?.screen != null;
+  const reconciled = screenCharts
+    ? { layout, panes, hiddenPanes: undefined, activePane: Math.min(Math.max(0, activePane), panes.length - 1) }
+    : reconcilePanes(stub, layout);
   const link: TabLink | undefined =
     raw?.link && typeof raw.link.color === "string" ? { color: raw.link.color as LinkColor } : undefined;
   // Tabs saved before the channels moved to the group carry their own switches:
@@ -533,9 +584,11 @@ export function migrateTab(raw: any): TabChart {
   const watchlist = typeof raw?.watchlist === "string" ? raw.watchlist : undefined;
   const editor: EditorTabLink | undefined = typeof raw?.editor?.chartTab === "string" ? { chartTab: raw.editor.chartTab } : undefined;
   const company = editor ? undefined : reviveCompanyLink(raw?.company);
+  const screen = editor || company ? undefined : reviveScreen(raw?.screen);
+  const lab = editor || company || screen ? undefined : reviveLab(raw?.lab);
   return {
     id,
-    isChart: editor || company ? false : isChart,
+    isChart: editor || company || screen ? false : isChart,
     ...reconciled,
     numbering: LAYOUT_NUMBERING,
     sync,
@@ -544,11 +597,14 @@ export function migrateTab(raw: any): TabChart {
     pinned,
     savedLayoutId,
     savedLayoutName,
+    layoutStep: reviveLayoutStep(raw?.layoutStep),
     replaySession,
     panels,
     watchlist,
     editor,
     company,
+    lab,
+    screen,
   };
 }
 
@@ -649,6 +705,24 @@ export function linkedTabCountInOtherWindows(color: LinkColor, exceptLabel: stri
       const parsed = JSON.parse(localStorage.getItem(key) ?? "[]");
       if (!Array.isArray(parsed)) continue;
       for (const t of parsed) if (t?.link?.color === color) n++;
+    }
+  } catch {
+    /* unreadable entry: count what was read */
+  }
+  return n;
+}
+
+/** Charts showing script `scriptId` in every open window (read from their persisted tab state, as above). */
+export function chartsShowingScript(scriptId: string): number {
+  let n = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith("ot:tabs:")) continue;
+      const parsed = JSON.parse(localStorage.getItem(key) ?? "[]");
+      if (!Array.isArray(parsed)) continue;
+      for (const t of parsed as Partial<TabChart>[])
+        for (const p of t?.panes ?? []) if (p.indicators?.some((id) => scriptIdOfStudy(id) === scriptId)) n++;
     }
   } catch {
     /* unreadable entry: count what was read */

@@ -34,14 +34,14 @@ pub async fn get_ticker_info(app: AppHandle, provider: State<'_, Provider>, symb
 #[tauri::command]
 #[specta::specta]
 pub async fn get_symbol_session(app: AppHandle, provider: State<'_, Provider>, symbol: String) -> Result<SymbolSession, String> {
-    // The chart reads the session before its bars: a plugin that cannot answer must not hold it (REQ-INHUB-007).
+    // The chart reads the session before its bars: a plugin that cannot answer must not hold it (REQ-INHUB-015).
     if let Some(r) = plugin::route(&app, &symbol) {
         if let Some(done) = hub::plugin_answer(plugin::session(&app, &r), hub::route(&app, &symbol).is_some()).await {
             return done;
         }
     }
     if let Some(h) = hub::route(&app, &symbol) {
-        return Ok(hub::session(&h));
+        return Ok(hub::session(&h).await);
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(core::symbol_session(&provider, &symbol).await?)

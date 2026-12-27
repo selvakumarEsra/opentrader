@@ -19,6 +19,7 @@ import { isEconomicSymbol, isIntradayInterval, isLocalSymbol, splitSymbol } from
 import { cachedSymbolSessions } from "../../../data/session";
 import { barsSpan } from "./helpers";
 import { type ChartCx } from "./context";
+import { serverNow } from "../../../data/server-clock";
 
 /** What createSeries adds to the chart context. */
 export interface SeriesApi {
@@ -74,12 +75,14 @@ export function createSeries(cx: ChartCx): SeriesApi {
     const last = raw.length > 0 ? raw[raw.length - 1] : null;
     if (!last || typeof last.time !== "number" || isEconomicSymbol(props.symbol) || isLocalSymbol(props.symbol)) return false;
     const sessions = cachedSymbolSessions(props.symbol ?? "");
-    return countdownText(props.interval ?? "1D", Date.now() / 1000, last.time as number, props.session ?? "RTH", sessions) != null;
+    return countdownText(props.interval ?? "1D", serverNow() / 1000, last.time as number, props.session ?? "RTH", sessions) != null;
   }
   const dataExtras = () => ({
-    subMinute: cx.subMinute ?? undefined,
+    footprint: cx.footprintSource(),
     lastForming: lastBarForming(),
     sessions: cachedSymbolSessions(props.symbol ?? ""),
+    // Told with a report of bars out of time order, to find where they came from.
+    context: { interval: props.interval ?? "1D", replay: !!cx.replayActive, sliced: cx.raw !== cx.allBars },
   });
 
   /** Style work that depends on the series data: the Baseline base level
@@ -311,6 +314,7 @@ export function createSeries(cx: ChartCx): SeriesApi {
     cx.updateSessionBreaks();
     cx.setAlertSeriesEpoch((n) => n + 1);
     cx.updatePrePostLine();
+    cx.updateBidAskLines();
     // Re-attach the dividend/split markers (their data is retained in the
     // instance and refreshed by the events effect below).
     series.attachPrimitive(cx.eventMarkers);

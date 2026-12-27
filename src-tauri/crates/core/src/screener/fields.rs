@@ -17,8 +17,9 @@ use crate::sync::LockExt;
 use crate::screener::state::StateFile;
 use crate::screener::table::{Join, Row, Table};
 use crate::screener::candles;
-use crate::screener::technicals::{self, Tech};
+use crate::screener::technicals::{self, Band, Cloud, CloudLine, Level, PivotKind, Tech};
 use serde::Serialize;
+use std::borrow::Cow;
 
 /// A computed cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,9 +39,17 @@ pub enum Live {
     ChangeAbs,
     Gap,
     ChangeFromOpen,
+    /// Price - open.
+    ChangeFromOpenAbs,
+    /// 1 when the ticker traded in the latest session that has opened, else 0 (the reference's "Last trade time":
+    /// its symbols that did not trade in the session read no).
+    ActiveSymbol,
     ValueTraded,
     /// 100 * true range / low.
     VolatilityD,
+    /// The session's VWAP as the reference shows it on daily bars: one bar per session, so its typical price
+    /// (high + low + close) / 3 (equal for every symbol of the 25/11/2026 close).
+    Vwap,
     /// The shown session as a daily bar time (00:00 New York of its date,
     /// UNIX seconds, the stamp of the daily bars): where the row's open /
     /// high / low / close / volume go in a daily series.
@@ -79,6 +88,8 @@ pub enum Reference {
     Type,
     Exchange,
     Currency,
+    /// "secondary" for an OTC listing that is not its company's primary one, else "primary" (`RefTicker::listing`).
+    Listing,
 }
 
 /// How a state field becomes a live value on the session after D (S).
@@ -113,6 +124,9 @@ pub enum Step {
     /// Mean volume of the last n bars, today included:
     /// (`|next` = sum of the last n-1 + volume) / n.
     AvgVolIncl(u32),
+    /// Mean close x volume of the last n bars, today included: (`|next` = the sum of the last n-1 + price x
+    /// volume) / n. The reference's "Price × average volume" is this mean, not the price times the average volume.
+    AvgTurnoverIncl(u32),
     /// Today's volume / `|next` (= average_volume_10d_calc at D).
     RelVol,
     /// 100 * (today's volume / the previous session's - 1); `volume_change|next` = D's volume.
@@ -148,8 +162,8 @@ pub enum Step {
     Blbr,
 }
 
-/// A price ratio of the fundamentals: the live price (or market cap) against
-/// a financial value of the state.
+/// A ratio built from the state's fundamentals in the app: the live price (or
+/// market cap) against a financial value, or a yearly amount per employee.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ratio {
     /// Price / a per-share amount (P/S, P/B, P/CF, P/FCF, price to cash).
@@ -166,13 +180,25 @@ pub enum Ratio {
     YieldOf(&'static str),
     /// 100 * (market cap / a past market cap - 1).
     McapPerf(&'static str),
+    /// 100 * (price / a past price - 1): the IPO offer price's performance.
+    PerfOver(&'static str),
+    /// Price / a per-share amount, none unless the amount is positive (price to working capital).
+    PriceOverPositive(&'static str),
+    /// Enterprise value / an amount, none unless the amount is positive (free cash flow, gross profit).
+    EvOverPositive(&'static str),
+    /// 100 * an amount / market cap (net buyback TTM: buyback yield).
+    CapYieldOf(&'static str),
+    /// A yearly amount / the employee count (needs no price).
+    PerEmployee(&'static str),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
     Live(Live),
     Reference(Reference),
-    State(&'static str, Step),
+    /// State key. A fundamental's is the text of the request (any `f.` id: one the state does not hold has no value),
+    /// owned by the field so that it goes with the request.
+    State(Cow<'static, str>, Step),
     Ratio(Ratio),
 }
 
@@ -186,8 +212,11 @@ const LIVE: &[(&str, Live)] = &[
     ("change_abs", Live::ChangeAbs),
     ("gap", Live::Gap),
     ("change_from_open", Live::ChangeFromOpen),
+    ("change_from_open_abs", Live::ChangeFromOpenAbs),
+    ("active_symbol", Live::ActiveSymbol),
     ("Value.Traded", Live::ValueTraded),
     ("Volatility.D", Live::VolatilityD),
+    ("VWAP", Live::Vwap),
     ("session_day", Live::SessionDay),
     ("premarket_open", Live::PreOpen),
     ("premarket_high", Live::PreHigh),
@@ -216,6 +245,7 @@ const REFERENCE: &[(&str, Reference)] = &[
     ("type", Reference::Type),
     ("exchange", Reference::Exchange),
     ("currency", Reference::Currency),
+    ("listing", Reference::Listing),
 ];
 
 /// State fields and how each steps to the next session. The definitions
@@ -267,6 +297,10 @@ const STATE: &[(&str, Step)] = &[
     ("average_volume_30d_calc", Step::AvgVolIncl(30)),
     ("average_volume_60d_calc", Step::AvgVolIncl(60)),
     ("average_volume_90d_calc", Step::AvgVolIncl(90)),
+    ("AvgValue.Traded_10d", Step::AvgTurnoverIncl(10)),
+    ("AvgValue.Traded_30d", Step::AvgTurnoverIncl(30)),
+    ("AvgValue.Traded_60d", Step::AvgTurnoverIncl(60)),
+    ("AvgValue.Traded_90d", Step::AvgTurnoverIncl(90)),
     ("relative_volume_10d_calc", Step::RelVol),
     ("volume_change", Step::VolChange),
     ("volume_change_abs", Step::VolChangeAbs),
@@ -296,6 +330,81 @@ const STATE: &[(&str, Step)] = &[
     ("Stoch.D", Step::Tech(Tech::StochD)),
     ("Stoch.K_14_1_3", Step::Tech(Tech::StochKFast)),
     ("Stoch.D_14_1_3", Step::Tech(Tech::StochDFast)),
+    ("MACD.macd", Step::Tech(Tech::MacdLevel)),
+    ("MACD.signal", Step::Tech(Tech::MacdSignal)),
+    ("ADX", Step::Tech(Tech::Adx(14))),
+    ("ADX_9", Step::Tech(Tech::Adx(9))),
+    ("ADX_20", Step::Tech(Tech::Adx(20))),
+    ("ADX_50", Step::Tech(Tech::Adx(50))),
+    ("ADX_100", Step::Tech(Tech::Adx(100))),
+    ("ADX+DI", Step::Tech(Tech::DiPlus)),
+    ("ADX-DI", Step::Tech(Tech::DiMinus)),
+    ("Aroon.Up", Step::Tech(Tech::AroonUp)),
+    ("Aroon.Down", Step::Tech(Tech::AroonDown)),
+    ("BB.upper", Step::Tech(Tech::Bb(20, Band::Upper))),
+    ("BB.basis", Step::Tech(Tech::Bb(20, Band::Basis))),
+    ("BB.lower", Step::Tech(Tech::Bb(20, Band::Lower))),
+    ("BB.upper_50", Step::Tech(Tech::Bb(50, Band::Upper))),
+    ("BB.basis_50", Step::Tech(Tech::Bb(50, Band::Basis))),
+    ("BB.lower_50", Step::Tech(Tech::Bb(50, Band::Lower))),
+    ("KltChnl.upper", Step::Tech(Tech::Keltner(Band::Upper))),
+    ("KltChnl.basis", Step::Tech(Tech::Keltner(Band::Basis))),
+    ("KltChnl.lower", Step::Tech(Tech::Keltner(Band::Lower))),
+    ("DonchCh20.Upper", Step::Tech(Tech::Donchian(Band::Upper))),
+    ("DonchCh20.Middle", Step::Tech(Tech::Donchian(Band::Basis))),
+    ("DonchCh20.Lower", Step::Tech(Tech::Donchian(Band::Lower))),
+    ("BBPower", Step::Tech(Tech::BullBearPower)),
+    ("ChaikinMoneyFlow", Step::Tech(Tech::ChaikinMoneyFlow)),
+    ("HullMA9", Step::Tech(Tech::Hull(9))),
+    ("HullMA20", Step::Tech(Tech::Hull(20))),
+    ("HullMA200", Step::Tech(Tech::Hull(200))),
+    ("Ichimoku.CLine", Step::Tech(Tech::Ichimoku(Cloud::Std, CloudLine::Conversion))),
+    ("Ichimoku.BLine", Step::Tech(Tech::Ichimoku(Cloud::Std, CloudLine::Base))),
+    ("Ichimoku.Lead1", Step::Tech(Tech::Ichimoku(Cloud::Std, CloudLine::SpanA))),
+    ("Ichimoku.Lead2", Step::Tech(Tech::Ichimoku(Cloud::Std, CloudLine::SpanB))),
+    ("Ichimoku.CLine_20_60_120_30", Step::Tech(Tech::Ichimoku(Cloud::Long, CloudLine::Conversion))),
+    ("Ichimoku.BLine_20_60_120_30", Step::Tech(Tech::Ichimoku(Cloud::Long, CloudLine::Base))),
+    ("Ichimoku.Lead1_20_60_120_30", Step::Tech(Tech::Ichimoku(Cloud::Long, CloudLine::SpanA))),
+    ("Ichimoku.Lead2_20_60_120_30", Step::Tech(Tech::Ichimoku(Cloud::Long, CloudLine::SpanB))),
+    ("MoneyFlow", Step::Tech(Tech::MoneyFlow)),
+    ("P.SAR", Step::Tech(Tech::Psar)),
+    ("ROC", Step::Tech(Tech::Roc)),
+    ("Stoch.RSI.K", Step::Tech(Tech::StochRsiK)),
+    ("Stoch.RSI.D", Step::Tech(Tech::StochRsiD)),
+    ("UO", Step::Tech(Tech::Uo)),
+    ("VWMA", Step::Tech(Tech::Vwma)),
+    ("W.R", Step::Tech(Tech::WilliamsR)),
+    ("Pivot.M.Classic.Middle", Step::Tech(Tech::Pivot(PivotKind::Classic, Level::P))),
+    ("Pivot.M.Classic.R1", Step::Tech(Tech::Pivot(PivotKind::Classic, Level::R1))),
+    ("Pivot.M.Classic.R2", Step::Tech(Tech::Pivot(PivotKind::Classic, Level::R2))),
+    ("Pivot.M.Classic.R3", Step::Tech(Tech::Pivot(PivotKind::Classic, Level::R3))),
+    ("Pivot.M.Classic.S1", Step::Tech(Tech::Pivot(PivotKind::Classic, Level::S1))),
+    ("Pivot.M.Classic.S2", Step::Tech(Tech::Pivot(PivotKind::Classic, Level::S2))),
+    ("Pivot.M.Classic.S3", Step::Tech(Tech::Pivot(PivotKind::Classic, Level::S3))),
+    ("Pivot.M.Fibonacci.Middle", Step::Tech(Tech::Pivot(PivotKind::Fibonacci, Level::P))),
+    ("Pivot.M.Fibonacci.R1", Step::Tech(Tech::Pivot(PivotKind::Fibonacci, Level::R1))),
+    ("Pivot.M.Fibonacci.R2", Step::Tech(Tech::Pivot(PivotKind::Fibonacci, Level::R2))),
+    ("Pivot.M.Fibonacci.R3", Step::Tech(Tech::Pivot(PivotKind::Fibonacci, Level::R3))),
+    ("Pivot.M.Fibonacci.S1", Step::Tech(Tech::Pivot(PivotKind::Fibonacci, Level::S1))),
+    ("Pivot.M.Fibonacci.S2", Step::Tech(Tech::Pivot(PivotKind::Fibonacci, Level::S2))),
+    ("Pivot.M.Fibonacci.S3", Step::Tech(Tech::Pivot(PivotKind::Fibonacci, Level::S3))),
+    ("Pivot.M.Woodie.Middle", Step::Tech(Tech::Pivot(PivotKind::Woodie, Level::P))),
+    ("Pivot.M.Woodie.R1", Step::Tech(Tech::Pivot(PivotKind::Woodie, Level::R1))),
+    ("Pivot.M.Woodie.R2", Step::Tech(Tech::Pivot(PivotKind::Woodie, Level::R2))),
+    ("Pivot.M.Woodie.R3", Step::Tech(Tech::Pivot(PivotKind::Woodie, Level::R3))),
+    ("Pivot.M.Woodie.S1", Step::Tech(Tech::Pivot(PivotKind::Woodie, Level::S1))),
+    ("Pivot.M.Woodie.S2", Step::Tech(Tech::Pivot(PivotKind::Woodie, Level::S2))),
+    ("Pivot.M.Woodie.S3", Step::Tech(Tech::Pivot(PivotKind::Woodie, Level::S3))),
+    ("Pivot.M.Camarilla.Middle", Step::Tech(Tech::Pivot(PivotKind::Camarilla, Level::P))),
+    ("Pivot.M.Camarilla.R1", Step::Tech(Tech::Pivot(PivotKind::Camarilla, Level::R1))),
+    ("Pivot.M.Camarilla.R2", Step::Tech(Tech::Pivot(PivotKind::Camarilla, Level::R2))),
+    ("Pivot.M.Camarilla.R3", Step::Tech(Tech::Pivot(PivotKind::Camarilla, Level::R3))),
+    ("Pivot.M.Camarilla.S1", Step::Tech(Tech::Pivot(PivotKind::Camarilla, Level::S1))),
+    ("Pivot.M.Camarilla.S2", Step::Tech(Tech::Pivot(PivotKind::Camarilla, Level::S2))),
+    ("Pivot.M.Camarilla.S3", Step::Tech(Tech::Pivot(PivotKind::Camarilla, Level::S3))),
+    ("Pivot.M.Demark.Middle", Step::Tech(Tech::Pivot(PivotKind::Demark, Level::P))),
+    ("Pivot.M.Demark.R1", Step::Tech(Tech::Pivot(PivotKind::Demark, Level::R1))),
+    ("Pivot.M.Demark.S1", Step::Tech(Tech::Pivot(PivotKind::Demark, Level::S1))),
     ("Volatility.W", Step::MeanSwing),
     ("Volatility.M", Step::MeanSwing),
     ("volume|1W", Step::PeriodVolume),
@@ -328,6 +437,19 @@ const RATIO: &[(&str, Ratio)] = &[
     ("f.ev_ebitda", Ratio::EvOver("f.ebitda_ttm")),
     ("f.div_yield_indicated", Ratio::YieldOf("f.div_indicated")),
     ("f.market_cap_perf_1y", Ratio::McapPerf("f.market_cap_1y")),
+    ("f.ipo_price_perf", Ratio::PerfOver("f.ipo_price")),
+    ("f.ev_fcf", Ratio::EvOverPositive("f.fcf_ttm")),
+    ("f.ev_gross_profit", Ratio::EvOverPositive("f.gross_profit_ttm")),
+    ("f.price_wc", Ratio::PriceOverPositive("f.wc_ps_fq")),
+    ("f.earnings_yield", Ratio::YieldOf("f.eps_dil_ttm")),
+    ("f.buyback_yield", Ratio::CapYieldOf("f.net_buyback_ttm")),
+    ("f.ebitda_per_employee_fy", Ratio::PerEmployee("f.ebitda_fy")),
+    ("f.fcf_per_employee_fy", Ratio::PerEmployee("f.fcf_fy")),
+    ("f.net_income_per_employee_fy", Ratio::PerEmployee("f.net_income_fy")),
+    ("f.operating_income_per_employee_fy", Ratio::PerEmployee("f.operating_income_fy")),
+    ("f.rnd_per_employee_fy", Ratio::PerEmployee("f.rnd_fy")),
+    ("f.total_assets_per_employee_fy", Ratio::PerEmployee("f.total_assets_fy")),
+    ("f.total_debt_per_employee_fy", Ratio::PerEmployee("f.total_debt_fy")),
 ];
 
 /// Text fundamentals (every other `f.` key is a number).
@@ -343,17 +465,19 @@ const FUND_TEXT: &[&str] = &[
     "f.index_tracked",
     "f.management",
     "f.dividend_treatment",
+    "f.country",
 ];
 
 /// State keys a ratio reads (its field is offered when they are all in the state).
 fn ratio_inputs(r: Ratio) -> Vec<&'static str> {
     match r {
-        Ratio::PriceOver(k) | Ratio::YieldOf(k) => vec![k],
+        Ratio::PriceOver(k) | Ratio::PriceOverPositive(k) | Ratio::YieldOf(k) | Ratio::PerfOver(k) => vec![k],
         Ratio::Pe => vec!["f.eps_dil_ttm"],
         Ratio::Peg => vec!["f.eps_dil_ttm", "f.eps_dil_growth_ttm_yoy"],
         Ratio::Ev => vec!["shares", "f.total_debt_fq", "f.cash_fq"],
-        Ratio::EvOver(k) => vec!["shares", "f.total_debt_fq", "f.cash_fq", k],
-        Ratio::McapPerf(k) => vec!["shares", k],
+        Ratio::EvOver(k) | Ratio::EvOverPositive(k) => vec!["shares", "f.total_debt_fq", "f.cash_fq", k],
+        Ratio::McapPerf(k) | Ratio::CapYieldOf(k) => vec!["shares", k],
+        Ratio::PerEmployee(k) => vec![k, "f.employees"],
     }
 }
 
@@ -362,14 +486,15 @@ const STATE_OPTIONAL: &[&str] = &[
     "Perf.5Y", "Perf.10Y", "Perf.All", "Recommend.All", "Recommend.MA", "Recommend.Other", "TechRating_1D", "MARating_1D", "OsRating_1D", "Mom",
     "Mom_14", "AO", "CCI20", "Stoch.K", "Stoch.D", "Stoch.K_14_1_3", "Stoch.D_14_1_3", "Volatility.W", "Volatility.M",
     "volume|1W", "volume|1M", "Value.Traded|1W", "Value.Traded|1M", "candlestick_patterns", "volume_change",
-    "volume_change_abs", "blbr.signed", "blbr.count", "blbr.bars_ago", "blbr.bull", "blbr.bear", "blbr.bull_pct", "blbr.bear_pct",
+    "volume_change_abs", "AvgValue.Traded_10d", "AvgValue.Traded_30d", "AvgValue.Traded_60d", "AvgValue.Traded_90d",
+    "blbr.signed", "blbr.count", "blbr.bars_ago", "blbr.bull", "blbr.bear", "blbr.bull_pct", "blbr.bear_pct",
     "segment", "instrument", "amfi_category",
 ];
 
 /// The state key whose presence offers an optional field.
 fn held_key(id: &str, step: Step) -> String {
     match step {
-        Step::Rating(t) => technicals::state_key(t).to_string(),
+        Step::Rating(t) | Step::Tech(t) => technicals::state_key(t).to_string(),
         Step::PeriodTurnover(k) => k.to_string(),
         Step::Perf => format!("{id}|next"),
         Step::Candles => "candle.c0".to_string(),
@@ -384,7 +509,7 @@ impl Field {
         }
         if id.len() > 2 && id.starts_with("f.") {
             let step = if FUND_TEXT.contains(&id) { Step::Text } else { Step::Daily };
-            return Some(Field::State(intern(id), step));
+            return Some(Field::State(Cow::Owned(id.to_string()), step));
         }
         if let Some((_, f)) = LIVE.iter().find(|(k, _)| *k == id) {
             return Some(Field::Live(*f));
@@ -393,7 +518,7 @@ impl Field {
             return Some(Field::Reference(*f));
         }
         if let Some((k, s)) = STATE.iter().find(|(k, _)| *k == id) {
-            return Some(Field::State(k, *s));
+            return Some(Field::State(Cow::Borrowed(*k), *s));
         }
         // A custom length ("EMA137"): its columns come from the closes file (`closes.rs`) once a screen asks for it.
         let (kind, n) = crate::screener::closes::custom_id(id)?;
@@ -402,7 +527,7 @@ impl Field {
             "SMA" => Step::Sma(n),
             _ => Step::Rsi(n),
         };
-        Some(Field::State(intern(id), step))
+        Some(Field::State(Cow::Owned(id.to_string()), step))
     }
 
     pub fn is_text(&self) -> bool {
@@ -415,8 +540,8 @@ impl Field {
     }
 
     pub fn eval<'a>(&self, t: &'a Table, row: &'a Row) -> Option<Val<'a>> {
-        match *self {
-            Field::Live(f) => live(f, row).filter(|v| v.is_finite()).map(Val::Num),
+        match self {
+            Field::Live(f) => live(*f, t, row).filter(|v| v.is_finite()).map(Val::Num),
             Field::Reference(f) => {
                 let r = t.reference(row);
                 let s: &str = match f {
@@ -425,6 +550,7 @@ impl Field {
                     Reference::Type => &r?.kind,
                     Reference::Exchange => &r?.exchange,
                     Reference::Currency => &r?.currency,
+                    Reference::Listing => r?.listing(),
                 };
                 (!s.is_empty()).then_some(Val::Text(s))
             }
@@ -444,11 +570,11 @@ impl Field {
                 (!ids.is_empty()).then(|| Val::Text(intern(&ids.join(","))))
             }
             Field::State(_, Step::Rating(tech)) => {
-                let v = state_num(t, row, technicals::state_key(tech), Step::Tech(tech))?;
+                let v = state_num(t, row, technicals::state_key(*tech), Step::Tech(*tech))?;
                 v.is_finite().then(|| Val::Text(technicals::bucket(v)))
             }
-            Field::State(key, step) => state_num(t, row, key, step).filter(|v| v.is_finite()).map(Val::Num),
-            Field::Ratio(r) => ratio(t, row, r).filter(|v| v.is_finite()).map(Val::Num),
+            Field::State(key, step) => state_num(t, row, key, *step).filter(|v| v.is_finite()).map(Val::Num),
+            Field::Ratio(r) => ratio(t, row, *r).filter(|v| v.is_finite()).map(Val::Num),
         }
     }
 }
@@ -459,29 +585,35 @@ fn ratio(t: &Table, row: &Row, r: Ratio) -> Option<f64> {
     }
     let s = t.state.as_ref()?;
     let i = row.st?;
-    let price = (row.m.last > 0.0).then_some(row.m.last)?;
+    // Every ratio but the per-employee ones moves with the live price.
+    let price = (row.m.last > 0.0).then_some(row.m.last);
     let num = |k: &str| s.num(k, i);
     let div = |a: f64, b: f64| (b != 0.0).then(|| a / b);
     // The app's enterprise value: market cap + total debt + minority interest - cash and short-term investments.
-    let ev = || Some(price * num("shares")? + num("f.total_debt_fq")? + num("f.minority_interest_fq").unwrap_or(0.0) - num("f.cash_fq")?);
+    let ev = || Some(price? * num("shares")? + num("f.total_debt_fq")? + num("f.minority_interest_fq").unwrap_or(0.0) - num("f.cash_fq")?);
     match r {
-        Ratio::PriceOver(k) => div(price, num(k)?),
-        Ratio::Pe => num("f.eps_dil_ttm").filter(|e| *e > 0.0).map(|e| price / e),
+        Ratio::PriceOver(k) => div(price?, num(k)?),
+        Ratio::Pe => Some(price? / num("f.eps_dil_ttm").filter(|e| *e > 0.0)?),
         Ratio::Peg => {
-            let pe = num("f.eps_dil_ttm").filter(|e| *e > 0.0).map(|e| price / e)?;
+            let pe = price? / num("f.eps_dil_ttm").filter(|e| *e > 0.0)?;
             num("f.eps_dil_growth_ttm_yoy").filter(|g| *g > 0.0).map(|g| pe / g)
         }
         Ratio::Ev => ev(),
         Ratio::EvOver(k) => div(ev()?, num(k)?),
-        Ratio::YieldOf(k) => Some(100.0 * num(k)? / price),
+        Ratio::YieldOf(k) => Some(100.0 * num(k)? / price?),
+        Ratio::PerfOver(k) => perf(price?, num(k)?),
         Ratio::McapPerf(k) => {
             let before = num(k).filter(|v| *v > 0.0)?;
-            Some(100.0 * (price * num("shares")? / before - 1.0))
+            Some(100.0 * (price? * num("shares")? / before - 1.0))
         }
+        Ratio::PriceOverPositive(k) => Some(price? / num(k).filter(|v| *v > 0.0)?),
+        Ratio::EvOverPositive(k) => Some(ev()? / num(k).filter(|v| *v > 0.0)?),
+        Ratio::CapYieldOf(k) => div(100.0 * num(k)?, price? * num("shares")?),
+        Ratio::PerEmployee(k) => div(num(k)?, num("f.employees").filter(|e| *e > 0.0)?),
     }
 }
 
-fn live(f: Live, row: &Row) -> Option<f64> {
+fn live(f: Live, t: &Table, row: &Row) -> Option<f64> {
     let m = &row.m;
     let pos = |v: f64| (v > 0.0).then_some(v);
     let x = &m.ext;
@@ -526,8 +658,15 @@ fn live(f: Live, row: &Row) -> Option<f64> {
             let o = pos(m.open)?;
             (pos(m.last)? - o) / o * 100.0
         }
+        Live::ChangeFromOpenAbs => pos(m.last)? - pos(m.open)?,
+        Live::ActiveSymbol => {
+            // The row's shown session (the snapshot carries no trade stamps on a closed day) with volume in it.
+            let session = t.session?;
+            if row.day.is_some_and(|d| d >= session) && m.volume > 0.0 { 1.0 } else { 0.0 }
+        }
         Live::ValueTraded => pos(m.last)? * m.volume,
         Live::SessionDay => crate::screener::clock::ny_midnight_sec(row.day?)?,
+        Live::Vwap => (pos(m.high)? + pos(m.low)? + pos(m.last)?) / 3.0,
         Live::VolatilityD => {
             let (h, l, pc) = (pos(m.high)?, pos(m.low)?, m.prev_close.filter(|p| *p > 0.0)?);
             100.0 * (h - l).max((h - pc).abs()).max((l - pc).abs()) / l
@@ -550,6 +689,8 @@ fn state_num(t: &Table, row: &Row, key: &str, step: Step) -> Option<f64> {
             // Market cap moves with the price even on the state's own day.
             Step::MarketCap => Some(price? * s.num("shares", i)?),
             Step::PeriodTurnover(k) => Some(price? * s.num(k, i)?),
+            // Bands and pivot levels are derived from the state's columns.
+            Step::Tech(tech) => technicals::at_close(s, i, tech),
             _ => s.num(key, i),
         },
         Join::Step => match step {
@@ -580,6 +721,7 @@ fn state_num(t: &Table, row: &Row, key: &str, step: Step) -> Option<f64> {
                 perf(price?, base)
             }
             Step::AvgVolIncl(n) => Some((next()? + m.volume) / n as f64),
+            Step::AvgTurnoverIncl(n) => Some((next()? + price? * m.volume) / n as f64),
             Step::RelVol => {
                 let avg = next()?;
                 (avg > 0.0).then(|| m.volume / avg)
@@ -622,16 +764,16 @@ fn atr_step(s: &StateFile, i: usize, m: &MarketRow, n: u32) -> Option<f64> {
     Some((s.num("ATR", i)? * (n - 1.0) + tr) / n)
 }
 
-/// A string kept for the app's life: custom field ids (a few hundred at most: lengths 1 to 500 of three kinds) and
-/// candlestick pattern lists (the combinations the market shows, a few hundred).
-fn intern(id: &str) -> &'static str {
+/// A string kept for the app's life: candlestick pattern lists (the combinations the market shows, a few hundred).
+/// Never a text of a request.
+fn intern(list: &str) -> &'static str {
     static KEYS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> = std::sync::OnceLock::new();
     let mut keys = KEYS.get_or_init(Default::default).locked();
-    if let Some(k) = keys.get(id) {
+    if let Some(k) = keys.get(list) {
         return k;
     }
-    let k: &'static str = Box::leak(id.to_string().into_boxed_str());
-    keys.insert(id.to_string(), k);
+    let k: &'static str = Box::leak(list.to_string().into_boxed_str());
+    keys.insert(list.to_string(), k);
     k
 }
 
@@ -661,7 +803,9 @@ pub fn catalog(t: &Table) -> Vec<FieldInfo> {
     }
     for (id, step) in STATE {
         let kind = if matches!(step, Step::Text | Step::List | Step::Rating(_) | Step::Candles) { "text" } else { "number" };
-        let held = !STATE_OPTIONAL.contains(id)
+        // The technicals came in later state versions: offered once the state holds their columns.
+        let optional = STATE_OPTIONAL.contains(id) || matches!(step, Step::Tech(_) | Step::Rating(_));
+        let held = !optional
             || t.state.as_ref().is_some_and(|s| s.num.contains_key(&held_key(id, *step)))
             || (*step == Step::Blbr && t.blbr.is_some());
         out.push(FieldInfo { id: id.to_string(), kind: kind.into(), source: "state".into(), available: has_state && held });

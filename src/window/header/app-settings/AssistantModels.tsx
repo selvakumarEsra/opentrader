@@ -17,9 +17,9 @@ import {
   setBuiltinFallback,
   setModelsStatus,
 } from "../../../data/assistant/models";
-import { CheckField } from "../../../components/form";
+import { CheckField, SelectControl } from "../../../components/form";
 import { Section } from "./parts";
-import { translateWith } from "../../../i18n/translator";
+import { translate, translateWith } from "../../../i18n/translator";
 
 /** Where each model's token comes from, and the model names one can ask. */
 const HINTS: Record<string, { token: string; models: string }> = {
@@ -101,16 +101,19 @@ export function AssistantModels() {
             </Show>
             <label class="app-settings-field">
               <span class="app-settings-field-label">Answer with</span>
-              <select class="app-settings-input" value={chosenModel()} onChange={(e) => chooseModel(e.currentTarget.value)}>
-                <For each={s().models}>
-                  {(m) => (
-                    <option value={m.id} data-no-translate>
-                      {m.ready ? m.name : `${m.name} (${translateWith("needs {0}", m.need ?? "")})`}
-                    </option>
-                  )}
-                </For>
-                <option value={BUILTIN}>Built-in model (on this computer, a 2.3 GB download)</option>
-              </select>
+              <SelectControl
+                class="app-settings-input"
+                value={chosenModel()}
+                options={[...s().models.map((m) => m.id), BUILTIN]}
+                data
+                labelOf={(id) => {
+                  if (id === BUILTIN) return translate("Built-in model (on this computer, a 2.3 GB download)");
+                  const m = s().models.find((x) => x.id === id);
+                  if (!m) return id;
+                  return m.ready ? m.name : `${m.name} (${translateWith("needs {0}", m.need ?? "")})`;
+                }}
+                onPick={chooseModel}
+              />
             </label>
             <Show when={!hasChosen()}>
               <div class="app-settings-note">Until you choose, the first ready of Claude Code, Codex and Gemini answers.</div>

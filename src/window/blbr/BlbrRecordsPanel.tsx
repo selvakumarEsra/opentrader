@@ -19,6 +19,7 @@ import { formatted, translatePlural } from "../../i18n/translator";
 import { priceText } from "../../data/screener-format";
 import { volumeFormat } from "../../data/volume-format";
 import { RECORD_COLUMNS, latestTrend, pickedCells, recordDate, recordsCsv, recordsOf, togglePick, type RsiPick } from "./blbr-records";
+import { singleStock } from "../../data/spread-symbol";
 
 const HEIGHT_KEY = "ot:blbr:records-height";
 const DEFAULT_HEIGHT = 260;
@@ -43,8 +44,10 @@ export function BlbrRecordsPanel(props: Props) {
   const [bars, setBars] = createSignal<readonly ChartBar[]>([]);
   // The chart's bars, read again when they change: a new symbol or interval, older history, a new or moving bar.
   let key = "";
+  // A formula is no single stock: no records (specs/upstream-sync.md REQ-UPS-018.A3).
+  const stock = () => singleStock(props.symbol);
   const read = () => {
-    const b = chartBars(props.symbol, props.interval) ?? [];
+    const b = (stock() && chartBars(stock(), props.interval)) || [];
     const last = b[b.length - 1];
     const k = `${props.symbol}|${props.interval}|${b.length}|${b[0]?.time ?? ""}|${last?.time ?? ""}|${last?.close ?? ""}|${last?.high ?? ""}|${last?.low ?? ""}`;
     if (k === key) return;
@@ -122,7 +125,7 @@ export function BlbrRecordsPanel(props: Props) {
     window.addEventListener("mouseup", onUp);
   };
 
-  const ticker = () => props.symbol.split(":").pop() ?? props.symbol;
+  const ticker = () => (stock() ? stock().split(":").pop() ?? stock() : "—");
   const download = () => void saveFile(`${ticker()}_${props.interval}_blbr.csv`, recordsCsv(records(), date));
   const num = (v: number | null) => (v === null ? "" : formatted(numberText(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 })));
   const price = (v: number | null) => (v === null ? "" : formatted(priceText(v)));

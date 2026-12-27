@@ -16,7 +16,7 @@
  * changes only when the archive is extended (about once a month), so it is
  * revalidated with its ETag at most once per day.
  */
-use crate::data::gateway::{self, ApiError, BASE, NO_TOKEN};
+use crate::data::gateway::{self, ApiError, NO_TOKEN};
 use crate::data::market_rest::{self, http, Candle, DayMemo, Split};
 use crate::data::trading_calendar;
 use anyhow::{anyhow, Context, Result};
@@ -58,7 +58,7 @@ struct CachedFile {
 /// Per-ticker memo of the archive (`None` = the gateway has none), stamped with
 /// the day it was validated.
 /// The archives are decades of daily bars: a few hundred kilobytes each.
-static ARCHIVES: DayMemo<String, Option<Archive>> = DayMemo::new(300);
+static ARCHIVES: DayMemo<String, Option<Archive>> = DayMemo::large(300);
 
 /// Full file downloads of this run (a 304 is not one).
 #[cfg(test)]
@@ -98,7 +98,9 @@ async fn write_disk(ticker: &str, file: &CachedFile) {
         if let Some(parent) = path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
-        let _ = tokio::fs::write(&path, &json).await;
+        if tokio::fs::write(&path, &json).await.is_ok() {
+            market_rest::written_to_disk(json.len());
+        }
     }
 }
 
@@ -115,7 +117,7 @@ async fn load(ticker: &str) -> Result<Arc<Option<Archive>>> {
     let disk = read_disk(ticker).await;
 
     let mut req = http()
-        .get(format!("{BASE}/history/v1/daily/{ticker}"))
+        .get(format!("{}/history/v1/daily/{ticker}", gateway::base()))
         .header(AUTHORIZATION, format!("Bearer {token}"));
     if let Some(etag) = disk.as_ref().and_then(|f| f.etag.as_deref()) {
         req = req.header(IF_NONE_MATCH, etag);
@@ -292,7 +294,7 @@ mod tests {
         let downloads = FULL_DOWNLOADS.load(Ordering::SeqCst);
 
         // A 2:1 split executed yesterday, on top of the real list.
-        let mut splits: Vec<Split> = (*market_rest::fetch_splits_cached(ticker).await.unwrap()).clone();
+        let mut splits: Vec<Split> = market_rest::fetch_splits_cached(ticker).await.unwrap().to_vec();
         let yesterday = trading_calendar::ny_today() - chrono::Duration::days(1);
         splits.insert(0, Split { execution_date: yesterday, from: 1.0, to: 2.0 });
         market_rest::set_splits_for_test(ticker, splits).await;

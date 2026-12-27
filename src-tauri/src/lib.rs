@@ -1,16 +1,24 @@
 mod agent;
 mod alerts;
+mod app_events;
 mod app_menu;
 mod assistant;
 mod assistant_cli;
 mod local_model;
 mod app_update;
 mod commands;
-mod community;
 mod deep_link;
+#[cfg(debug_assertions)]
+mod e2e_driver;
 mod host;
 mod hub;
+#[cfg(test)]
+mod hub_e2e;
+mod hub_live;
 mod hub_market;
+mod hub_screener;
+mod hub_session;
+mod hub_sync;
 mod network;
 mod plugins;
 mod short_data;
@@ -34,11 +42,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             network::get_proxy_settings,
             network::set_proxy_settings,
             network::reset_proxy_settings,
-            community::community_auth_listen,
-            community::community_auth_wait,
-            community::community_auth_cancel,
-            community::community_token_get,
-            community::community_token_set,
             commands::history::get_daily_history,
             commands::history::get_minute_history,
             commands::history::get_second_history,
@@ -64,8 +67,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::events::get_filings,
             commands::events::read_filing,
             commands::events::get_revenue_breakdown,
+            commands::themes::get_themes_index,
+            commands::themes::get_theme_company,
             commands::meta::get_data_provider,
             commands::meta::get_provider_capabilities,
+            commands::meta::server_clock,
             commands::meta::open_snapshot,
             commands::images::save_drawing_image,
             commands::images::read_drawing_image,
@@ -109,6 +115,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             app_update::app_user_active,
             app_update::app_set_alerts_active,
             app_update::app_update_install,
+            app_update::app_update_dismiss_install_failure,
             app_update::app_build_info,
             app_update::app_system_info,
             agent::agent_server_status,
@@ -158,7 +165,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             plugins::broker::broker_set_position_brackets,
             plugins::broker::broker_watch_quotes,
             plugins::broker::broker_watch_depth,
-            plugins::data::plugin_ticks,
+            commands::history::get_ticks,
             plugins::screener::plugin_screener_markets,
             plugins::screener::plugin_screener_open,
             plugins::screener::plugin_screener_close,
@@ -166,7 +173,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             plugins::screener::plugin_screener_fields,
             plugins::screener::plugin_screener_values,
             plugins::screener::plugin_screener_status,
-            plugins::data::plugin_watch_ticks,
+            plugins::screener::plugin_screener_visible,
+            commands::realtime::watch_ticks,
+            commands::realtime::set_level1_subscription,
             plugins::data::plugin_watchlists,
             plugins::data::plugin_scripts,
             plugins::events::plugin_events,
@@ -184,6 +193,15 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hub::hub_company_fundamentals,
             hub::hub_fundamentals_companies,
             hub_market::hub_use_market,
+            hub_live::hub_live_tier,
+            hub_session::hub_session_get,
+            hub_session::hub_sign_in,
+            hub_session::hub_sign_in_cancel,
+            hub_session::hub_sign_out,
+            hub_session::hub_auth_header,
+            hub_session::hub_auth_retry,
+            app_events::hub_app_events,
+            hub_sync::hub_sync_call,
             plugins::fields::plugin_symbol_fields,
             plugins::broker::broker_set_symbol_map,
             plugins::broker::broker_refresh_state,
@@ -202,9 +220,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             app_update::AppUpdateStatus,
             app_update::BeforeExit,
             app_menu::AppZoomChanged,
+            hub_session::HubSessionChanged,
+            opentrader_core::data::market_stream::hub::HubLiveTier,
             agent::AgentRequest,
             plugins::PluginsChanged,
             plugins::screener::PluginScreenerUpdate,
+            plugins::PluginRemoved,
             plugins::PluginPrompt,
             plugins::PluginPromptDone,
             plugins::PluginToast,
@@ -214,6 +235,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             plugins::broker::BrokerDepth,
             plugins::data::PluginTicks,
             plugins::detail::PluginTrades,
+            data::types::LiveTicks,
+            data::types::ChartQuote,
+            plugins::data::PluginTrade,
+            commands::meta::ServerClockChanged,
             plugins::data::PluginWatchlistsChanged,
             plugins::data::PluginScriptsChanged,
             plugins::data::PluginSymbolInfoChanged,
@@ -251,6 +276,10 @@ pub fn run() {
         )
         .expect("Failed to export typescript bindings");
 
+    // The updater's install mode depends on how this copy was installed (app_update).
+    let mut context = tauri::generate_context!();
+    app_update::configure(&mut context);
+
     // One app at a time, and `opentrader://` links (deep_link): the single-instance plugin comes first.
     deep_link::plugins(tauri::Builder::default())
         .plugin(tauri_plugin_opener::init())
@@ -275,6 +304,12 @@ pub fn run() {
                 // And the data plugins' streams it asked for.
                 if window.app_handle().try_state::<plugins::Plugins>().is_some() {
                     plugins::data::drop_owner(window.app_handle(), &owner);
+                }
+                if let Some(hub) = window.app_handle().try_state::<opentrader_core::data::market_stream::hub::HubLive>() {
+                    let (tx, owner) = (hub.tx.clone(), owner.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let _ = tx.send(data::types::SubscribeMsg::DropOwner { owner }).await;
+                    });
                 }
                 if let Some(handle) = window.app_handle().try_state::<data::types::WsHandle>() {
                     let tx = handle.tx.clone();
@@ -309,6 +344,13 @@ pub fn run() {
             window_session::init(app.handle());
             // `opentrader://` links: the ones the app started with wait for main's page.
             deep_link::init(app.handle());
+            // The hub session saved by the last run (specs/hub-sign-in.md).
+            hub_session::init(app.handle());
+            // The desktop GUI test's driver (debug builds, OPENTRADER_E2E_DRIVER; scripts/desktop-e2e).
+            #[cfg(debug_assertions)]
+            e2e_driver::init(app.handle());
+            // The India screener state of the owner's hub, checked in the background (specs/india-hub-market.md).
+            hub_screener::init(app.handle());
             alerts::init(app.handle());
             // The data side, started as in the web server (`opentrader_core::start`):
             // this install's own gateway token, the live-data task, the
@@ -317,8 +359,12 @@ pub fn run() {
             // the provider itself for the data commands.
             let token_file = app.path().app_local_data_dir().unwrap_or_else(|_| data::cache_root()).join("gateway-install.json");
             app.manage(opentrader_core::start(&host, &provider, token_file));
+            // The hub's symbols' live data: its real-time stream or its polled snapshots (specs/hub-live-stream.md).
+            hub_live::init(app.handle(), host.clone());
             app.manage(provider);
-            app.manage(screener::Screener::default());
+            let screener = screener::Screener::default();
+            screener.start_prefetch();
+            app.manage(screener);
             app.manage(app_menu::Zoom::default());
             app.manage(short_data::ShortData::default());
             // Update check at startup, then hourly (app_update).
@@ -327,9 +373,10 @@ pub fn run() {
             agent::init(app.handle());
             // Settings > Plugins (the Plugin API listens while a plugin is enabled).
             plugins::init(app.handle());
+            commands::meta::init_server_clock(app.handle());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             // A normal quit installs a ready update (app_update).
@@ -341,6 +388,8 @@ pub fn run() {
                 assistant_cli::shutdown();
                 // The plugin programs the app started.
                 plugins::shutdown(app);
+                // An AppImage replaced by "Relaunch to update" starts again, once the rest is shut.
+                app_update::relaunch_if_asked(app);
             }
         });
 }

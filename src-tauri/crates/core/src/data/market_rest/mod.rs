@@ -18,16 +18,18 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::data::gateway::{self, ApiError, ErrorCode, MARKET, NO_TOKEN};
+use crate::data::gateway::{self, ApiError, ErrorCode, NO_TOKEN};
 
 mod aggs;
 pub mod allowance;
 mod cache;
 mod catalog;
 mod corporate_actions;
+mod disk;
 pub mod economics;
 mod filings;
 mod fundamentals;
+mod level1;
 mod market_snapshot;
 mod news;
 mod prior_close;
@@ -37,28 +39,40 @@ mod search;
 mod segments;
 mod series;
 mod snapshot;
+mod themes;
+mod ticks;
 
 pub use aggs::{daily_series_on_disk, daily_stored, fetch_daily_aggs, fetch_minute_aggs, fetch_second_aggs, fetch_second_tail, probe_oldest_bar};
 pub use cache::clear_market_data_cache;
 pub use series::{append_sessions, SessionBar};
+pub use disk::{disk_cache_usage, limit_disk_cache};
+pub(crate) use disk::written as written_to_disk;
 pub use catalog::init as init_symbol_catalog;
 pub(crate) use cache::rest_cache_root;
 pub use corporate_actions::{
-    dividend_events, fetch_splits_cached, split_events, DividendEvent, Split, SplitEvent,
+    dividend_events, fetch_splits_cached, split_events, DividendEvent, Split, SplitEvent, Splits,
 };
+pub(crate) use corporate_actions::split_day;
 #[cfg(test)]
 pub(crate) use corporate_actions::set_splits_for_test;
 pub use filings::{fetch_filing_text, fetch_filings, Filing, FilingList, FilingQuery, FilingSection, FilingText};
 pub use fundamentals::{fetch_fundamentals, Fundamentals};
+pub use level1::fetch_quote;
 pub use market_snapshot::{fetch_market_snapshot, fetch_market_snapshot_counted, shape_feed_snapshots, ExtHours, FeedSnapshot, MarketRow};
 pub use news::{latest_news, NewsItem};
-pub use quotes::{fetch_snapshots, LiveTick};
+pub use quotes::{fetch_snapshots, LiveTick, SnapQuote};
 pub use reference::{
-    fetch_icon, fetch_reference_tickers, fetch_reference_tickers_counted, fetch_ticker_info, listing_date, set_icon_proxy_base, ticker_changes, RefTicker, TickerInfo,
+    fetch_icon, fetch_reference_tickers, fetch_reference_tickers_counted, fetch_ticker_info, listing_date, script_symbol_type, set_icon_proxy_base, ticker_changes, RefTicker,
+    TickerInfo,
 };
 pub use search::{search_tickers, SymbolSearchResult};
 pub use segments::{fetch_revenue_breakdown, BreakdownGroup, BreakdownMember, BreakdownReport, BreakdownRole, RevenueBreakdown};
 pub use snapshot::{fetch_ticker_snapshot, Snapshot};
+pub use themes::{
+    fetch_theme_company, fetch_themes_index, PriceTheme, ThemeCategory, ThemeCompany, ThemeCompanyRow, ThemeLine, ThemeMarket, ThemeMembership,
+    ThemeMicro, ThemeMoves, ThemePriceLink, ThemeProduct, ThemeReport, ThemeTag, ThemeWeights, ThemesIndex,
+};
+pub use ticks::fetch_ticks;
 
 /// Process-wide memo keyed by `K`, each value stamped with the day it was
 /// resolved for (callers rebuild it when the day changes).
@@ -76,7 +90,8 @@ pub(crate) const TICKER_MEMO_CAP: usize = 4000;
 /// handshake entirely.
 pub(crate) fn http() -> reqwest::Client {
     static CLIENT: crate::net::SharedClient = crate::net::SharedClient::new(|b| {
-        b.pool_idle_timeout(std::time::Duration::from_secs(90))
+        crate::net::notice_lost(b, &crate::net::GATEWAY_PATIENCE)
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
             .tcp_keepalive(std::time::Duration::from_secs(60))
             .user_agent(gateway::user_agent())
     });
@@ -93,7 +108,7 @@ const RATE_LIMIT_RETRIES: usize = 2;
 /// answer. `what` names the request in error messages.
 async fn get_raw(what: &'static str, path: &str, query: &[(&str, String)]) -> Result<reqwest::Response, ApiError> {
     let token = gateway::data_token().await.ok_or_else(|| ApiError::transport(what, NO_TOKEN))?;
-    let url = format!("{MARKET}/{path}");
+    let url = format!("{}/{path}", gateway::market_base());
     // The day's different symbols, every part of the app together (allowance.rs).
     allowance::note(path, query);
     let mut attempt = 0;
@@ -107,6 +122,9 @@ async fn get_raw(what: &'static str, path: &str, query: &[(&str, String)]) -> Re
             .send()
             .await
             .map_err(|e| ApiError::transport(what, format!("request failed: {}", e.without_url())))?;
+        if let Some(ms) = resp.headers().get(crate::clock::HEADER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<f64>().ok()) {
+            crate::clock::observe(ms, crate::clock::Source::Gateway);
+        }
         let status = resp.status();
         if status.is_success() {
             crate::data::install_token::mark_served();

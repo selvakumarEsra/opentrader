@@ -22,7 +22,7 @@ use super::Plugins;
 use crate::data::calendar::SessionCalendar;
 use crate::data::interval::{BarUnit, Interval};
 use crate::data::session::{Subsession, SymbolSession};
-use crate::data::types::{Candle, ChartAggregate, Snapshot, SymbolSearchResult, TickerInfo, TradeTick};
+use crate::data::types::{Candle, ChartAggregate, ChartQuote, Snapshot, SymbolSearchResult, TickerInfo, TradeTick};
 use opentrader_core::host::HostRef;
 use opentrader_core::plugins::hub::{HubEvent, PluginError};
 use opentrader_core::sync::LockExt;
@@ -47,6 +47,8 @@ const BUSY: i64 = -32005;
 const RECENT_FRESH: Duration = Duration::from_secs(10);
 /// Series kept at most (the one read longest ago goes first).
 const RECENT_KEPT: usize = 32;
+/// Trading days asked before the recent window when it holds no bars.
+const STAND_IN_DAYS: usize = 5;
 /// How long a scroll-back page is kept, and how many at most.
 const PAGE_KEPT_FOR: Duration = Duration::from_secs(600);
 const PAGES_KEPT: usize = 64;
@@ -93,6 +95,28 @@ pub struct Info {
     /// Values of the instrument shown with it (#383): circuit limits, price bands. `[{"name":…, "value":…}]`.
     #[serde(default)]
     pub fields: Vec<Value>,
+    /// The plugin's ticker the symbol trades as: a continuous future's contract. None: its own.
+    #[serde(default)]
+    pub trade_ticker: Option<String>,
+    /// What scripts read of the instrument (`syminfo.*`, Plugin API 10): the root of a future, its last trading day
+    /// (`YYYY-MM-DD`), ISIN, base currency, the country it trades in, a company's sector and industry, the unit of
+    /// the volume.
+    #[serde(default)]
+    pub root: Option<String>,
+    #[serde(default)]
+    pub expiration: Option<String>,
+    #[serde(default)]
+    pub isin: Option<String>,
+    #[serde(default)]
+    pub base_currency: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub sector: Option<String>,
+    #[serde(default)]
+    pub industry: Option<String>,
+    #[serde(default)]
+    pub volume_type: Option<String>,
 }
 
 /// An extra series of a symbol (`series` of `data.symbolInfo`): its name alone (`"OI"`), or with what differs from
@@ -189,6 +213,32 @@ fn one() -> u32 {
 struct Subscriptions {
     charts: HashMap<String, String>,
     watchlists: HashMap<String, Vec<String>>,
+    /// "<window>:<key>" → the symbols a view shows level 1 of (a Scalping Desk's windows).
+    level1: HashMap<String, Vec<String>>,
+}
+
+impl Subscriptions {
+    /// A view's level 1 symbols; none: the view closed, and they go (REQ-UPS-004.A2).
+    fn set_level1(&mut self, owner: &str, symbols: Vec<String>) {
+        if symbols.is_empty() {
+            self.level1.remove(owner);
+        } else {
+            self.level1.insert(owner.to_string(), symbols);
+        }
+    }
+
+    /// A closed window's charts, level 1 views and watchlist go.
+    fn drop_owner(&mut self, owner: &str) {
+        let prefix = format!("{owner}:");
+        self.charts.retain(|k, _| k != owner && !k.starts_with(&prefix));
+        self.level1.retain(|k, _| k != owner && !k.starts_with(&prefix));
+        self.watchlists.remove(owner);
+    }
+
+    /// Every symbol a chart, a watchlist or a level 1 view shows: what the plugins stream.
+    fn wanted(&self) -> Vec<String> {
+        self.charts.values().cloned().chain(self.watchlists.values().flatten().cloned()).chain(self.level1.values().flatten().cloned()).collect()
+    }
 }
 
 /// A symbol's series of one bar size.
@@ -224,6 +274,8 @@ pub struct PluginData {
     pages: Mutex<HashMap<PageKey, (Instant, Arc<Vec<Candle>>)>>,
     /// Each symbol's last quote time (UNIX seconds, the feed's clock).
     quoted: Mutex<HashMap<String, f64>>,
+    /// Each charted symbol's last quote as its seconds bars read it (#421).
+    traded: Mutex<HashMap<String, Traded>>,
     /// Chart pane → the plugin symbol it shows on a tick interval (#376).
     tick_charts: Mutex<HashMap<String, String>>,
     /// The tickers each plugin was last asked to stream ticks of.
@@ -241,8 +293,16 @@ fn chart_windows_of(app: &AppHandle, symbol: &str) -> BTreeSet<String> {
     quote_batch::chart_windows(&state(app).subs.locked().charts, symbol)
 }
 
+/// The windows that show `symbol`'s bid and ask: its charts' and its level 1 views' (a Scalping Desk's).
+fn quote_windows_of(app: &AppHandle, symbol: &str) -> BTreeSet<String> {
+    let subs = state(app).subs.locked();
+    let mut out = quote_batch::chart_windows(&subs.charts, symbol);
+    out.extend(quote_batch::level1_windows(&subs.level1, symbol));
+    out
+}
+
 fn flush_quotes(app: &AppHandle) {
-    quote_batch::flush(app, &state(app).batch, |symbol| chart_windows_of(app, symbol));
+    quote_batch::flush(app, &state(app).batch, |symbol| chart_windows_of(app, symbol), |symbol| quote_windows_of(app, symbol));
 }
 
 /// A plugin symbol: the plugin, the full symbol and its ticker.
@@ -270,6 +330,18 @@ fn route_in(exchanges: &HashMap<String, String>, whole: &HashSet<String>, symbol
     let symbol = parsed.to_string();
     let ticker = if whole.contains(&plugin) { symbol.clone() } else { parsed.ticker().to_string() };
     Some(Route { plugin, symbol, ticker })
+}
+
+/// Each data plugin's tickers to stream (an empty set for one with none): the `wanted` symbols it serves, but those
+/// it said it doesn't know. A symbol no plugin serves is streamed by none (REQ-UPS-004.A3).
+fn stream_sets(exchanges: &HashMap<String, String>, whole: &HashSet<String>, unknown: &HashSet<String>, wanted: Vec<String>) -> HashMap<String, BTreeSet<String>> {
+    let mut per_plugin: HashMap<String, BTreeSet<String>> = exchanges.values().map(|p| (p.clone(), BTreeSet::new())).collect();
+    for sym in wanted {
+        if let Some(r) = route_in(exchanges, whole, &sym).filter(|r| !unknown.contains(&r.symbol)) {
+            per_plugin.entry(r.plugin).or_default().insert(r.ticker);
+        }
+    }
+    per_plugin
 }
 
 /// The symbol of a ticker a plugin names (a quote, a search row): its exchange's for a one-exchange plugin, the
@@ -429,6 +501,11 @@ fn on_info_changed(app: &AppHandle, plugin: &str, params: Value) {
     let _ = PluginSymbolInfoChanged { exchanges, symbols }.emit(app);
 }
 
+/// All of a plugin's symbols are asked again, as after its `data.symbolInfoChanged` `{}`: its settings changed.
+pub fn forget_symbols(app: &AppHandle, plugin: &str) {
+    on_info_changed(app, plugin, Value::Object(Default::default()));
+}
+
 /// Whether `symbol`'s info changed: it is one of `symbols` or an extra series of one (`NFO:NIFTY26NOVFUT_OI`), or,
 /// without a list, it is of the plugin's exchanges (`prefixes`, `"NSE:"`).
 fn info_changed(symbol: &str, prefixes: &[String], symbols: Option<&[String]>) -> bool {
@@ -545,24 +622,36 @@ fn origin_minutes(hhmm: &str) -> Option<u32> {
 }
 
 pub async fn ticker_info(app: &AppHandle, r: &Route) -> Result<TickerInfo, String> {
-    let i = info(app, r).await?;
+    Ok(ticker_info_of(r, &*info(app, r).await?))
+}
+
+/// The reference data of a plugin's symbol, from what it says of it.
+fn ticker_info_of(r: &Route, i: &Info) -> TickerInfo {
     let exchange = r.symbol.split(':').next().unwrap_or_default().to_string();
-    Ok(TickerInfo {
+    let text = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    // The contract a continuous future stands for is the ticker it trades as, without an exchange.
+    let current_contract = (i.kind == "futures")
+        .then(|| text(&i.trade_ticker))
+        .flatten()
+        .map(|t| t.rsplit(':').next().unwrap_or_default().to_string());
+    TickerInfo {
         ticker: r.ticker.clone(),
         name: Some(i.description.clone()).filter(|d| !d.is_empty()),
         exchange: Some(exchange),
-        industry: None,
-        sector: None,
+        industry: text(&i.industry),
+        sector: text(&i.sector),
         currency: i.currency.clone(),
-        description: None,
-        homepage_url: None,
-        total_employees: None,
-        market_cap: None,
-        figi: None,
         symbol_type: Some(i.kind.clone()).filter(|k| !k.is_empty()),
         security_type: Some(i.kind.clone()).filter(|k| !k.is_empty()),
-        icon_url: None,
-    })
+        root: text(&i.root),
+        isin: text(&i.isin),
+        base_currency: text(&i.base_currency),
+        country: text(&i.country).map(|c| c.to_uppercase()),
+        current_contract,
+        expiration: text(&i.expiration).filter(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()),
+        volume_type: text(&i.volume_type),
+        ..Default::default()
+    }
 }
 
 /// A resolution the plugin serves for `iv`, and the bucket it is rebuilt to (seconds, 0 = as served).
@@ -646,7 +735,7 @@ fn reachable(depth: Option<f64>, from: f64, to: f64, count: u64, bar_secs: u64, 
 }
 
 fn now() -> f64 {
-    chrono::Utc::now().timestamp() as f64
+    opentrader_core::clock::now()
 }
 
 /// Bars of `iv` in one trading day at most: its traded hours, and one more for a bar its open or close cuts
@@ -699,7 +788,18 @@ async fn read_recent(app: &AppHandle, r: &Route, key: &RecentKey, iv: Interval, 
             let newer = bars(app, r, iv, last, to, newer_count).await?;
             keep(app, key, kept_days, with_newer(&series, newer))
         }
-        None => keep(app, key, days, bars(app, r, iv, from, to, count).await?),
+        None => {
+            let mut fresh = bars(app, r, iv, from, to, count).await?;
+            // No bars in the last sessions the calendar knows of (a holiday the plugin does not list): the newest bars
+            // of the week before stand in for them, as a chart opened that day shows the last session (#429).
+            if fresh.is_empty() && iv.unit() != BarUnit::Day {
+                let earlier = cal.trading_days_before(first - chrono::Duration::days(1), STAND_IN_DAYS).first().copied();
+                if let Some(earlier) = earlier {
+                    fresh = bars(app, r, iv, cal.day_start(earlier) as f64, to, count).await?;
+                }
+            }
+            keep(app, key, days, fresh)
+        }
     };
     Ok(window_of(&series, from, count))
 }
@@ -726,9 +826,12 @@ fn with_newer(bars: &[Candle], newer: Vec<Candle>) -> Vec<Candle> {
     out
 }
 
-/// The newest `count` bars of a series from `from` on.
+/// The newest `count` bars of a series from `from` on; none from then on, the newest `count` (the sessions before
+/// stand in for days without bars).
 pub(crate) fn window_of(bars: &[Candle], from: f64, count: u64) -> Vec<Candle> {
-    let start = bars.partition_point(|b| b.time < from).max(bars.len().saturating_sub(count as usize));
+    let newest = bars.len().saturating_sub(count as usize);
+    let after = bars.partition_point(|b| b.time < from);
+    let start = if after < bars.len() { after.max(newest) } else { newest };
     bars[start..].to_vec()
 }
 
@@ -845,6 +948,7 @@ fn found_rows(
                 exchange: Some(exchange.to_string()),
                 // The plugin's own type: the row's label (cfd, forex, fund…).
                 r#type: Some(f.kind.clone()).filter(|k| !k.is_empty()),
+                closed: None,
             })
         })
         .take(50)
@@ -866,37 +970,37 @@ fn market_of(kind: &str) -> &'static str {
     }
 }
 
-/// A chart pane shows `symbol` now (None: another symbol, or none). Returns whether a plugin serves it.
+/// A chart pane shows `symbol` now (None: another symbol, or none). Returns whether a plugin serves it. The symbol is
+/// kept either way: a plugin that serves it later streams it then (#409).
 pub fn set_chart(app: &AppHandle, owner: &str, symbol: Option<&str>) -> bool {
-    let routed = symbol.and_then(|s| route(app, s));
     {
         let mut subs = state(app).subs.locked();
-        match &routed {
-            Some(r) => subs.charts.insert(owner.to_string(), r.symbol.clone()),
+        match symbol {
+            Some(s) => subs.charts.insert(owner.to_string(), s.to_string()),
             None => subs.charts.remove(owner),
         };
     }
     push_subscriptions(app);
-    routed.is_some()
+    symbol.is_some_and(|s| route(app, s).is_some())
 }
 
-/// A window's watchlist symbols; returns the ones no plugin serves.
+/// A window's watchlist symbols (all kept, as a chart's); returns the ones no plugin serves.
 pub fn set_watchlist(app: &AppHandle, owner: &str, symbols: Vec<String>) -> Vec<String> {
-    let (mine, rest): (Vec<String>, Vec<String>) = symbols.into_iter().partition(|s| route(app, s).is_some());
-    let mine: Vec<String> = mine.iter().filter_map(|s| route(app, s)).map(|r| r.symbol).collect();
-    state(app).subs.locked().watchlists.insert(owner.to_string(), mine);
+    state(app).subs.locked().watchlists.insert(owner.to_string(), symbols.clone());
     push_subscriptions(app);
-    rest
+    symbols.into_iter().filter(|s| route(app, s).is_none()).collect()
+}
+
+/// A view's level 1 symbols (all kept, as a chart's; none: the view closed); returns the ones no plugin serves.
+pub fn set_level1(app: &AppHandle, owner: &str, symbols: Vec<String>) -> Vec<String> {
+    state(app).subs.locked().set_level1(owner, symbols.clone());
+    push_subscriptions(app);
+    symbols.into_iter().filter(|s| route(app, s).is_none()).collect()
 }
 
 /// A closed window's subscriptions.
 pub fn drop_owner(app: &AppHandle, owner: &str) {
-    {
-        let mut subs = state(app).subs.locked();
-        let prefix = format!("{owner}:");
-        subs.charts.retain(|k, _| k != owner && !k.starts_with(&prefix));
-        subs.watchlists.remove(owner);
-    }
+    state(app).subs.locked().drop_owner(owner);
     {
         let prefix = format!("{owner}:");
         state(app).tick_charts.locked().retain(|k, _| k != owner && !k.starts_with(&prefix));
@@ -908,20 +1012,9 @@ pub fn drop_owner(app: &AppHandle, owner: &str) {
 /// Tell each plugin the whole set of its tickers to stream, when it changed (`data.subscribe`).
 fn push_subscriptions(app: &AppHandle) {
     let s = state(app);
-    let wanted: Vec<String> = {
-        let subs = s.subs.locked();
-        subs.charts.values().cloned().chain(subs.watchlists.values().flatten().cloned()).collect()
-    };
-    let mut per_plugin: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for p in s.exchanges.locked().values() {
-        per_plugin.entry(p.clone()).or_default();
-    }
+    let wanted: Vec<String> = s.subs.locked().wanted();
     let unknown = s.unknown.locked().clone();
-    for sym in wanted {
-        if let Some(r) = route(app, &sym).filter(|r| !unknown.contains(&r.symbol)) {
-            per_plugin.entry(r.plugin).or_default().insert(r.ticker);
-        }
-    }
+    let per_plugin = stream_sets(&s.exchanges.locked(), &s.whole.locked(), &unknown, wanted);
     let hub = app.state::<Plugins>().hub.clone();
     for (plugin, tickers) in per_plugin {
         if hub.connected(&plugin).is_none() || s.streaming.locked().get(&plugin) == Some(&tickers) {
@@ -954,10 +1047,94 @@ struct Quote {
     /// Instrument values that changed (#383): `[{"name":…, "value":…}]`.
     #[serde(default)]
     fields: Vec<Value>,
+    /// The best bid and ask, and their sizes (Plugin API 11): the chart's bid and ask lines.
+    #[serde(default)]
+    bid: Option<f64>,
+    #[serde(default)]
+    ask: Option<f64>,
+    #[serde(default)]
+    bid_size: Option<f64>,
+    #[serde(default)]
+    ask_size: Option<f64>,
 }
 
 fn candle(a: [f64; 6]) -> Candle {
     Candle { time: a[0], open: a[1], high: a[2], low: a[3], close: a[4], volume: a[5] }
+}
+
+/// What one plugin quote of a symbol makes for the windows, before the quote batch (REQ-UPS-001 to 003).
+struct QuoteEvents {
+    /// Its forming minute bar: only for a symbol a chart shows (no other window reads it, REQ-UPS-001.A4).
+    bar: Option<ChartAggregate>,
+    /// Its last price, for the watchlists and the panels.
+    trade: TradeTick,
+    /// Its seconds bars' trade (#421): only for a charted symbol.
+    second: Option<PluginTrade>,
+    /// Its bid and ask (Plugin API 11): only when it carries one, for a charted or level 1 symbol.
+    chart_quote: Option<ChartQuote>,
+}
+
+/// The events of quote `q` of `symbol` at `time` (UNIX seconds), when it has a price. `charted`: a chart shows the
+/// symbol; `level1`: a level 1 view (a Scalping Desk's) does. `traded` holds the symbol's last quote as its seconds
+/// bars read it, and is moved on.
+fn quote_events(symbol: &str, q: &Quote, time: f64, charted: bool, level1: bool, traded: &mut HashMap<String, Traded>) -> Option<QuoteEvents> {
+    let price = q.price.filter(|p| p.is_finite())?;
+    let minute = q.minute.map(candle);
+    let bar = minute.as_ref().filter(|_| charted).map(|m| {
+        let day = q.day.map(|d| Candle { time, ..candle(d) });
+        ChartAggregate { symbol: symbol.to_string(), time: m.time, open: m.open, high: m.high, low: m.low, close: m.close, volume: m.volume, day }
+    });
+    // A charted or level 1 symbol's bid and ask (Plugin API 11): its chart's bid and ask lines and its Scalping Desk
+    // windows, the newest per flush (REQ-UPS-003, REQ-UPS-004). A quote without them leaves the last ones.
+    let price_of = |v: Option<f64>| v.filter(|p| p.is_finite() && *p > 0.0);
+    let (bid, ask) = (price_of(q.bid), price_of(q.ask));
+    let chart_quote = ((bid.is_some() || ask.is_some()) && (charted || level1)).then(|| ChartQuote {
+        symbol: symbol.to_string(),
+        time: time * 1000.0,
+        bid,
+        ask,
+        bid_size: q.bid_size,
+        ask_size: q.ask_size,
+        bid_exchange: None,
+        ask_exchange: None,
+    });
+    // A charted symbol's quote is also a trade of its seconds bars (#421), joined with the others of its second in the
+    // quote batch (REQ-UPS-002).
+    let second = charted.then(|| {
+        let running = minute.as_ref().map(|m| (m.time, m.volume)).or(q.day.map(|d| (d[0], d[5])));
+        let volume = traded_since(traded.get(symbol), time, running);
+        traded.insert(symbol.to_string(), Traded { time, bar: running });
+        PluginTrade { symbol: symbol.to_string(), time, price, open: price, high: price, low: price, volume }
+    });
+    let prev = q.prev_close.filter(|p| *p != 0.0);
+    let trade = TradeTick {
+        symbol: symbol.to_string(),
+        price,
+        change: prev.map(|p| price - p),
+        change_percent: prev.map(|p| (price - p) / p * 100.0),
+        ext_change_percent: None,
+        volume: q.day.map(|d| d[5]),
+        source: Some("live".into()),
+        trade_price: Some(price),
+        trade_time: minute.as_ref().map(|m| m.time),
+        trade_high: minute.as_ref().map(|m| m.high),
+        trade_low: minute.as_ref().map(|m| m.low),
+        day_high: q.day.map(|d| d[2]),
+        day_low: q.day.map(|d| d[3]),
+    };
+    Some(QuoteEvents { bar, trade, second, chart_quote })
+}
+
+/// Queues a quote's events in the batch (each kind the newest per symbol, one second's trades joined); the bar it
+/// closes, to send at once (REQ-PERF-003, REQ-UPS-001.A2).
+fn queue_quote(batch: &mut QuoteBatch, e: QuoteEvents) -> Option<ChartAggregate> {
+    if let Some(t) = e.second {
+        batch.second_trade(t);
+    }
+    if let Some(cq) = e.chart_quote {
+        batch.chart_quote(cq);
+    }
+    batch.add(e.bar, e.trade)
 }
 
 /// A plugin's live quote becomes the events the chart, the watchlist and the alerts read.
@@ -971,55 +1148,80 @@ fn on_quote(app: &AppHandle, plugin: &str, params: Value) {
     if !q.fields.is_empty() {
         super::fields::on_quote(app, &symbol, &q.fields);
     }
-    let Some(price) = q.price.filter(|p| p.is_finite()) else { return };
-    let minute = q.minute.map(candle);
     let time = q.time.unwrap_or_else(now);
+    let (is_charted, is_level1) = (charted(app, &symbol), level1(app, &symbol));
+    let Some(events) = quote_events(&symbol, &q, time, is_charted, is_level1, &mut state(app).traded.locked()) else { return };
     state(app).quoted.locked().insert(symbol.clone(), time);
-    let bar = minute.as_ref().map(|m| {
-        let day = q.day.map(|d| Candle { time, ..candle(d) });
-        ChartAggregate { symbol: symbol.clone(), time: m.time, open: m.open, high: m.high, low: m.low, close: m.close, volume: m.volume, day }
-    });
-    let prev = q.prev_close.filter(|p| *p != 0.0);
-    let trade = TradeTick {
-        symbol: symbol.clone(),
-        price: price,
-        change: prev.map(|p| price - p),
-        change_percent: prev.map(|p| (price - p) / p * 100.0),
-        ext_change_percent: None,
-        volume: q.day.map(|d| d[5]),
-        source: Some("live".into()),
-        trade_price: Some(price),
-        trade_time: minute.as_ref().map(|m| m.time),
-        trade_high: minute.as_ref().map(|m| m.high),
-        trade_low: minute.as_ref().map(|m| m.low),
-        day_high: q.day.map(|d| d[2]),
-        day_low: q.day.map(|d| d[3]),
-    };
+    let price = events.trade.price;
     // The views get the newest per flush (flush_quotes); a bar this quote closes goes now.
-    let closed = state(app).batch.locked().add(bar, trade);
+    let closed = queue_quote(&mut state(app).batch.locked(), events);
     if let Some(bar) = closed {
         quote_batch::send_bar(app, &bar, chart_windows_of(app, &bar.symbol));
     }
     // The desktop alert engine reads every quote the host gets.
     if let Some(host) = app.try_state::<HostRef>() {
-        host.on_quote(&symbol, price, minute.as_ref());
+        host.on_quote(&symbol, price, q.minute.map(candle).as_ref());
     }
+}
+
+/// A charted plugin symbol's quote as a trade (#421): the price and the volume traded since its previous quote, which
+/// the forming bar of a seconds chart takes in. A plugin's minute bars cannot form them, and its quotes are as frequent
+/// as its price changes.
+#[derive(Clone, serde::Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginTrade {
+    pub symbol: String,
+    /// UNIX seconds of the quote.
+    pub time: f64,
+    /// The last price; `open`, `high` and `low`: the first, highest and lowest of the quotes it joins (one second's,
+    /// sent together: `quote_batch`).
+    pub price: f64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub volume: f64,
+}
+
+/// A symbol's last quote as `traded_since` reads it: its time, and its forming bar's start and running volume.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Traded {
+    time: f64,
+    bar: Option<(f64, f64)>,
+}
+
+/// A quote of the forming bar `bar` (start, running volume: the minute's, else the day's) at `time`: the volume traded
+/// since the previous quote `last`. Within one bar, the volume it gained; in the next bar, that bar's volume so far.
+/// Nothing after no quote, or one over a minute before: a quote's whole bar is not one moment's trades (the history poll
+/// gives the bars their volume).
+fn traded_since(last: Option<&Traded>, time: f64, bar: Option<(f64, f64)>) -> f64 {
+    let (Some(last), Some((start, volume))) = (last, bar) else { return 0.0 };
+    let Some((last_start, last_volume)) = last.bar else { return 0.0 };
+    if !(volume.is_finite() && time - last.time <= 60.0) {
+        return 0.0;
+    }
+    if start == last_start {
+        (volume - last_volume).max(0.0)
+    } else if start > last_start {
+        volume.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Whether a chart, a compared symbol or a script's other symbol shows `symbol` (`set_chart`).
+fn charted(app: &AppHandle, symbol: &str) -> bool {
+    state(app).subs.locked().charts.values().any(|s| s.eq_ignore_ascii_case(symbol))
+}
+
+/// Whether a view shows level 1 of `symbol` (`set_level1`).
+fn level1(app: &AppHandle, symbol: &str) -> bool {
+    state(app).subs.locked().level1.values().flatten().any(|s| s.eq_ignore_ascii_case(symbol))
 }
 
 // ── Ticks (#376) ─────────────────────────────────────────────────────────────
 
-/// Ticks asked at most in one request.
-const MAX_TICKS: u32 = 100_000;
-
-/// One trade or quote of a symbol: tick charts build their bars from these.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct Tick {
-    /// UNIX milliseconds.
-    pub time_ms: f64,
-    pub price: f64,
-    pub volume: f64,
-}
+/// One trade or quote of a symbol: tick charts build their bars from these (the same as the app's own live ticks).
+pub use opentrader_core::data::market_stream::Tick;
 
 /// The live ticks of a charted plugin symbol (`data.tick`), in the order they came.
 #[derive(Clone, serde::Serialize, Deserialize, specta::Type, tauri_specta::Event)]
@@ -1055,23 +1257,18 @@ fn serves_ticks(i: &Info) -> bool {
 }
 
 /// The newest `count` ticks of a plugin symbol before `before_ms` (none: up to now), oldest first; with `from_ms`, the
-/// first `count` ticks from then on (Bar Replay, #377). Empty when the symbol is not a plugin's or its plugin has no
-/// ticks.
-#[tauri::command]
-#[specta::specta]
-pub async fn plugin_ticks(app: AppHandle, symbol: String, before_ms: Option<f64>, from_ms: Option<f64>, count: u32) -> Result<Vec<Tick>, String> {
-    let Some(r) = route(&app, &symbol) else { return Ok(Vec::new()) };
-    let i = info(&app, &r).await?;
+/// first `count` ticks from then on (Bar Replay, #377). Empty when its plugin has no ticks.
+pub async fn ticks(app: &AppHandle, r: &Route, before_ms: Option<f64>, from_ms: Option<f64>, count: u32) -> Result<Vec<Tick>, String> {
+    let i = info(app, r).await?;
     if !serves_ticks(&i) {
         return Ok(Vec::new());
     }
     let to = before_ms.unwrap_or_else(|| (now() * 1000.0).ceil() + 1.0);
-    let count = count.clamp(1, MAX_TICKS);
     let mut params = json!({ "ticker": r.ticker, "to": to.floor(), "countBack": count });
     if let Some(from) = from_ms {
         params["from"] = json!(from.floor());
     }
-    let v = ask(&app, &r, "data.ticks", params, BARS_TIMEOUT).await?;
+    let v = ask(app, r, "data.ticks", params, BARS_TIMEOUT).await?;
     let mut ticks = parse_ticks(v.get("ticks").unwrap_or(&Value::Null));
     ticks.retain(|t| t.time_ms < to && from_ms.is_none_or(|f| t.time_ms >= f.floor()));
     if from_ms.is_some() {
@@ -1080,20 +1277,18 @@ pub async fn plugin_ticks(app: AppHandle, symbol: String, before_ms: Option<f64>
     Ok(ticks)
 }
 
-/// A chart pane shows `symbol` on a tick interval (None: no tick chart): its plugin streams its ticks (`data.tick`).
-#[tauri::command]
-#[specta::specta]
-pub fn plugin_watch_ticks(app: AppHandle, window: tauri::Window, pane: String, symbol: Option<String>) {
-    let owner = opentrader_core::commands::chart_owner(window.label(), &pane);
-    let routed = symbol.as_deref().and_then(|s| route(&app, s));
+/// A chart pane (`owner`) shows `symbol` on a tick interval (None: no tick chart): its plugin streams its ticks
+/// (`data.tick`). Returns whether a plugin serves the symbol.
+pub fn watch_ticks(app: &AppHandle, owner: &str, symbol: Option<&str>) -> bool {
     {
-        let mut charts = state(&app).tick_charts.locked();
-        match routed {
-            Some(r) => charts.insert(owner, r.symbol),
-            None => charts.remove(&owner),
+        let mut charts = state(app).tick_charts.locked();
+        match symbol {
+            Some(s) => charts.insert(owner.to_string(), s.to_string()),
+            None => charts.remove(owner),
         };
     }
-    push_tick_subscriptions(&app);
+    push_tick_subscriptions(app);
+    symbol.is_some_and(|s| route(app, s).is_some())
 }
 
 /// Tell each plugin the whole set of its tickers whose ticks a chart shows, when it changed (`data.watchTicks`).
@@ -1385,6 +1580,51 @@ pub fn plugin_scripts(app: AppHandle) -> Vec<PluginScripts> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_quote_trades_the_volume_its_bar_gained_since_the_one_before() {
+        use super::{traded_since, Traded};
+        let at = |time: f64, start: f64, volume: f64| Traded { time, bar: Some((start, volume)) };
+        // The first quote of a charted symbol: its bar's volume is older trades.
+        assert_eq!(traded_since(None, 10.0, Some((0.0, 500.0))), 0.0);
+        // Same minute: what it gained.
+        assert_eq!(traded_since(Some(&at(10.0, 0.0, 500.0)), 11.0, Some((0.0, 650.0))), 150.0);
+        // Next minute: its volume so far.
+        assert_eq!(traded_since(Some(&at(59.0, 0.0, 650.0)), 61.0, Some((60.0, 40.0))), 40.0);
+        // A quote a while after the one before, a bar older, or no bar: nothing.
+        assert_eq!(traded_since(Some(&at(0.0, 0.0, 650.0)), 125.0, Some((120.0, 40.0))), 0.0);
+        assert_eq!(traded_since(Some(&at(61.0, 60.0, 40.0)), 62.0, Some((0.0, 700.0))), 0.0);
+        assert_eq!(traded_since(Some(&at(10.0, 0.0, 500.0)), 11.0, None), 0.0);
+        // A volume that went down (a corrected bar) is no trade.
+        assert_eq!(traded_since(Some(&at(10.0, 0.0, 500.0)), 11.0, Some((0.0, 450.0))), 0.0);
+    }
+
+    #[test]
+    fn gives_scripts_the_instrument_fields_of_plugin_api_10() {
+        use serde_json::json;
+        let info: super::Info = serde_json::from_value(json!({
+            "description": "NIFTY continuous", "type": "futures", "currency": "INR", "timezone": "Asia/Kolkata",
+            "session": "0915-1530", "pricescale": 20, "tradeTicker": "NFO:NIFTY26DECFUT", "root": " NIFTY ",
+            "expiration": "2026-12-29", "country": "in", "isin": "", "volumeType": "n/a"
+        }))
+        .unwrap();
+        let r = super::Route { plugin: "p".into(), symbol: "NFO:NIFTY1!".into(), ticker: "NIFTY1!".into() };
+        let t = super::ticker_info_of(&r, &info);
+        assert_eq!(t.root.as_deref(), Some("NIFTY"));
+        assert_eq!(t.current_contract.as_deref(), Some("NIFTY26DECFUT"));
+        assert_eq!(t.expiration.as_deref(), Some("2026-12-29"));
+        assert_eq!(t.country.as_deref(), Some("IN"));
+        assert_eq!(t.isin, None);
+        assert_eq!(t.volume_type.as_deref(), Some("n/a"));
+        // A stock's trade ticker is no contract; a date that is not one is dropped.
+        let stock: super::Info = serde_json::from_value(json!({
+            "description": "Reliance", "type": "stock", "timezone": "Asia/Kolkata", "session": "0915-1530",
+            "pricescale": 20, "tradeTicker": "RELIANCE-EQ", "expiration": "soon"
+        }))
+        .unwrap();
+        let t = super::ticker_info_of(&r, &stock);
+        assert_eq!((t.current_contract, t.expiration), (None, None));
+    }
+
+    #[test]
     fn keeps_a_plugins_scripts_with_usable_ids() {
         use serde_json::json;
         let big = "x".repeat(super::MAX_SCRIPT_BYTES + 1);
@@ -1598,6 +1838,8 @@ mod tests {
         let kept: Vec<Candle> = (1..=10).map(|t| c(t as f64, t as f64)).collect();
         assert_eq!(window_of(&kept, 7.0, 100).iter().map(|b| b.time).collect::<Vec<_>>(), vec![7.0, 8.0, 9.0, 10.0]);
         assert_eq!(window_of(&kept, 0.0, 2).iter().map(|b| b.time).collect::<Vec<_>>(), vec![9.0, 10.0]);
+        // Nothing from `from` on: the newest bars stand in (a holiday the plugin does not list, #429).
+        assert_eq!(window_of(&kept, 50.0, 2).iter().map(|b| b.time).collect::<Vec<_>>(), vec![9.0, 10.0]);
     }
 
     #[test]
@@ -1653,5 +1895,162 @@ mod tests {
         assert_eq!(lists[0].symbols.len(), MAX_LIST_ITEMS);
         assert!(lists[0].sections.is_empty());
         assert!(parse_watchlists(&ex, &whole, "algo", &json!({ "watchlists": "no" })).is_empty());
+    }
+
+    fn quote_of(v: Value) -> Quote {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// A quote of NSE:TCS at `time` within the minute starting at 600, its running minute volume `vol`.
+    fn tcs(time: f64, price: f64, vol: f64, bid: Option<f64>) -> Quote {
+        let mut v = json!({ "ticker": "NSE:TCS", "price": price, "time": time, "prevClose": 9.0,
+            "minute": [600.0, 10.0, price.max(10.0), price.min(10.0), price, vol], "day": [0.0, 9.5, 11.0, 9.0, price, 1000.0 + vol] });
+        if let Some(b) = bid {
+            v["bid"] = json!(b);
+            v["ask"] = json!(b + 0.05);
+            v["bidSize"] = json!(b * 10.0);
+            v["askSize"] = json!(7.0);
+        }
+        quote_of(v)
+    }
+
+    // specs/upstream-sync.md REQ-UPS-001.A1, REQ-UPS-003.A1
+    #[test]
+    fn a_hundred_quotes_of_one_minute_send_one_bar_one_trade_and_one_bid_ask() {
+        let mut batch = QuoteBatch::default();
+        let mut traded = HashMap::new();
+        for i in 0..100 {
+            let x = i as f64;
+            let e = quote_events("NSE:TCS", &tcs(600.0 + x * 0.5, 10.0 + x / 100.0, x, Some(10.0 + x)), 600.0 + x * 0.5, true, false, &mut traded).unwrap();
+            assert!(queue_quote(&mut batch, e).is_none(), "quote {i} of the same minute closes no bar");
+        }
+        let out = batch.take(Instant::now());
+        assert_eq!(out.bars.len(), 1);
+        assert_eq!(out.bars[0].close, 10.99);
+        assert_eq!(out.trades.len(), 1);
+        assert_eq!(out.trades[0].price, 10.99);
+        assert_eq!(out.quotes.len(), 1);
+        let q = &out.quotes[0];
+        assert_eq!((q.bid, q.ask, q.bid_size, q.ask_size), (Some(109.0), Some(109.05), Some(1090.0), Some(7.0)));
+        // One trade per second of the minute's quotes (two quotes a second).
+        assert_eq!(out.seconds.len(), 50);
+    }
+
+    // specs/upstream-sync.md REQ-UPS-001.A2
+    #[test]
+    fn a_quote_of_a_new_minute_sends_the_minute_before_at_once_with_its_last_close() {
+        let mut batch = QuoteBatch::default();
+        let mut traded = HashMap::new();
+        for (t, p) in [(600.0, 10.0), (630.0, 10.4), (659.0, 10.2)] {
+            let e = quote_events("NSE:TCS", &tcs(t, p, 5.0, None), t, true, false, &mut traded).unwrap();
+            assert!(queue_quote(&mut batch, e).is_none());
+        }
+        let next = quote_of(json!({ "ticker": "NSE:TCS", "price": 10.6, "time": 661.0, "minute": [660.0, 10.6, 10.6, 10.6, 10.6, 1.0] }));
+        let e = quote_events("NSE:TCS", &next, 661.0, true, false, &mut traded).unwrap();
+        let closed = queue_quote(&mut batch, e).expect("the minute before goes at once");
+        assert_eq!((closed.time, closed.close), (600.0, 10.2));
+        assert_eq!(batch.take(Instant::now()).bars[0].time, 660.0);
+    }
+
+    // specs/upstream-sync.md REQ-UPS-001.A4
+    #[test]
+    fn a_quote_of_a_symbol_no_window_charts_sends_its_last_price_only() {
+        let mut traded = HashMap::new();
+        let e = quote_events("NSE:TCS", &tcs(600.0, 10.0, 5.0, Some(9.9)), 600.0, false, false, &mut traded).unwrap();
+        assert!(e.bar.is_none() && e.second.is_none() && e.chart_quote.is_none());
+        assert_eq!(e.trade.price, 10.0);
+        assert!(traded.is_empty());
+        let mut batch = QuoteBatch::default();
+        queue_quote(&mut batch, e);
+        let out = batch.take(Instant::now());
+        assert!(out.bars.is_empty() && out.seconds.is_empty() && out.quotes.is_empty());
+        assert_eq!(out.trades.len(), 1);
+    }
+
+    // specs/upstream-sync.md REQ-UPS-002.A4
+    #[test]
+    fn a_minute_bar_with_less_volume_than_the_quote_before_adds_no_negative_volume() {
+        let mut traded = HashMap::new();
+        let mut volume = |t: f64, vol: f64| quote_events("NSE:TCS", &tcs(t, 10.0, vol, None), t, true, false, &mut traded).unwrap().second.unwrap().volume;
+        assert_eq!(volume(600.0, 50.0), 0.0);
+        assert_eq!(volume(601.0, 70.0), 20.0);
+        // The source corrected the minute down.
+        assert_eq!(volume(602.0, 40.0), 0.0);
+        assert_eq!(volume(603.0, 45.0), 5.0);
+    }
+
+    // specs/upstream-sync.md REQ-UPS-003.A2, A4
+    #[test]
+    fn a_quote_without_bid_and_ask_makes_no_bid_ask_event() {
+        let mut traded = HashMap::new();
+        // A plugin of an API version before bid and ask (Plugin API 11): its quote parses and draws as before.
+        let old = quote_of(json!({ "ticker": "NSE:TCS", "price": 10.0, "prevClose": 9.0, "minute": [600.0, 10.0, 10.0, 10.0, 10.0, 1.0] }));
+        let e = quote_events("NSE:TCS", &old, 600.0, true, true, &mut traded).unwrap();
+        assert!(e.chart_quote.is_none());
+        assert!(e.bar.is_some());
+        let mut batch = QuoteBatch::default();
+        queue_quote(&mut batch, e);
+        assert!(batch.take(Instant::now()).quotes.is_empty());
+        // Zero or not a number is no bid or ask either.
+        let zero = quote_of(json!({ "ticker": "NSE:TCS", "price": 10.0, "bid": 0.0, "ask": 0.0 }));
+        assert!(quote_events("NSE:TCS", &zero, 600.0, true, false, &mut traded).unwrap().chart_quote.is_none());
+        // A quote of fields alone (no price) makes no event.
+        assert!(quote_events("NSE:TCS", &quote_of(json!({ "ticker": "NSE:TCS" })), 600.0, true, false, &mut traded).is_none());
+    }
+
+    // specs/upstream-sync.md REQ-UPS-004.A1
+    #[test]
+    fn a_level_1_symbol_no_chart_shows_gets_its_bid_and_ask_only() {
+        let mut traded = HashMap::new();
+        let e = quote_events("NSE:INFY", &quote_of(json!({ "ticker": "NSE:INFY", "price": 1500.0, "bid": 1499.9, "ask": 1500.1, "minute": [600.0, 1500.0, 1500.0, 1500.0, 1500.0, 1.0] })), 600.0, false, true, &mut traded)
+            .unwrap();
+        let q = e.chart_quote.as_ref().expect("the desk's bid and ask");
+        assert_eq!((q.symbol.as_str(), q.bid, q.ask), ("NSE:INFY", Some(1499.9), Some(1500.1)));
+        assert!(e.bar.is_none() && e.second.is_none());
+        let mut batch = QuoteBatch::default();
+        queue_quote(&mut batch, e);
+        let again = quote_events("NSE:INFY", &quote_of(json!({ "ticker": "NSE:INFY", "price": 1500.0, "bid": 1499.8, "ask": 1500.2 })), 600.5, false, true, &mut traded).unwrap();
+        queue_quote(&mut batch, again);
+        let quotes = batch.take(Instant::now()).quotes;
+        assert_eq!(quotes.len(), 1, "at most once per flush");
+        assert_eq!(quotes[0].bid, Some(1499.8));
+    }
+
+    // specs/upstream-sync.md REQ-UPS-004.A2, A3
+    #[test]
+    fn a_closed_desk_window_drops_its_level_1_symbols_from_the_stream() {
+        let (ex, whole) = maps();
+        let mut subs = Subscriptions::default();
+        subs.set_level1("desk-1:quote", vec!["NSE:INFY".into(), "NASDAQ:AAPL".into()]);
+        subs.watchlists.insert("main".into(), vec!["NSE:TCS".into()]);
+        let sets = stream_sets(&ex, &whole, &HashSet::new(), subs.wanted());
+        assert_eq!(sets["algo"], BTreeSet::from(["NSE:INFY".to_string(), "NSE:TCS".to_string()]));
+        // A symbol no plugin serves is left to the app's own stream, not asked of any plugin.
+        assert!(sets.values().all(|t| !t.iter().any(|x| x.contains("AAPL"))));
+        assert!(route_in(&ex, &whole, "NASDAQ:AAPL").is_none());
+        subs.drop_owner("desk-1");
+        let sets = stream_sets(&ex, &whole, &HashSet::new(), subs.wanted());
+        assert_eq!(sets["algo"], BTreeSet::from(["NSE:TCS".to_string()]));
+        // A view that shows no symbol any more lets them go as well.
+        subs.set_level1("desk-2:quote", vec!["NSE:INFY".into()]);
+        subs.set_level1("desk-2:quote", vec![]);
+        assert!(subs.level1.is_empty());
+    }
+
+    // specs/upstream-sync.md REQ-UPS-001.A3: the quote batch is the one module that batches plugin quotes.
+    #[test]
+    fn the_quote_batch_is_the_only_plugin_quote_batcher() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins");
+        let modules: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+        assert!(modules.contains(&"quote_batch.rs".to_string()));
+        assert!(!modules.iter().any(|m| m == "outbox.rs" || m == "outbox"), "{modules:?}");
+        let mod_rs = std::fs::read_to_string(dir.join("mod.rs")).unwrap();
+        assert!(!mod_rs.contains("mod outbox"));
+        // data.rs hands every quote's events to the batch, and sends at once only the bar a quote closes.
+        // A Windows checkout has CRLF line ends.
+        let data_rs = std::fs::read_to_string(dir.join("data.rs")).unwrap().replace("\r\n", "\n");
+        let body = &data_rs[data_rs.find("fn on_quote(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert_eq!(body.matches(".emit").count(), 0, "on_quote emits nothing itself");
     }
 }

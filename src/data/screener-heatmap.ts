@@ -83,12 +83,16 @@ export const HEAT_COLOR: HeatOption[] = [
   })),
 ];
 
-/** Group by. */
-export const HEAT_GROUP: { id: string; short: string; column: ColumnRef | null; type?: ScreenerType }[] = [
+/** Group by. `none` titles the group of the results without a value in the column (a stock with no sector). */
+export const HEAT_GROUP: { id: string; short: string; column: ColumnRef | null; none?: string; type?: ScreenerType }[] = [
   { id: "None", short: "No group", column: null },
-  { id: "Sector", short: "Sector", column: { id: "Sector", params: {} }, type: "stock" },
-  { id: "AssetClass", short: "Asset class", column: { id: "AssetClass", params: {} }, type: "etf" },
+  { id: "Sector", short: "Sector", column: { id: "Sector", params: {} }, none: "No sector", type: "stock" },
+  { id: "AssetClass", short: "Asset class", column: { id: "AssetClass", params: {} }, none: "No asset class", type: "etf" },
 ];
+
+/** The group of a result: its text in the "Group by" column, else `none` (the option's untranslated title for the
+ *  results without one). */
+export const heatGroupOf = (value: unknown, none: string): string => (typeof value === "string" && value ? value : none);
 
 const ofType = <T extends { type?: ScreenerType }>(list: T[], type: ScreenerType) => list.filter((o) => !o.type || o.type === type);
 export const heatSizes = (type: ScreenerType) => ofType(HEAT_SIZE, type);
@@ -180,6 +184,9 @@ export const SCHEME_COLORS: Record<"classic" | "colorBlind" | "mono" | "positive
   mono: ["#EBEBEB", "#C9C9C9", "#A8A8A8", "#8C8C8C", "#707070", "#555555", "#1A1A1A"],
   positive: ["#2B2B2B", "#142E61", "#143A87", "#143EB2", "#1E53E5", "#5B9CF6", "#90BFF9"],
 };
+
+/** The classic colours in the light theme. */
+export const LIGHT_CLASSIC = ["#991F29", "#F23645", "#F77C80", "#C9C9C9", "#42BD7F", "#089950", "#056636"];
 
 /** 7 buckets: [lo, hi) ranges (±Infinity at the ends) and the legend values. */
 export type ColorScale = { ranges: [number, number][]; centres: number[]; percent: boolean; positive: boolean };

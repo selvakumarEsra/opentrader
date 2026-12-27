@@ -23,9 +23,9 @@ use crate::data::types::{
 use crate::data::session::{Subsession, SymbolSession};
 use crate::data::symbol::Symbol;
 use crate::data::market_rest::economics;
-use crate::data::{daily_archive, gateway, market_rest, market_stream, quote_poll, ticker_case, trading_calendar};
+use crate::data::{daily_archive, gateway, listings, market_rest, market_stream, quote_poll, ticker_case, trading_calendar};
 use anyhow::Result;
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate};
 use std::sync::OnceLock;
 use crate::host::HostRef;
 
@@ -47,6 +47,12 @@ impl HistoryProvider for GatewayProvider {
     }
     async fn listing_date(&self, sym: &Symbol) -> Result<Option<NaiveDate>> {
         Ok(market_rest::listing_date(&ticker_case::to_source(sym.ticker())).await?)
+    }
+    async fn current_listing_start(&self, sym: &Symbol) -> Option<NaiveDate> {
+        listings::current_start(&ticker_case::to_source(sym.ticker())).await
+    }
+    async fn closed_listing_start(&self, sym: &Symbol, last: NaiveDate) -> Option<NaiveDate> {
+        listings::closed(&ticker_case::to_source(sym.ticker()), last).await.map(|c| c.first)
     }
     async fn symbol_changes(&self, sym: &Symbol) -> Result<Vec<SymbolChange>> {
         let changes = market_rest::ticker_changes(&ticker_case::to_source(sym.ticker())).await?;
@@ -95,6 +101,9 @@ impl ReferenceProvider for GatewayProvider {
         if economics::is_economic(sym.exchange()) {
             return economic_info(sym).await;
         }
+        if let Some((base, last)) = sym.closed() {
+            return closed_info(sym, &base, last).await;
+        }
         ticker_shape(sym, "ticker details")?;
         // Answered under the app's name, not the source's spelling.
         let mut info = market_rest::fetch_ticker_info(&ticker_case::to_source(sym.ticker())).await?;
@@ -114,6 +123,9 @@ impl ReferenceProvider for GatewayProvider {
     async fn ticker_snapshot(&self, sym: &Symbol) -> Result<Snapshot> {
         if economics::is_economic(sym.exchange()) {
             return economic_snapshot(sym).await;
+        }
+        if let Some((base, last)) = sym.closed() {
+            return closed_snapshot(sym, &base, last).await;
         }
         ticker_shape(sym, "snapshot")?;
         let mut snapshot = market_rest::fetch_ticker_snapshot(&ticker_case::to_source(sym.ticker())).await?;
@@ -215,7 +227,7 @@ fn us_equity_session() -> SymbolSession {
     static SESSION: OnceLock<SymbolSession> = OnceLock::new();
     SESSION
         .get_or_init(|| {
-            let (from, to) = (trading_calendar::floor_year(), Utc::now().year() + 1);
+            let (from, to) = (trading_calendar::floor_year(), crate::clock::utc().year() + 1);
             let early = trading_calendar::early_closes_spec(from, to);
             let corrected = |id: &str, name: &str, session: &str, short_day: &str| Subsession {
                 corrections: format!("{short_day}:{early}"),
@@ -242,6 +254,57 @@ fn us_equity_session() -> SymbolSession {
             }
         })
         .clone()
+}
+
+// ── Closed listings ──────────────────────────────────────────────────────
+
+/// Reference data of a closed listing (data/listings.rs): its name, type and
+/// exchange as of its last session.
+async fn closed_info(sym: &Symbol, base: &Symbol, last: NaiveDate) -> Result<TickerInfo> {
+    let c = listings::closed(&ticker_case::to_source(base.ticker()), last)
+        .await
+        .ok_or_else(|| gateway::ApiError::unknown_symbol("ticker details"))?;
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    Ok(TickerInfo {
+        ticker: sym.ticker().to_string(),
+        name: some(&c.name),
+        exchange: some(&c.exchange),
+        currency: Some("USD".into()),
+        symbol_type: market_rest::script_symbol_type(&c.kind).map(str::to_string),
+        security_type: some(&c.kind),
+        closed: Some(c.last.format("%Y-%m-%d").to_string()),
+        ..Default::default()
+    })
+}
+
+/// Last close of a closed listing and its change from the session before
+/// (unadjusted: a split inside the listing scales only older bars).
+async fn closed_snapshot(sym: &Symbol, base: &Symbol, last: NaiveDate) -> Result<Snapshot> {
+    let source = ticker_case::to_source(base.ticker());
+    let upto = |c: &Candle| trading_calendar::ny_date(c.time as i64).is_some_and(|d| d <= last);
+    let mut bars: Vec<Candle> = daily_archive::daily_bars(&source, false).await?.into_iter().filter(upto).collect();
+    if bars.last().and_then(|b| trading_calendar::ny_date(b.time as i64)) != Some(last) {
+        // Ended after the archive's last session: its last bars from the recent source.
+        let recent = market_rest::fetch_daily_aggs(&source, last - chrono::Duration::days(10), last, false).await?;
+        let after = bars.last().map_or(f64::MIN, |b| b.time);
+        bars.extend(recent.into_iter().filter(|c| c.time > after).filter(upto));
+    }
+    let n = bars.len();
+    let bar = bars.last().ok_or_else(|| gateway::ApiError::unknown_symbol("snapshot"))?;
+    let prev = if n > 1 { bars[n - 2].close } else { bar.open };
+    let change = bar.close - prev;
+    Ok(Snapshot {
+        ticker: sym.ticker().to_string(),
+        last: bar.close,
+        change,
+        change_percent: if prev != 0.0 { change / prev.abs() * 100.0 } else { 0.0 },
+        day_high: bar.high,
+        day_low: bar.low,
+        day_volume: bar.volume,
+        ext_change_percent: None,
+        source: "prev".into(),
+        updated_ms: bar.time * 1000.0,
+    })
 }
 
 // ── Economic series ──────────────────────────────────────────────────────
@@ -281,6 +344,7 @@ async fn economic_info(sym: &Symbol) -> Result<TickerInfo> {
         symbol_type: Some("economic".into()),
         security_type: Some("economic".into()),
         icon_url: None,
+        ..Default::default()
     })
 }
 
@@ -337,6 +401,13 @@ const OTC_TICKS: &str = "0.000001 0.0001 0.0001 1 0.01";
 /// Ticker used by the entitlement probes: listed long before any plan's
 /// history floor, so its first bar marks the plan floor.
 const PROBE_TICKER: &str = "AAPL";
+
+/// The channels the stream entitlement check subscribes to: the minute and second bars and level 1 quotes of the
+/// probe ticker; no TRADES (`trade:`) channel, which comes with upstream's paid tier (specs/upstream-sync.md
+/// REQ-UPS-015).
+fn stream_probe_channels() -> Vec<String> {
+    ["bar1m:", "bar1s:", "quote:"].iter().map(|p| format!("{p}{PROBE_TICKER}")).collect()
+}
 
 /// Delay of the delayed data: 15 minutes (gateway doc, `delayed`).
 const DELAYED_SEC: u32 = 15 * 60;
@@ -414,13 +485,13 @@ impl DataProvider for GatewayProvider {
     /// The stream route follows the pass (`market_stream::connect_authed`), not
     /// `data_status`.
     async fn probe_stream(&self, _data_status: DataStatus) -> Result<StreamCaps> {
-        let channels = ["bar1m:", "bar1s:", "trade:", "quote:"].map(|p| format!("{p}{PROBE_TICKER}"));
-        let granted = market_stream::probe_channels(&channels).await?;
+        let granted = market_stream::probe_channels(&stream_probe_channels()).await?;
         Ok(StreamCaps {
             minute_bars: granted[0],
             second_bars: granted[1],
-            trades: granted[2],
-            quotes: granted[3],
+            // TRADES come with upstream's paid tier, which the fork does not take (REQ-UPS-015): never asked.
+            trades: false,
+            quotes: granted[2],
         })
     }
 }
@@ -492,6 +563,14 @@ mod tests {
         assert_eq!((aapl.pricescale, aapl.minmov, aapl.variable_tick_size.as_str()), (100, 1, "0.0001 1 0.01"));
         let otc = rt.block_on(GatewayProvider.symbol_session(&Symbol::parse("OTC:TCEHY"))).unwrap();
         assert_eq!(otc.variable_tick_size, "0.000001 0.0001 0.0001 1 0.01");
+    }
+
+    /// REQ-UPS-015: the stream entitlement check opens no TRADES channel; the bars and level 1 quote it measures stay.
+    #[test]
+    fn req_ups_015_the_stream_entitlement_check_opens_no_trades_channel() {
+        let channels = stream_probe_channels();
+        assert!(!channels.iter().any(|c| c.starts_with("trade:")), "{channels:?}");
+        assert_eq!(channels, ["bar1m:AAPL", "bar1s:AAPL", "quote:AAPL"]);
     }
 
     /// Live entitlement probe through the gateway (token compiled in by

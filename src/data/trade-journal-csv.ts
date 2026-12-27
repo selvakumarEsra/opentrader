@@ -121,11 +121,11 @@ const norm = (h: string) => h.toLowerCase().replace(/[^a-z0-9]/g, "");
 const NAMES: Record<Field, { exact: string[]; contains: string[] }> = {
   symbol: { exact: ["symbol", "ticker", "instrument", "underlying", "stock", "security", "contract", "asset", "market"], contains: ["symbol", "ticker"] },
   entry: {
-    exact: ["entry", "entrytime", "entrydate", "entrydatetime", "opentime", "opendate", "opendatetime", "opened", "dateopened", "timeopened", "buydate", "timein", "datein", "start", "starttime", "startdate"],
+    exact: ["entry", "entrytime", "entrydate", "entrydatetime", "opentime", "opendate", "opendatetime", "opened", "dateopened", "timeopened", "entered", "dateentered", "timeentered", "buydate", "timein", "datein", "start", "starttime", "startdate"],
     contains: ["entrydate", "entrytime", "opendate", "opentime", "opened"],
   },
   exit: {
-    exact: ["exit", "exittime", "exitdate", "exitdatetime", "closetime", "closedate", "closedatetime", "closed", "dateclosed", "timeclosed", "selldate", "timeout", "dateout", "end", "endtime", "enddate"],
+    exact: ["exit", "exittime", "exitdate", "exitdatetime", "closetime", "closedate", "closedatetime", "closed", "dateclosed", "timeclosed", "exited", "dateexited", "timeexited", "selldate", "timeout", "dateout", "end", "endtime", "enddate"],
     contains: ["exitdate", "exittime", "closedate", "closetime", "closed"],
   },
   entryClock: { exact: ["entryclock", "entryhour", "opentimeofday"], contains: [] },
@@ -189,11 +189,11 @@ export function detectDateOrder(values: string[]): DateOrder | null {
   return null;
 }
 
-/** A clock "9:35", "09:35:10", "9:35 PM", "0935" → seconds of the day; null when unreadable. */
+/** A clock "9:35", "09:35:10", "9:35 PM", "0935", "093510" → seconds of the day; null when unreadable. */
 export function parseClock(s: string): number | null {
   const t = s.trim();
   if (t === "") return null;
-  const m = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,]\d+)?)?\s*([ap]\.?m\.?)?$/i.exec(t);
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,]\d+)?)?\s*([ap]\.?m\.?)?$/i.exec(t) ?? /^(\d{2})(\d{2})(\d{2})?$/.exec(t);
   if (!m) return null;
   let h = Number(m[1]);
   const mi = Number(m[2]);
@@ -216,7 +216,8 @@ const validDate = (y: number, m: number, d: number) => {
 const fullYear = (y: number) => (y < 100 ? 2000 + y : y);
 
 /** A date or date-time cell. Read: epoch seconds / milliseconds, ISO with
- *  "T" and an offset or "Z" (an instant), "2024-01-05[ 09:35[:00]]",
+ *  "T" and an offset or "Z" (an instant), "2024-01-05[ 09:35[:00]]" (an
+ *  instant when "UTC" or "GMT" follows the time),
  *  "2024/01/05", "20240105", "05/01/2024 9:35 PM" (in `order`),
  *  "5 Jan 2024", "Jan 5, 2024". Null when unreadable. */
 export function parseStamp(cell: string, order: DateOrder = "mdy"): Stamp | null {
@@ -224,7 +225,8 @@ export function parseStamp(cell: string, order: DateOrder = "mdy"): Stamp | null
   if (s === "") return null;
   if (/^\d{9,13}(\.\d+)?$/.test(s)) {
     const n = Number(s);
-    return { kind: "utc", sec: Math.floor(n >= 1e12 ? n / 1000 : n), dateOnly: false };
+    // 1e11: March 1973 in milliseconds, the year 5138 in seconds.
+    return { kind: "utc", sec: Math.floor(n >= 1e11 ? n / 1000 : n), dateOnly: false };
   }
   if (/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
     const ms = Date.parse(s);
@@ -251,6 +253,8 @@ export function parseStamp(cell: string, order: DateOrder = "mdy"): Stamp | null
   if (!validDate(y, m, d)) return null;
   const clock = rest.trim() === "" ? 0 : parseClock(rest.replace(/\s*(UTC|GMT)$/i, ""));
   if (clock === null) return null;
+  // A time marked UTC is an instant, whatever zone the file's other times are in.
+  if (/(UTC|GMT)$/i.test(rest.trim())) return { kind: "utc", sec: Date.UTC(y, m, d) / 1000 + clock, dateOnly: false };
   return {
     kind: "wall",
     y,

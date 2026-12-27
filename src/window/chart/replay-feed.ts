@@ -12,6 +12,8 @@
  */
 import type { OHLC } from "./chart-types";
 import { lastAtOrBefore } from "./time-search";
+import { prependAll } from "./bulk-arrays";
+import { intervalSeconds } from "../../data/interval";
 
 const t = (b: { time: unknown }) => b.time as number;
 
@@ -36,6 +38,14 @@ function openFrom(bar: OHLC, sub: OHLC): OHLC {
  *  through (the sub-bar, the whole bar, or the jump from the forming bar to
  *  the real one), for the replay trading fills. */
 export type FeedChange = { bar: OHLC; appended: boolean; path: OHLC };
+
+/** Time the data shown ends at once the replay has moved to `time` with `last` as its last change: the end of the
+ *  bar that change showed (a whole bar of the chart's `interval`, else one of the `update` interval), before the
+ *  `next` update when it is known. The replay time is only that bar's open. */
+export function shownEnd(time: number, last: FeedChange, update: string, interval: string, next: number | null | undefined): number {
+  const length = intervalSeconds(last.path === last.bar ? interval : update) ?? 0;
+  return Math.max(time, Math.min(t(last.path) + length, next ?? Infinity) - 1);
+}
 
 /** The prices between a forming bar and the real bar that replaces it. */
 function finishPath(last: OHLC, real: OHLC): OHLC {
@@ -215,11 +225,14 @@ export class ReplayFeed {
     return out;
   }
 
-  /** Older bars loaded in front (scroll-back during the replay). */
-  prepend(older: OHLC[]) {
+  /** Older bars loaded in front (scroll-back during the replay). Only those before the first loaded bar: a page
+   *  asked for other bars (the replay started on a window of bars meanwhile) must not put newer bars in front. */
+  prepend(page: OHLC[]) {
+    const first = this.full.length > 0 ? t(this.full[0]) : Infinity;
+    const older = page.length > 0 && t(page[page.length - 1]) < first ? page : page.filter((b) => t(b) < first);
     if (older.length === 0) return;
-    this.full.unshift(...older);
-    this.shown.unshift(...older);
+    prependAll(this.full, older);
+    prependAll(this.shown, older);
     this.shownEnd += older.length;
   }
 }

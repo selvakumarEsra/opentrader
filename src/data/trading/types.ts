@@ -18,7 +18,10 @@ export type TradingOrder = {
   symbol: string;
   side: Side;
   type: OrderType;
+  /** What is left to fill. */
   qty: number;
+  /** What was already filled when `qty` was read (a connected broker's order). */
+  filledQty?: number;
   limitPrice: number | null;
   stopPrice: number | null;
   /** "order": a placed order; "tp" / "sl": a bracket of an order or of the
@@ -50,6 +53,17 @@ export type TradingPosition = {
   /** Its exit levels, in place of one take profit / stop loss (#330). */
   exitLevels?: ExitLevel[];
 };
+
+/** Parent id of a position's brackets: "position", the chart's one position; "position@<id>", one of the positions
+ *  of a hedging account, each drawn on its own (#446). */
+export const positionParent = (positionId?: string | null): string => (positionId ? `position@${positionId}` : "position");
+
+/** The position a bracket's parent names: "" the chart's one position, the broker's id for a hedging account's
+ *  position, null when the parent is an order. */
+export function parentPosition(parentId: string | null | undefined): string | null {
+  if (parentId === "position") return "";
+  return parentId?.startsWith("position@") ? parentId.slice("position@".length) : null;
+}
 
 export type TradingExecution = {
   id: string;
@@ -85,6 +99,8 @@ export type OrderRequest = {
   duration?: string;
   /** The broker's preview id of an order the user confirmed on the confirmation page. */
   confirmId?: string;
+  /** A modified order: what was filled when its `qty` (what is left) was read. */
+  filledQty?: number;
   /** Exit levels (#330), in place of `takeProfit` / `stopLoss` (then null): each its quantity, take profit and stop
    *  loss. */
   exitLevels?: ExitLevel[];

@@ -36,7 +36,7 @@ anything; the plugin reads the `request_token` off the redirect itself.
   ranges that can hold trading time are asked of `/instruments/historical`, newest first, in Kite's steps (60 days
   of 1-minute bars, … 2000 of daily), paced to 3 requests a second. Resolutions `1, 3, 5, 10, 15, 30, 60, 1D`.
 - **Live** (`src/ticker.rs`): Kite's WebSocket in full mode for the charted and "Always record" symbols; each tick
-  is a live price, and each whole minute a stored 1-minute bar. Reconnects with backoff.
+  is a live price with the depth's best bid and ask, and each whole minute a stored 1-minute bar. Reconnects with backoff.
 - **Store** (plugins/kit `store`): SQLite in the user's cache folder `opentrader-zerodha`
   (`OPENTRADER_ZERODHA_CACHE` overrides it), or ClickHouse tables `zerodha_bars` / `zerodha_covered`.
 

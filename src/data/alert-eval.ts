@@ -437,6 +437,8 @@ export function quoteSample(range: { lo: number; hi: number; time: number }, las
  *  build runs this one in the window. */
 export class AlertEvalEngine {
   private rules = new Map<string, { rule: GridRule; st: RuleState }>();
+  /** The ids of every rule held since the start: their missed bars were looked at. */
+  private held = new Set<string>();
   private grids = new Map<string, Grid>();
   private ranges = new QuoteRanges();
 
@@ -444,13 +446,15 @@ export class AlertEvalEngine {
    *  replayed then). */
   constructor(private previous: Map<string, number> | null = null) {}
 
-  /** Time of each symbol's last sample, this run. */
-  get last(): Map<string, number> {
-    return this.ranges.last;
+  /** Up to when each symbol's rules were evaluated (UNIX seconds), what the next run replays from: this run's last
+   *  sample or replayed bar, else what the previous run left (a run without a quote of a symbol evaluated nothing). */
+  get evaluated(): Map<string, number> {
+    return new Map([...(this.previous ?? []), ...this.ranges.last]);
   }
 
   /** Replace the rules. A rule whose `sig` is unchanged keeps its memory. Returns the replays to run for the rules
-   *  seen for the first time. */
+   *  seen for the first time; a rule that changed (its drawing was moved) or comes back (its drawing was deleted,
+   *  then restored) starts again from its next sample: what it reads now was not there when the past bars traded. */
   set(rules: GridRule[], grids: Grid[], now: number): ReplayJob[] {
     this.grids = new Map(grids.map((g) => [g.key, g]));
     const old = this.rules;
@@ -460,7 +464,8 @@ export class AlertEvalEngine {
       const was = old.get(rule.id);
       const kept = was && was.rule.sig === rule.sig ? was.st : null;
       const st = kept ?? newRuleState();
-      if (!kept) {
+      if (!this.held.has(rule.id)) {
+        this.held.add(rule.id);
         const from = this.replayFrom(rule, now);
         if (from != null) {
           st.replaying = true;
@@ -497,6 +502,9 @@ export class AlertEvalEngine {
       current.st = out.state;
       fires.push(...out.fires);
     }
+    // The bars read are evaluated: the next run goes on after them, even without a quote in this one.
+    const to = (bars ?? []).reduce((t, b) => Math.max(t, b.time), job.from);
+    if (to > job.from) this.ranges.last.set(job.symbol, Math.max(to, this.ranges.last.get(job.symbol) ?? to));
     return fires;
   }
 

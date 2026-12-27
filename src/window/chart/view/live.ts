@@ -1,15 +1,14 @@
 /*
  * Live bars of a chart view: the symbol's live slot, the merge of live bars
  * into the loaded series, the repaint (deferred while the tab is hidden), the
- * footprint sub-bars, the seconds REST refresh and the ticks of tick charts.
+ * seconds REST refresh and the ticks of tick charts.
  */
 import { createEffect, onCleanup, onMount } from "solid-js";
-import { type UTCTimestamp } from "lightweight-charts";
+import { type MouseEventParams, type UTCTimestamp } from "lightweight-charts";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   getBars,
   getSecondBarsTail,
-  isIntradayInterval,
   isIntradayResolution,
   isSecondResolution,
   setLiveSymbol,
@@ -17,13 +16,14 @@ import {
   tickCount,
   type LiveBar,
 } from "../../../data/datafeed";
-import { onPluginTicks, setTickSubscription } from "../../../data/datafeed-live";
+import { onTicks, setTickSubscription } from "../../../data/datafeed-live";
 import { nextTickBarTime } from "../../../data/tick-bars";
 import { cachedSymbolSessions } from "../../../data/session";
-import { setDataForType, type OHLC } from "../chart-types";
+import { noteSeriesUpdate, seriesLastTime, setDataForType, type OHLC } from "../chart-types";
 import { toOHLC } from "./helpers";
 import { type ChartCx } from "./context";
 import { paintWait } from "./live-paint-gap";
+import { serverNow } from "../../../data/server-clock";
 
 /** Shortest time between two live paints: 30 per second. The reference app's live updates come 25 ms apart at the
  *  closest (277 ms median), measured on a busy symbol. */
@@ -33,9 +33,13 @@ const LIVE_PAINT_MS = 33;
  *  waits for the studies' results (up to LIVE_WAIT_MS): the series may have been given other bars
  *  meanwhile (another interval or symbol, a reload), whose newest bar can be later than the queued one, which the
  *  chart library refuses (#361). The bars' own newest bar is painted, the queued one only told which bar moved. */
-export function liveUpdateBar(queued: OHLC | null, bars: readonly OHLC[]): OHLC | null {
+export function liveUpdateBar(queued: OHLC | null, bars: readonly OHLC[], seriesLast?: number): OHLC | null {
   const last = bars[bars.length - 1];
-  return queued && last && last.time === queued.time ? last : null;
+  if (!queued || !last || last.time !== queued.time) return null;
+  // Older than a bar the series holds (the list given to it was put in order, `bars` was not): an update would throw
+  // "Cannot update oldest data", the whole series is set instead.
+  if (seriesLast !== undefined && (queued.time as number) < seriesLast) return null;
+  return last;
 }
 
 /** A live bar is left out while the series has no bars and its history is loading: the history has that bar. Once a
@@ -54,19 +58,15 @@ export interface LiveApi {
     base: number;
   } | null;
   paintLive: (next: OHLC | null, appended: boolean) => void;
-  readonly subMinute: OHLC[] | null;
   withCrosshairParked: (fn: () => void) => void;
 }
 
 export function createLive(cx: ChartCx): LiveApi {
-  const { currentTokens, hidden, history, onShownHooks, paneId, props, refreshIndicatorLegend, refreshLegend } = cx;
+  const { currentTokens, hidden, history, paneId, props, refreshIndicatorLegend, refreshLegend } = cx;
   /** Live bars merged while hidden and not drawn yet. */
   let liveDirty = false;
   let liveAppendedWhileHidden = false;
 
-  // 1-minute sub-bars feeding the volume-footprint cells (fetched on demand
-  // when that type is active on an intraday frame; null otherwise).
-  let subMinute: OHLC[] | null = null;
   /** 1W/1M live-volume baseline: the forming bar's cumulative volume BEFORE the
    *  current trading day's ticks (the tick's day volume is added on top). Reset
    *  when the tick's day advances, the bar rolls over, or the series reloads. */
@@ -173,7 +173,8 @@ export function createLive(cx: ChartCx): LiveApi {
    *  crosshair is shown, each data change of the library re-runs its hit test,
    *  which rebuilds every changed series' points over ALL bars (05/10/2026,
    *  .tmp/scroll-lag: ~280 ms of a 400 ms live update on a 87k-bar pane).
-   *  Put back at the same point afterwards, without crosshair events. */
+   *  Put back afterwards, without crosshair events: under the mouse, which a new bar that moved the view leaves over
+   *  another bar (#453), the legend then following that bar; a mirrored crosshair on its time. */
   function withCrosshairParked(fn: () => void) {
     const at = cx.crosshairAt;
     if (!cx.chart || !cx.series || !at) {
@@ -184,10 +185,16 @@ export function createLive(cx: ChartCx): LiveApi {
     try {
       fn();
     } finally {
-      const s = cx.series;
+      const { chart, series: s } = cx;
       const price = s?.coordinateToPrice(at.y);
-      if (cx.chart && s && price != null && cx.raw.length > 0 && at.time >= (cx.raw[0].time as number)) {
-        try { cx.chart.setCrosshairPosition(price as number, at.time as UTCTimestamp, s); } catch { /* time no longer on the chart */ }
+      const underMouse = chart && at.x !== undefined ? (chart.timeScale().coordinateToTime(at.x) as number | null) : null;
+      const time = underMouse ?? at.time;
+      if (chart && s && price != null && cx.raw.length > 0 && time >= (cx.raw[0].time as number)) {
+        try { chart.setCrosshairPosition(price as number, time as UTCTimestamp, s); } catch { /* time no longer on the chart */ }
+        if (time !== at.time && at.x !== undefined) {
+          const logical = chart.timeScale().coordinateToLogical(at.x);
+          cx.emitCrosshair?.({ time, logical: logical ?? undefined, point: { x: at.x, y: at.y }, seriesData: new Map(), paneIndex: cx.mainPane() } as unknown as MouseEventParams);
+        }
       }
     }
   }
@@ -200,7 +207,7 @@ export function createLive(cx: ChartCx): LiveApi {
     const st = currentTokens().styles;
     // The chart given a slice of older bars (bar-slice.ts) keeps its series as it is; the studies update.
     const onChart = cx.sliceAtEnd();
-    const next = liveUpdateBar(queued, cx.raw);
+    const next = liveUpdateBar(queued, cx.raw, seriesLastTime(cx.series));
     if (
       onChart &&
       next &&
@@ -212,6 +219,7 @@ export function createLive(cx: ChartCx): LiveApi {
       // ISeriesApi<"Candlestick"|"Bar">.update accepts CandlestickData; our
       // OHLC is shape-compatible (time + o/h/l/c).
       (cx.series as { update: (d: OHLC) => void }).update(next);
+      noteSeriesUpdate(cx.series, next.time as number);
     } else if (onChart) {
       setDataForType(cx.series, cx.activeType, cx.raw, currentTokens(), cx.dataExtras());
       cx.afterSeriesData();
@@ -333,8 +341,8 @@ export function createLive(cx: ChartCx): LiveApi {
   });
 
   // ── Tick charts (#376) ─────────────────────────────────────────────
-  // The pane's data plugin streams the symbol's ticks while it shows a tick
-  // interval. A tick goes into the last bar until that bar holds N ticks, then
+  // The pane's data plugin (or the app's own real-time stream) sends the
+  // symbol's ticks while it shows a tick interval. A tick goes into the last bar until that bar holds N ticks, then
   // starts the next bar. A bar loaded with the history is a whole one: the
   // next tick starts a new bar.
   createEffect(() => {
@@ -346,10 +354,12 @@ export function createLive(cx: ChartCx): LiveApi {
   let tickBar: { time: number; count: number } | null = null;
   let unlistenTicks: UnlistenFn | null = null;
   onMount(() => {
-    onPluginTicks((e) => {
+    onTicks((e) => {
       const n = tickCount(props.interval ?? "1D");
       const sym = props.symbol;
       if (n === null || !sym || e.symbol.toUpperCase() !== sym.toUpperCase()) return;
+      // As the history: the ticks of the chart's session only (a regular-session chart takes no pre-market trade).
+      const spec = cachedSymbolSessions(sym)?.spec(props.session ?? "RTH");
       let painted: { next: OHLC; appended: boolean } | null = null;
       let appended = false;
       for (const t of e.ticks) {
@@ -357,6 +367,7 @@ export function createLive(cx: ChartCx): LiveApi {
         const last = all[all.length - 1];
         // No bars yet (loading): the history has these ticks.
         if (!last || t.timeMs === null || t.price === null) continue;
+        if (spec && !spec.contains(Math.floor(t.timeMs / 1000))) continue;
         const lastTime = last.time as number;
         const volume = t.volume ?? 0;
         const one = { open: t.price, high: t.price, low: t.price, close: t.price };
@@ -383,52 +394,8 @@ export function createLive(cx: ChartCx): LiveApi {
     });
   });
 
-  // Volume footprint sub-bars: fetch the 1-minute window when the type is
-  // active on an intraday frame (5 trading days — the datafeed's 1m lookback;
-  // older bars render as plain candles). Cleared when the type/symbol moves on.
-  createEffect(() => {
-    const type = props.chartType ?? "candle";
-    const sym = props.symbol;
-    const id = props.interval ?? "1D";
-    const sess = props.session ?? "RTH";
-    subMinute = null;
-    if (type !== "volFootprint" || !sym || !isIntradayInterval(id) || isSecondResolution(id)) return;
-    let alive = true;
-    const refresh = () => {
-      getBars(sym, "1", sess)
-        .then((r) => {
-          if (!alive || (props.chartType ?? "candle") !== "volFootprint") return;
-          subMinute = toOHLC(r.bars);
-          if (cx.series && !cx.swapping) {
-            setDataForType(cx.series, cx.activeType, cx.raw, currentTokens(), { ...cx.dataExtras(), subMinute });
-            cx.afterSeriesData();
-          }
-        })
-        .catch(() => { /* footprint stays candle-only on fetch failure */ });
-    };
-    refresh();
-    // The forming bar's cells go stale between fetches (live ticks reuse the
-    // cached sub-bars) — refresh on a 60s cadence while the type is active;
-    // the effect re-runs on type/symbol/interval/session change, so the timer
-    // follows the pane's state.
-    let lastRefresh = Date.now();
-    const timer = window.setInterval(() => {
-      // Nor in a browser tab left in the background (it would keep the web server running).
-      if (cx.swapping || hidden() || document.hidden) return;
-      lastRefresh = Date.now();
-      refresh();
-    }, 60_000);
-    // Hidden for a full cadence: refresh as soon as the tab is shown.
-    const onShow = () => {
-      if (cx.swapping || Date.now() - lastRefresh < 60_000) return;
-      lastRefresh = Date.now();
-      refresh();
-    };
-    onShownHooks.add(onShow);
-    onCleanup(() => { alive = false; window.clearInterval(timer); onShownHooks.delete(onShow); });
-  });
-
-  // Seconds REST refresh. When the key is entitled to the 1-second stream,
+  // Seconds REST refresh. When the key is entitled to the 1-second stream, or
+  // the symbol is a data plugin's (its quotes, #421),
   // live bars arrive through subscribeBars and this refetch re-anchors them to
   // the authoritative REST buckets; without the stream (or while it is
   // disconnected) this is the only live path — the per-minute snapshot
@@ -448,7 +415,7 @@ export function createLive(cx: ChartCx): LiveApi {
      *  the tail would ask again for the same empty window all night. Unknown sessions poll. */
     const closed = () => {
       const s = cachedSymbolSessions(sym);
-      const now = Date.now() / 1000;
+      const now = serverNow() / 1000;
       return !!s && s.status(now) === "closed" && s.status(now - FEED_LAG_SEC) === "closed";
     };
     /** Batch-merge refreshed bars at/after `lastTime`, then paint ONCE
@@ -539,9 +506,6 @@ export function createLive(cx: ChartCx): LiveApi {
       liveVolBase = v;
     },
     paintLive,
-    get subMinute() {
-      return subMinute;
-    },
     withCrosshairParked,
   };
 }

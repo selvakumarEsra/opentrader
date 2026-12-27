@@ -5,10 +5,8 @@
  * another device. Built on the shared confirm dialog.
  */
 import { date } from "../../community-shared/dates";
-import { For, createResource } from "solid-js";
 import { showConfirm, showNotice } from "../../components/Dialogs";
-import { PROVIDER_LABELS, me, signIn } from "../../data/community/session";
-import { request } from "../../data/community/api";
+import { me, signIn } from "../../data/community/session";
 import { openPortal, planInfo, realtimeActive, realtimeElsewhere, startCheckout, useRealtimeHere } from "../../data/paid/plan";
 import { translateAs, translateWith } from "../../i18n/translator";
 
@@ -21,23 +19,13 @@ function failed(e: unknown): void {
   showNotice({ title: "Real-time data", text: e instanceof Error ? e.message : String(e) });
 }
 
+/** The account is the hub's: one sign-in, the same as Settings > Market data hub (COMC-DOC REQ-COMC-002). */
 function SignInButtons(props: { onDone: () => void }) {
-  const [providers] = createResource(() =>
-    request<{ providers: string[] }>("GET", "/auth/providers").then((r) => r.providers, () => [] as string[]),
-  );
   return (
     <div class="plan-signin">
-      <For each={providers() ?? []}>
-        {(p) => (
-          <button
-            type="button"
-            class="plan-signin-button"
-            onClick={() => signIn(p).then(props.onDone, (e) => e?.message !== "cancelled" && failed(e))}
-          >
-            {translateWith("Continue with {0}", PROVIDER_LABELS[p] ?? p)}
-          </button>
-        )}
-      </For>
+      <button type="button" class="plan-signin-button" onClick={() => signIn().then(props.onDone, (e) => e?.message !== "cancelled" && failed(e))}>
+        Sign in
+      </button>
     </div>
   );
 }

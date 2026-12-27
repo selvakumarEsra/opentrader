@@ -17,7 +17,8 @@ import { Icon } from "../../components/Icon";
 import { Tooltip } from "../../components/Tooltip";
 import { PanelHeader } from "../../components/PanelHeader";
 import { IconButton } from "../../components/IconButton";
-import type { SortKey, WlSettings } from "../../data/watchlist";
+import type { AddedColumnKey, Row, SortKey, WlColKey, WlSettings } from "../../data/watchlist";
+import { isSpreadSymbol } from "../../data/spread-symbol";
 import { HEADER_ITEMS, WL_COLUMNS, WL_ICONS } from "./watchlist/ui";
 import {
   watchlistStore,
@@ -29,7 +30,7 @@ import {
   type AddAnchor,
   type WatchList,
 } from "../../data/watchlist-store";
-import { showConfirm } from "../../components/Dialogs";
+import { showConfirm, showRename } from "../../components/Dialogs";
 import { WatchlistSettingsMenu } from "./WatchlistSettingsMenu";
 import { WatchlistMenu } from "./WatchlistMenu";
 import { SectionContextMenu, WatchlistContextMenu } from "./WatchlistContextMenu";
@@ -37,9 +38,9 @@ import { SymbolSearchDialog } from "../header/SymbolSearchDialog";
 import { OpenListDialog } from "./OpenListDialog";
 import { AddAlertDialog } from "./AddAlertDialog";
 import * as kv from "../../data/kv";
-import { SETTINGS_KEY, loadSettings } from "./watchlist/prefs";
+import { DEFAULT_COL_W, MAX_COL_W, SETTINGS_KEY, loadSettings } from "./watchlist/prefs";
 import { listAlertListeners, type ListAlertListener } from "./watchlist/list-alerts";
-import { ListMarker } from "./watchlist/markers";
+import { FlaggedListEmoji, ListMarker } from "./watchlist/markers";
 import { attach, type WatchlistCore, type WatchlistCx, type WatchlistProps } from "./watchlist/context";
 import { createColumns } from "./watchlist/columns";
 import { createCells } from "./watchlist/cells";
@@ -52,8 +53,12 @@ import { createListActions } from "./watchlist/list-actions";
 import { createLiveRows } from "./watchlist/live-rows";
 import { createKeyboard } from "./watchlist/keyboard";
 import { createRowMenus } from "./watchlist/row-menus";
+import { createCopyPaste } from "./watchlist/copy-paste";
 import { createRows } from "./watchlist/rows";
 import { createHeaders } from "./watchlist/headers";
+import { addedHeader, addedTitle, addedWidth } from "./watchlist/added-columns";
+import { AddColumnDialog } from "./AddColumnDialog";
+import { tickerOf } from "../../data/symbol-name";
 import { createPopover } from "../../components/popover";
 
 export function Watchlist(props: WatchlistProps) {
@@ -76,6 +81,8 @@ export function Watchlist(props: WatchlistProps) {
 
   const [settings, setSettings] = createSignal<WlSettings>(loadSettings());
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [addColumnOpen, setAddColumnOpen] = createSignal(false);
+  const removeAddedColumn = (key: AddedColumnKey): void => void setSettings((s) => ({ ...s, added: s.added.filter((c) => c.key !== key) }));
   const [menuOpen, setMenuOpen] = createSignal(false);
   // "Add symbol" search dialog + where its symbols are inserted (anchor:
   // header button = end of list, section menu = top of that section, row
@@ -151,9 +158,14 @@ export function Watchlist(props: WatchlistProps) {
   // (Sort is per-list now — synced via the watchlist store's own cross-window sync.)
 
   /** Visible data columns (after the fixed Symbol column), in display order —
-   *  driven by the gear's per-column checkboxes. */
-  const visibleCols = () =>
-    WL_COLUMNS.filter((c) => settings().columns[c.key]);
+   *  the gear's per-column checkboxes, then the columns added from "Add column". */
+  const visibleCols = (): { key: WlColKey; menuLabel: string; header: string; width?: number }[] => [
+    ...WL_COLUMNS.filter((c) => settings().columns[c.key]),
+    ...settings().added.map((c) => {
+      const header = addedHeader(c);
+      return { key: c.key, menuLabel: addedTitle(c), header, width: addedWidth(header, DEFAULT_COL_W, MAX_COL_W) };
+    }),
+  ];
 
   /** Favourited lists — shown icon-only in the quick-switch bar under the title. */
   const favoriteLists = () => watchlistStore.lists().filter((l) => l.favorite);
@@ -173,6 +185,8 @@ export function Watchlist(props: WatchlistProps) {
     get listDraft() { return listDraft; },
     get listName() { return listName; },
     get setAddAnchor() { return setAddAnchor; },
+    get setAddColumnOpen() { return setAddColumnOpen; },
+    get removeAddedColumn() { return removeAddedColumn; },
     get setAlertOpen() { return setAlertOpen; },
     get setListDraft() { return setListDraft; },
     get setOpenListOpen() { return setOpenListOpen; },
@@ -192,7 +206,7 @@ export function Watchlist(props: WatchlistProps) {
   attach(cx, createCells(cx));
   const { sortRows } = attach(cx, createSort(cx));
   const { chartRow, removeFromButton, selection } = attach(cx, createSelection(cx));
-  const { isCollapsed, startRename } = attach(cx, createSections(cx));
+  const { inClosedSection, isCollapsed, setCollapse, startRename } = attach(cx, createSections(cx));
   const { dragAt, dragIds, onRowsDragEnd, onRowsDragOver, onRowsDrop } = attach(cx, createDrag(cx));
   const { addMany, addSymbol, goToSymbol, removeSymbolFromDialog } = attach(cx, createAddSymbols(cx));
   const {
@@ -202,7 +216,7 @@ export function Watchlist(props: WatchlistProps) {
     commitListRename,
     copyList,
     createList,
-    onUploadFile,
+    onUploadFiles,
     openList,
     removeAlert,
     renameList,
@@ -216,6 +230,7 @@ export function Watchlist(props: WatchlistProps) {
     ctxIds,
     ctxLists,
     ctxMenu,
+    openBlankContext,
     openNoteFor,
     sectionCtx,
     setCtxMenu,
@@ -223,8 +238,29 @@ export function Watchlist(props: WatchlistProps) {
     toggleFlags,
     toggleItemsInList,
   } = attach(cx, createRowMenus(cx));
+  attach(cx, createCopyPaste(cx));
   const { groupHeader, tableRow, tileRow } = attach(cx, createRows(cx));
+  // "Collapse all sections" / "Expand all sections" of the menus: shown when they change something.
+  const allSections = () => groups().map((g) => g.name);
+  const canCollapseAll = () => allSections().some((n) => !isCollapsed(n));
+  const canExpandAll = () => allSections().some(isCollapsed);
+  // "Rename…" of a basket's row menu: the name it is shown under ("Remove name": its formula again).
+  const renameRow = (r: Row) =>
+    showRename({
+      title: "Rename basket",
+      label: "Name",
+      maxLength: 64,
+      names: [],
+      replaceText: () => "",
+      initialValue: r.name ?? "",
+      onSave: (name) => watchlistStore.setRowName(r.ticker, name),
+    });
   const { ColumnHeaders, TileHeader } = attach(cx, createHeaders(cx));
+  // The space under the last row: a right-click there opens the row menu
+  // without its symbol items, so a section or a symbol can be added at the
+  // end of the list (not in the reference app). It fills what the rows leave
+  // free, and keeps one row's height once the list scrolls.
+  const listTail = () => <div class="watchlist-tail" onContextMenu={openBlankContext} />;
 
   return (
     <aside ref={cx.asideEl} class="ot-rail-panel watchlist" aria-label="Watchlist" style={{ position: "relative" }}>
@@ -247,6 +283,7 @@ export function Watchlist(props: WatchlistProps) {
                 onClick={() => setMenuOpen((o) => !o)}
               >
                 <ListMarker flag={active()?.flag ?? null} emoji={active()?.emoji ?? null} name={listName()} />
+                <FlaggedListEmoji flag={active()?.flag ?? null} emoji={active()?.emoji ?? null} />
                 <span class="watchlist-name-label">{listName()}</span>
                 <span class="watchlist-name-arrow" aria-hidden="true" innerHTML={WL_ICONS.menuArrow} />
               </button>
@@ -316,7 +353,19 @@ export function Watchlist(props: WatchlistProps) {
         <WatchlistSettingsMenu
           settings={settings()}
           onChange={setSettings}
+          onAddColumn={() => {
+            setSettingsOpen(false);
+            setAddColumnOpen(true);
+          }}
           onClose={() => setSettingsOpen(false)}
+        />
+      </Show>
+
+      <Show when={addColumnOpen()}>
+        <AddColumnDialog
+          added={settings().added}
+          onAdd={(c) => setSettings((s) => ({ ...s, tableView: true, added: [...s.added, c] }))}
+          onClose={() => setAddColumnOpen(false)}
         />
       </Show>
 
@@ -348,6 +397,11 @@ export function Watchlist(props: WatchlistProps) {
         </div>
       </Show>
 
+      {/* A plugin's list its last set left out (#423): kept as it was until the plugin sends it again. */}
+      <Show when={active()?.unsent}>
+        <div class="watchlist-notice" role="status">The plugin no longer sends this list. It is shown as it was.</div>
+      </Show>
+
       <Show
         when={settings().tableView}
         fallback={
@@ -359,6 +413,7 @@ export function Watchlist(props: WatchlistProps) {
           <div
             class="watchlist-rows"
             role="grid"
+            data-own-keys
             tabindex={0}
             ref={cx.rowsEl}
             onScroll={onRowsScroll}
@@ -372,16 +427,17 @@ export function Watchlist(props: WatchlistProps) {
             </For>
             <For each={groups()}>
               {(g) => (
-                <>
+                <Show when={!inClosedSection(g.name)}>
                   {groupHeader(g)}
                   <Show when={!isCollapsed(g.name)}>
                     <For each={g.rows}>
                       {(r) => tileRow(r, g.name)}
                     </For>
                   </Show>
-                </>
+                </Show>
               )}
             </For>
+            {listTail()}
           </div>
           </>
         }
@@ -391,6 +447,7 @@ export function Watchlist(props: WatchlistProps) {
         <div
           class="watchlist-rows"
           role="grid"
+          data-own-keys
           tabindex={0}
           ref={cx.rowsEl}
           onScroll={onRowsScroll}
@@ -404,16 +461,17 @@ export function Watchlist(props: WatchlistProps) {
           </For>
           <For each={groups()}>
             {(g) => (
-              <>
+              <Show when={!inClosedSection(g.name)}>
                 {groupHeader(g)}
                 <Show when={!isCollapsed(g.name)}>
                   <For each={g.rows}>
                     {(r) => tableRow(r, g.name)}
                   </For>
                 </Show>
-              </>
+              </Show>
             )}
           </For>
+          {listTail()}
         </div>
       </Show>
 
@@ -432,15 +490,16 @@ export function Watchlist(props: WatchlistProps) {
         />
       </Show>
 
-      {/* Hidden picker backing the menu's "Upload list…" action. */}
+      {/* Hidden picker backing the menu's "Upload list…" action (several files: one list each). */}
       <input
         ref={uploadInput}
         type="file"
         accept=".txt,text/plain"
+        multiple
         style={{ display: "none" }}
         onChange={(e) => {
-          const file = e.currentTarget.files?.[0];
-          if (file) onUploadFile(file);
+          const files = [...(e.currentTarget.files ?? [])];
+          if (files.length) void onUploadFiles(files);
           e.currentTarget.value = ""; // allow re-uploading the same file
         }}
       />
@@ -491,9 +550,14 @@ export function Watchlist(props: WatchlistProps) {
             canCompare={!!props.onAddCompare && (m().selected == null || selection().length <= 10)}
             onAddCompare={(rows) => props.onAddCompare?.(rows.map((r) => r.ticker))}
             onAddNote={openNoteFor}
+            onRenameRow={!cx.locked() && m().row && m().selected == null && (m().row!.name || isSpreadSymbol(m().row!.ticker)) ? renameRow : null}
+            onRemoveRowName={(r) => watchlistStore.setRowName(r.ticker, "")}
+            canCollapseAll={canCollapseAll()}
+            canExpandAll={canExpandAll()}
+            onCollapseAll={(value) => setCollapse(allSections(), value)}
             canAdd={!noAdd()}
-            onAddSection={() => addSection(m().row?.ticker ?? sectionId(m().section!))}
-            onAddSymbol={() => openAdd(m().row ? { section: m().section, after: m().row!.ticker } : { section: m().section! })}
+            onAddSection={() => addSection(m().row ? m().row!.ticker : m().section != null ? sectionId(m().section!) : null)}
+            onAddSymbol={() => openAdd(m().row ? { section: m().section, after: m().row!.ticker } : m().section != null ? { section: m().section! } : null)}
             onClose={() => setCtxMenu(null)}
           />
         )}
@@ -508,6 +572,10 @@ export function Watchlist(props: WatchlistProps) {
             onRename={(name) => startRename(name)}
             canRemove={!isCollapsed(m().name)}
             onRemove={(name) => removeFromButton(sectionId(name))}
+            canCollapseAll={canCollapseAll()}
+            canExpandAll={canExpandAll()}
+            onCollapseAll={(value) => setCollapse(allSections(), value)}
+            onAddSection={() => addSection(sectionId(m().name))}
             onAddSymbol={() => openAdd({ section: m().name })}
             onClose={() => setSectionCtx(null)}
           />
@@ -521,7 +589,7 @@ export function Watchlist(props: WatchlistProps) {
               <For each={dragIds()}>
                 {(id) => (
                   <div class="watchlist-drag-item" classList={{ "watchlist-drag-item--section": isSectionId(id) }}>
-                    {isSectionId(id) ? sectionNameOf(id) : id.slice(id.indexOf(":") + 1)}
+                    {isSectionId(id) ? sectionNameOf(id) : tickerOf(id)}
                   </div>
                 )}
               </For>

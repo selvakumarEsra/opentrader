@@ -4,13 +4,17 @@
  * with the pane (the active set and its saved settings, the chart context of
  * the scripts, the chart type, the interval, the study axis labels).
  */
-import { createEffect, untrack } from "solid-js";
+import { createEffect, on, untrack } from "solid-js";
 import type { IChartApi, ISeriesApi, SeriesType } from "lightweight-charts";
 import { IndicatorController } from "../indicators/indicator-controller";
 import { scriptChartContext } from "../indicators/script-chart";
+import { releaseStrategyRuns } from "../indicators/strategy-entries";
+import { releaseUserScriptRuns } from "../indicators/user-scripts";
 import { compareSource } from "../compare/compare-style";
 import { readChartTokens } from "../chart-tokens";
+import { scriptChartType } from "../chart-types";
 import { studyBars } from "./series";
+import { pinnedNow, rangeCut } from "../../script-lab/test-range";
 import { type ChartCx } from "./context";
 
 /** What createStudySync adds to the chart context. */
@@ -24,15 +28,18 @@ export interface StudySyncApi {
 export function createStudySync(cx: ChartCx): StudySyncApi {
   const { appearance, chartReady, props } = cx;
   const legendAtCrosshair = () => cx.refreshIndicatorLegend(cx.crosshairActive ? cx.lastLegendTime : undefined);
+  const cutToRange = rangeCut<ReturnType<typeof studyBars>[number]>();
 
   function createController(chart: IChartApi): IndicatorController {
     return new IndicatorController(chart, {
       chartId: String(cx.paneId),
       // The controller reads the bars on demand, so it always recomputes against the freshest dataset.
-      bars: () => studyBars(cx),
+      // A Script Lab chart's pinned test data: those bars only (test-range.ts).
+      bars: () => cutToRange(studyBars(cx), props.testRange),
       // The chart's bars: a slice of the loaded ones on a long history (bar-slice.ts).
       chartBars: () => (cx.raw !== cx.allBars && !cx.replayActive ? (cx.raw as unknown as ReturnType<typeof studyBars>) : studyBars(cx)),
-      lastBarOpen: () => cx.lastBarForming(),
+      // Pinned test data ends on a closed bar.
+      lastBarOpen: () => !props.testRange && cx.lastBarForming(),
       mainSeries: () => cx.series as ISeriesApi<SeriesType> | null,
       // Studies over the series take its scale (its side when it has no scale).
       scaleIds: () => {
@@ -53,6 +60,8 @@ export function createStudySync(cx: ChartCx): StudySyncApi {
         cx.syncSideScales();
         cx.syncScaleLayout();
         cx.setAlertSeriesEpoch((n) => n + 1);
+        // A study drawn for the first time made its pane: it takes its saved size.
+        cx.schedulePaneSizes();
       },
       drawingsData: () => cx.setCoordEpoch((n) => n + 1),
       redrawn: legendAtCrosshair,
@@ -88,6 +97,10 @@ export function createStudySync(cx: ChartCx): StudySyncApi {
     // stayed behind their former pane once the series is back in its own.
     if (props.indicatorSettings) controller?.seedSettings(props.indicatorSettings);
     controller?.sync(ids);
+    // The runs of the studies removed from the chart go with them; hidden studies are still its studies.
+    const studies = props.indicators ?? [];
+    releaseUserScriptRuns(String(cx.paneId), studies);
+    releaseStrategyRuns(String(cx.paneId), studies);
     // The study pane the series was dragged into is gone (its studies were
     // removed): the saved place goes too ("Hide indicators" keeps it).
     if (!props.indicatorsHidden && controller?.seriesGroupGone()) untrack(() => cx.edits.setSeriesPane(null));
@@ -104,18 +117,37 @@ export function createStudySync(cx: ChartCx): StudySyncApi {
   const pushScriptChart = () => {
     const s = cx.shownSeries() ?? { symbol: props.symbol, interval: props.interval, session: props.session };
     const t = readChartTokens(appearance());
-    cx.controller?.setScriptChart(scriptChartContext(s.symbol, s.interval, s.session, { top: t.bg, bottom: t.bgGradient ? t.bgBottom : t.bg }));
+    const ctx = scriptChartContext(s.symbol, s.interval, s.session, { top: t.bg, bottom: t.bgGradient ? t.bgBottom : t.bg });
+    // Pinned test data: the script's clock stops at its end, so a run gives the same result later.
+    const range = props.testRange;
+    if (range) ctx.now = pinnedNow(range, s.interval ?? "1D");
+    // A Script Lab chart's strategies keep their order log.
+    if (props.lab) ctx.orderLog = true;
+    cx.controller?.setScriptChart(ctx);
   };
   createEffect(() => {
     chartReady();
     pushScriptChart();
   });
+  // Test data pinned, moved or let go: the studies run on the new bars.
+  createEffect(
+    on(
+      () => [props.testRange?.from, props.testRange?.to, props.lab],
+      () => {
+        if (!cx.controller) return;
+        pushScriptChart();
+        cx.controller.renderAll();
+        legendAtCrosshair();
+      },
+      { defer: true },
+    ),
+  );
   const applyScriptChart = () => untrack(pushScriptChart);
 
-  // Strategies on a Heikin Ashi chart run on its Heikin Ashi bars.
+  // Strategies on a Heikin Ashi chart run on its Heikin Ashi bars; scripts read the chart type.
   createEffect(() => {
     chartReady();
-    cx.controller?.setHeikinAshi((props.chartType ?? "candle") === "ha");
+    cx.controller?.setChartType(scriptChartType(props.chartType ?? "candle"));
   });
 
   // Volume Candles: column plots (Volume) as wide as their candle.

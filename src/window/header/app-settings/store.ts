@@ -20,7 +20,16 @@ type AppSettings = {
   /** Settings > Market data hub (specs/fundamentals-view.md REQ-FUND-VIEW-001): the owner's hub address; its token
    *  is in the OS keychain, not here. "" = not set. */
   hubAddress: string;
+  /** Settings > General > Mouse wheel: multipliers of the chart's wheel
+   *  scroll (horizontal wheel, Shift + wheel, touchpad swipe) and wheel zoom
+   *  (view/pointer.ts), one of WHEEL_SPEEDS. */
+  wheelScrollSpeed: number;
+  wheelZoomSpeed: number;
 };
+
+/** The speeds offered, shown as multipliers (1× = the chart's own). */
+export const WHEEL_SPEEDS = [0.25, 0.5, 1, 2, 4];
+const wheelSpeed = (v: unknown): number => (typeof v === "number" && WHEEL_SPEEDS.includes(v) ? v : 1);
 
 const SETTINGS_DEFAULTS: AppSettings = {
   // ON by default.
@@ -28,6 +37,8 @@ const SETTINGS_DEFAULTS: AppSettings = {
   downloadFolder: "",
   downloadAsk: false,
   hubAddress: "",
+  wheelScrollSpeed: 1,
+  wheelZoomSpeed: 1,
 };
 
 function loadSettings(): AppSettings {
@@ -42,6 +53,8 @@ function loadSettings(): AppSettings {
           downloadFolder: typeof parsed.downloadFolder === "string" ? parsed.downloadFolder : SETTINGS_DEFAULTS.downloadFolder,
           downloadAsk: typeof parsed.downloadAsk === "boolean" ? parsed.downloadAsk : SETTINGS_DEFAULTS.downloadAsk,
           hubAddress: typeof parsed.hubAddress === "string" ? parsed.hubAddress : SETTINGS_DEFAULTS.hubAddress,
+          wheelScrollSpeed: wheelSpeed(parsed.wheelScrollSpeed),
+          wheelZoomSpeed: wheelSpeed(parsed.wheelZoomSpeed),
         };
         // One-time migration (_v 2): older builds auto-persisted the blob
         // with crosshairSync:false while the checkbox was INERT — a stored

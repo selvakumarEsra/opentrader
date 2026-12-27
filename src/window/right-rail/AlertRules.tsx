@@ -31,8 +31,10 @@ import { tickerOf } from "../../data/symbol-name";
 import { Icon } from "../../components/Icon";
 import { Tooltip } from "../../components/Tooltip";
 import { IconButton } from "../../components/IconButton";
-import { alertStore, type AlertRule, type Operand } from "../../data/alert-store";
+import { alertStore, runsHere, type AlertRule, type Operand } from "../../data/alert-store";
+import { deviceName } from "../../data/cloud-sync/device";
 import { watchlistStore, clearFiredForList } from "../../data/watchlist-store";
+import { iconNode } from "../chart/inline-icon";
 import { AddAlertDialog } from "./AddAlertDialog";
 import { defaultAlertMessage, ruleConditions } from "../../data/alert-condition";
 import { intervalLabel } from "../../data/datafeed";
@@ -40,6 +42,8 @@ import { loadDrawings } from "../drawings/persistence";
 import { iconForKind } from "../drawings/labels";
 import * as kv from "../../data/kv";
 import { emitAppEvent } from "../../data/app-events";
+import { confirmDelete } from "../../components/Dialogs";
+import { alertDeleteName, confirmDeleteAlert } from "../alerts/confirm-delete-alert";
 import { GLYPH, MenuAction, MenuSection, MenuSep, MenuSort, MenuToggle } from "./alerts-menu";
 import { createPopover } from "../../components/popover";
 
@@ -221,8 +225,20 @@ const editItem = (i: Item) => (i.kind === "rule" ? emitAppEvent("chart-open-aler
 /** Actions on every row the list shows. */
 const restartShown = (ctx: AlertListContext) => visibleItems(ctx).forEach((i) => setItemEnabled(i, true));
 const pauseShown = (ctx: AlertListContext) => visibleItems(ctx).forEach((i) => setItemEnabled(i, false));
-const deleteShown = (ctx: AlertListContext) => visibleItems(ctx).forEach(removeItem);
-const deleteInactive = () => allItems().filter((i) => !itemEnabled(i)).forEach(removeItem);
+// Deletes ask first (reference rule).
+const askDelete = (i: Item) => confirmDeleteAlert(i.kind === "rule" ? alertDeleteName(i.rule) : i.list.name, () => removeItem(i));
+const deleteShown = (ctx: AlertListContext) =>
+  confirmDelete({
+    title: "Delete alerts?",
+    text: "The alerts the filters show will be deleted. This cannot be undone.",
+    onConfirm: () => visibleItems(ctx).forEach(removeItem),
+  });
+const deleteInactive = () =>
+  confirmDelete({
+    title: "Delete inactive alerts?",
+    text: "All inactive alerts will be deleted. This cannot be undone.",
+    onConfirm: () => allItems().filter((i) => !itemEnabled(i)).forEach(removeItem),
+  });
 
 /** Source icon: the drawing's tool icon or the indicator glyph; none for a price alert. */
 function SourceIcon(props: { rule: AlertRule }) {
@@ -251,7 +267,7 @@ export const RowLogo = (props: { symbol: string }) => (
 /** Logo of a watchlist alert's row. */
 const ListLogo = () => (
   <span class="ot-ticker-logo ot-ticker-logo--sm alerts-panel-logo" aria-hidden="true">
-    <svg viewBox="0 0 18 18" width="12" height="12"><path fill="none" stroke="currentColor" stroke-linecap="round" d="M4 5.5h10M4 9h10M4 12.5h10" /></svg>
+    {iconNode("glyph-list-12")}
   </span>
 );
 
@@ -349,7 +365,8 @@ export function AlertRulesToolbar(props: { ctx: AlertListContext; onOpenSettings
 /** The list of alerts (the panel body of the Alerts view). */
 export function AlertRulesList(props: {
   ctx: AlertListContext;
-  drawingMissing: (r: AlertRule) => boolean;
+  /** What the alert reads that was deleted. */
+  sourceMissing: (r: AlertRule) => "drawing" | "script" | null;
   /** Show a symbol and interval on the active chart (a row click). */
   onShow?: (symbol: string, interval: string) => void;
 }) {
@@ -378,7 +395,14 @@ export function AlertRulesList(props: {
   };
   const ticker = (i: Item) =>
     i.kind === "list" ? `${i.list.name}, 1D` : i.rule.left.kind === "screen" ? `Screen · ${i.rule.left.title}` : `${tickerOf(i.rule.symbol)}, ${intervalLabel(i.rule.resolution)}`;
-  const statusText = (i: Item) => (itemEnabled(i) ? "Active" : i.kind === "rule" && i.rule.cloned ? "Paused — Cloned" : "Inactive");
+  /** The rule runs on another computer of the synced account. */
+  const elsewhere = (i: Item) => i.kind === "rule" && !runsHere(i.rule);
+  const statusText = (i: Item) => {
+    if (!itemEnabled(i)) return i.kind === "rule" && i.rule.cloned ? "Paused — Cloned" : "Inactive";
+    if (i.kind !== "rule" || runsHere(i.rule)) return "Active";
+    const name = deviceName(i.rule.device ?? "");
+    return name ? translateWith("Active on {0}", name) : translateWith("Active on another computer");
+  };
   const ruleOf = (i: Item) => (i.kind === "rule" ? i.rule : null);
   return (
     <>
@@ -402,7 +426,7 @@ export function AlertRulesList(props: {
           <div class="ot-empty-state alerts-panel-empty">
             {allItems().length > 0
               ? "No alerts match the filters"
-              : "No alerts yet. Right-click the chart or use the header “Alert” button to create one."}
+              : "No alerts yet. Right-click the chart or use the “Create alert” button in the header."}
           </div>
         }
       >
@@ -436,12 +460,15 @@ export function AlertRulesList(props: {
                 <Show when={filters().triggered && fired().get(itemId(i))}>
                   {(t) => <span class="alerts-panel-attr" data-name="alert-item-time">{lastTriggeredText(t())}</span>}
                 </Show>
-                <Show when={ruleOf(i) && props.drawingMissing(ruleOf(i)!)}>
-                  <span class="alerts-panel-attr alerts-panel-warn" title="Source drawing was deleted — this alert can't trigger">
-                    <svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true">
-                      <path fill="currentColor" fill-rule="evenodd" d="M9 1.5 17 16H1L9 1.5Zm-.75 5.5h1.5v5h-1.5V7Zm.75 8.1a.9.9 0 1 0 0-1.8.9.9 0 0 0 0 1.8Z" />
-                    </svg>
+                <Show when={ruleOf(i) && props.sourceMissing(ruleOf(i)!)}>
+                  {(gone) => (
+                  <span
+                    class="alerts-panel-attr alerts-panel-warn"
+                    title={gone() === "script" ? "Source script was deleted — this alert can't trigger" : "Source drawing was deleted — this alert can't trigger"}
+                  >
+                    {iconNode("glyph-warning-fill-14", { "aria-hidden": "true" })}
                   </span>
+                  )}
                 </Show>
               </div>
               <div class="alerts-panel-row-actions">
@@ -449,7 +476,7 @@ export function AlertRulesList(props: {
                   ? rowBtn("alert-stop-button", "Pause", GLYPH.pause, () => setItemEnabled(i, false))
                   : rowBtn("alert-restart-button", "Restart", GLYPH.restart, () => setItemEnabled(i, true))}
                 {rowBtn("alert-edit-button", "Edit", GLYPH.edit, () => editItem(i))}
-                {rowBtn("alert-delete-button", "Delete", GLYPH.trash, () => removeItem(i))}
+                {rowBtn("alert-delete-button", "Delete", GLYPH.trash, () => askDelete(i))}
               </div>
             </div>
           )}
@@ -470,7 +497,10 @@ export function AlertRulesList(props: {
             <Show when={m().item.kind === "rule"}>
               <MenuAction icon={<Icon name="ot-header-copy-clone" size={28} />} label="Clone" onSelect={act(() => alertStore.clone(itemId(m().item)))} />
             </Show>
-            <MenuAction icon={GLYPH.trash()} label="Delete" onSelect={act(() => removeItem(m().item))} />
+            <MenuAction icon={GLYPH.trash()} label="Delete" onSelect={act(() => askDelete(m().item))} />
+            <Show when={elsewhere(m().item)}>
+              <MenuAction icon={GLYPH.restart()} label="Run on this computer" onSelect={act(() => alertStore.runHere(itemId(m().item)))} />
+            </Show>
             <MenuSep />
             <MenuAction label="Restart as per filter" disabled={!items().some((i) => !itemEnabled(i))} onSelect={act(() => restartShown(props.ctx))} />
             <MenuAction label="Pause as per filter" disabled={!items().some(itemEnabled)} onSelect={act(() => pauseShown(props.ctx))} />

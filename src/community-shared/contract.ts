@@ -1,15 +1,16 @@
 /*
- * The community API's contract: what the server (deploy/community) answers and
- * accepts, typed once for the server, the app's Community panel and the
- * website. The server's bundle imports this file too, so it holds types and
- * plain lists only: no app or browser code.
+ * The community API's contract: what the owner's market data hub answers and
+ * accepts under `<hub>/community` (the hub's specs/community.md, COM-DOC, which
+ * decodes its answers into these types), typed once for the app's Community
+ * panel and the website. Types and plain lists only: no app or browser code.
  */
 
 // ── Words ───────────────────────────────────────────────────────────────
 
-/** The market posts' types, the ones a member picks (suggestions are posted on their own page). */
+/** The market posts' types, the ones a member picks (suggestions are posted on their own page, backtests by the
+ *  project through the posting API, announcements by the administrators and the project). */
 export const POST_TYPES = ["idea", "analysis", "question", "postmortem"] as const;
-export type PostType = (typeof POST_TYPES)[number] | "suggestion";
+export type PostType = (typeof POST_TYPES)[number] | "suggestion" | "backtest" | "announcement";
 
 export type Direction = "long" | "short";
 /** An idea's entry triggers on a daily close through it, or on a trade through it. */
@@ -23,8 +24,8 @@ export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
 export const REPLY_KINDS = ["data", "counterpoint", "question", "update", "support"] as const;
 export type ReplyKind = (typeof REPLY_KINDS)[number];
 
-/** Why readers found a post useful; "vague": not useful. */
-export const REASONS = ["thesis", "data", "view", "risk", "vague"] as const;
+/** A reader's rating of a post: useful or not. */
+export const REASONS = ["up", "down"] as const;
 export type Reason = (typeof REASONS)[number];
 
 export const REPORT_REASONS = ["spam", "manipulation", "harassment", "illegal", "other"] as const;
@@ -35,7 +36,7 @@ export type QueueReason = ReportReason | "appeal";
 export const CONTACT_KINDS = ["illegal", "appeal", "authority", "other"] as const;
 export type ContactKind = (typeof CONTACT_KINDS)[number];
 
-export type NoticeKind = "reply" | "removed" | "banned" | "proposal" | "idea" | "status";
+export type NoticeKind = "reply" | "removed" | "banned" | "proposal" | "idea" | "status" | "post";
 
 export type CommunityKind = "ticker" | "theme";
 
@@ -49,6 +50,8 @@ export type Community = {
   post_count: number;
   min_account_days: number;
   followed: boolean;
+  /** A notification for each new post here. */
+  belled: boolean;
   is_mod: boolean;
 };
 
@@ -88,6 +91,73 @@ export type Suggestion = {
   external_author: string | null;
 };
 
+/** One stock's closed trades over a period (or the median stock's, or all stocks' trades together). Returns and shares
+ *  are fractions (0.55 = 55%); a loss is negative; null: none (no losing trade, no long trade...). */
+export type BacktestStats = {
+  trades: number;
+  /** Sum of the trades' profits, in the account's currency. */
+  net_profit: number;
+  win_rate: number;
+  /** Gross profit / gross loss, in the account's currency. */
+  profit_factor: number | null;
+  /** Average closed-trade return. */
+  avg_trade: number;
+  avg_win: number | null;
+  avg_loss: number | null;
+  largest_win: number | null;
+  largest_loss: number | null;
+  /** Average time from entry to exit, in days. */
+  avg_days: number;
+  long_trades: number;
+  short_trades: number;
+  long_win_rate: number | null;
+  short_win_rate: number | null;
+  /** The account's net return and largest drawdown (whole run, in-sample, out-of-sample only). */
+  ret?: number | null;
+  max_dd?: number | null;
+};
+/** A period: "full", "in" (up to the split, where the optimized setting was chosen), "out" (after it), or a year. */
+export type BacktestPeriod = { id: string; label: string; first: number; last: number };
+/** A period across the stocks: how many traded, the share with a profit, the median of each stat, all trades together. */
+export type BacktestSummary = { stocks: number; profitable: number | null; median: Partial<BacktestStats>; pooled: BacktestStats | null };
+type ByPeriod<T> = Record<string, T>;
+
+/** A public strategy script backtested on many stocks; the per-stock tables, bars and trades are files on the server
+ *  (`/backtests/<post id>/stocks.json`, `s/<SYMBOL>.json`). */
+export type Backtest = {
+  strategy: { name: string; author: string };
+  /** The rules, as short code-like lines. */
+  rules: string;
+  interval: string;
+  /** First bar, split between in- and out-of-sample (a stock listed later: 60% of its own bars), last bar (unix seconds). */
+  first: number;
+  split: number;
+  last: number;
+  periods: BacktestPeriod[];
+  universe: { label: string; rule: string; count: number };
+  costs: { capital: number; order: string; commission: number; slippage: number };
+  inputs: { title: string; default: number; optimized: number; from: number; to: number; step: number }[];
+  /** How the optimized setting was chosen. */
+  selection: string;
+  summary: { default: ByPeriod<BacktestSummary>; optimized: ByPeriod<BacktestSummary> };
+  /** The app's strategy that runs the script (`strategy:<key>`): "Open in OpenTrader" adds it with the inputs. */
+  app_study: string | null;
+  /** When the files were last uploaded: their addresses carry it, so a reader never gets a cached older file. */
+  files_version?: number;
+};
+export type BacktestStockRow = { symbol: string; name: string; default: ByPeriod<BacktestStats | null>; optimized: ByPeriod<BacktestStats | null> };
+export type BacktestTrade = { side: "long" | "short"; entry_time: number; entry_price: number; exit_time: number | null; exit_price: number | null; qty: number; profit: number | null; ret: number | null };
+export type BacktestStock = {
+  symbol: string;
+  name: string;
+  interval: string;
+  bars: { t: number[]; o: number[]; h: number[]; l: number[]; c: number[] };
+  /** The stock's own split (60% of its bars). */
+  split: number;
+  default: { trades: BacktestTrade[]; metrics: ByPeriod<BacktestStats | null> };
+  optimized: { trades: BacktestTrade[]; metrics: ByPeriod<BacktestStats | null> };
+};
+
 /** A trader's settled ideas: how many, the share that hit the target, the average R; and the open ones. */
 export type TrackRecord = { resolved: number; hit_pct: number | null; avg_r: number | null; open: number };
 /** A track record with its counts behind it: the targets hit, the R summed. */
@@ -102,6 +172,7 @@ export type Post = {
   title: string;
   body: string;
   excerpt: string;
+  /** Thumbs up (a suggestion: its supporters) and down. */
   useful_count: number;
   flag_count: number;
   comment_count: number;
@@ -120,6 +191,8 @@ export type Post = {
   idea: Idea | null;
   /** A suggestion's status and issue (useful_count: its supporters). */
   suggestion?: Suggestion | null;
+  /** A backtest's summary (its files are on the server). */
+  backtest?: Backtest | null;
   /** A question's accepted reply. */
   answer_id: string | null;
   /** A post-mortem's idea. */
@@ -136,12 +209,17 @@ export type Comment = {
   parent_id: string | null;
   author: string | null;
   author_record: TrackRecord | null;
+  /** Posted by the automatic account (OpenTrader-bot). */
+  author_bot?: boolean;
   /** Written by the post's author. */
   by_op: boolean;
   kind: ReplyKind | null;
   body: string;
+  /** Thumbs up and down. */
   useful_count: number;
+  flag_count: number;
   my_useful: boolean;
+  my_down: boolean;
   created_at: number;
   edited_at: number | null;
   deleted: boolean;
@@ -165,9 +243,12 @@ export type PostList = { posts: Post[]; next_offset: number | null };
 export type Snapshot = { id: string; symbol: string; interval: string; created_at: number };
 
 export type Me = {
-  user: { name: string; role: string; created_at: number; banned_until: number | null; ban_reason: string | null; post_checked: boolean; bio: string };
+  /** id: the account's own, for what the app keeps per account (account sync). */
+  user: { id: string; name: string; role: string; created_at: number; banned_until: number | null; ban_reason: string | null; post_checked: boolean; bio: string };
   moderates: string[] | "all";
   follows: CommunityRef[];
+  /** An administrator's: the address that gets an e-mail for each member's post and reply, or null (off). */
+  mail_alerts?: string | null;
 };
 
 export type Sort = "useful" | "new";
@@ -190,7 +271,7 @@ export type Quote = { last: number; change: number | null; change_pct: number | 
 /** The company behind a ticker. */
 export type TickerReference = { name: string; exchange: string; sector: string; type: string };
 export type TickerView = {
-  community: { id: string; title: string; post_count: number; followed: boolean };
+  community: { id: string; title: string; post_count: number; followed: boolean; belled: boolean };
   ticker: string;
   reference: TickerReference | null;
   quote: Quote | null;
@@ -220,7 +301,8 @@ export type Profile = {
   curve: { at: number; r: number; result: number }[];
   outcomes: { target: number; stopped: number; expired: number };
   counts: Partial<Record<PostType | "replies", number>>;
-  reasons: { reason: Reason; n: number }[];
+  /** Readers' thumbs on the member's posts. */
+  thumbs: { up: number; down: number };
   by_direction: (RecordTotals & { direction: Direction })[];
   tickers: { ticker: string; n: number }[];
   watching: boolean;
@@ -260,6 +342,8 @@ export type Notice = {
   created_at: number;
   read_at: number | null;
   post_title: string | null;
+  /** Where the post is (a new post's notice). */
+  community_title: string | null;
 };
 
 /** A line of a community's public moderation log. */

@@ -11,16 +11,18 @@
 use crate::data::gateway;
 use crate::data::interval::BarUnit;
 use crate::data::provider::{entitlements, Provider};
-use crate::data::market_rest::DayMemo;
+use crate::data::market_rest::split_day;
 use crate::data::symbol::Symbol;
 use crate::data::calendar::SessionCalendar;
 use crate::data::types::Candle;
 use crate::error::{Error, Result};
+use crate::memo::Memo;
 use chrono::{Duration, NaiveDate};
 use std::sync::Arc;
 
 mod adjustments;
 mod archive_join;
+mod closed;
 mod listing;
 mod span;
 mod symbol_chain;
@@ -35,10 +37,11 @@ use symbol_chain::chained_aggs;
 /// re-displays instantly instead of re-reading ~1254 per-day cache files from
 /// disk. Keyed by (full symbol, days); rebuilt once per UTC day so new
 /// closed bars and today's bar are picked up — today's still-forming bar is
-/// corrected live by the poller, so a slightly stale snapshot here is harmless.
+/// corrected live by the poller, so a slightly stale snapshot here is harmless —
+/// and when the day's splits enter the prices (`split_day`).
 /// The series is split-adjusted; the dividend adjustment is applied on a copy.
 /// One series is up to 30 years of daily bars (a few hundred kilobytes).
-static DAILY_MEM: DayMemo<(String, u32), Vec<Candle>> = DayMemo::new(300);
+static DAILY_MEM: Memo<(String, u32), (NaiveDate, NaiveDate), Arc<Vec<Candle>>> = Memo::large(300);
 
 /// Daily sessions the dividend factors are computed from: the window of the
 /// daily chart, so the series is the memoised one.
@@ -49,6 +52,7 @@ pub(crate) const DIVIDEND_BASIS_DAYS: u32 = 7560;
 pub async fn clear_cache() -> Result<()> {
     DAILY_MEM.clear();
     crate::data::daily_archive::clear_memo();
+    crate::data::listings::clear_memo();
     crate::data::market_rest::clear_market_data_cache().await
 }
 
@@ -87,6 +91,12 @@ async fn economic_bars(sym: &Symbol) -> Result<Vec<Candle>> {
         .collect())
 }
 
+/// A symbol with daily bars only: an economic series, a closed listing
+/// (history/closed.rs).
+fn daily_only(sym: &Symbol) -> bool {
+    economic(sym) || sym.closed().is_some()
+}
+
 /// The error of an intraday request on a symbol with daily or coarser data.
 pub const DAILY_ONLY: &str = "Intervals less than D are not supported for this symbol";
 
@@ -117,7 +127,8 @@ async fn daily_series_read(
     let to = cal.window_end();
 
     // Instant path: same (ticker, days) already assembled today.
-    if let Some(series) = DAILY_MEM.get(&(sym.to_string(), days), |as_of| *as_of == to) {
+    let as_of = (to, split_day());
+    if let Some(series) = DAILY_MEM.get(&(sym.to_string(), days), |s| *s == as_of) {
         return Ok((series, false));
     }
 
@@ -133,7 +144,7 @@ async fn daily_series_read(
     }
     let bars = Arc::new(joined.bars);
     if joined.complete {
-        DAILY_MEM.insert((sym.to_string(), days), to, bars.clone());
+        DAILY_MEM.insert((sym.to_string(), days), as_of, bars.clone());
     }
     Ok((bars, joined.partial))
 }
@@ -176,6 +187,18 @@ pub async fn get_daily_history(
     if economic(&sym) {
         return Ok(History { bars: economic_bars(&sym).await?, partial: false });
     }
+    if sym.closed().is_some() {
+        // The whole listing at once (no scroll-back), without dividends (the
+        // symbol's dividend list is the current security's).
+        let key = (sym.to_string(), 0);
+        let as_of = (crate::data::trading_calendar::ny_today(), split_day());
+        if let Some(bars) = DAILY_MEM.get(&key, |s| *s == as_of) {
+            return Ok(History { bars: (*bars).clone(), partial: false });
+        }
+        let bars = closed::closed_daily(provider, &sym).await?;
+        DAILY_MEM.insert(key, as_of, Arc::new(bars.clone()));
+        return Ok(History { bars, partial: false });
+    }
     let cal = calendar_of(provider, &sym).await?;
     let (bars, partial) = daily_series_read(provider, &cal, &sym, days).await?;
     let bars = with_dividends(provider, &cal, &sym, (*bars).clone(), adjusted).await?;
@@ -195,13 +218,11 @@ pub async fn get_minute_history(
     adjusted: bool,
 ) -> Result<History> {
     let sym = Symbol::parse(&symbol);
-    if economic(&sym) {
+    if daily_only(&sym) {
         return Err(Error::invalid(DAILY_ONLY));
     }
     let cal = calendar_of(provider, &sym).await?;
-    let dates = cal.last_trading_days(days.max(1) as usize);
-    let to = cal.window_end();
-    let from = *dates.first().unwrap_or(&to);
+    let (from, to) = recent_window(&cal, cal.window_end(), days);
     let Some((from, to)) = clamp_to_floor(BarUnit::Minute, from, to).await else {
         return Err(no_data("minute", &sym, days));
     };
@@ -214,8 +235,8 @@ pub async fn get_minute_history(
     Ok(History { bars, partial })
 }
 
-/// Fetch second-granularity bars for `symbol` over the trailing `days`
-/// calendar days, bucketed to `mult`-second candles via the gateway's REST
+/// Fetch second-granularity bars for `symbol` over the last `days` trading
+/// days and today, bucketed to `mult`-second candles via the gateway's REST
 /// aggregates endpoint. Used for the sub-minute interval rows (1S / 5S /
 /// 10S / …) where no per-ticker flat file exists.
 pub async fn get_second_history(
@@ -226,14 +247,13 @@ pub async fn get_second_history(
     adjusted: bool,
 ) -> Result<History> {
     let sym = Symbol::parse(&symbol);
-    if economic(&sym) {
+    if daily_only(&sym) {
         return Err(Error::invalid(DAILY_ONLY));
     }
     let cal = calendar_of(provider, &sym).await?;
-    let to = cal.window_end();
-    // Pad the lookback by a day so a `days = 1` request still spans the
-    // most recent full session even before today's bars exist.
-    let from = to - Duration::days((days.max(1) as i64) + 1);
+    // Trading days, not calendar days: a 1S/5S chart opened before the first
+    // bars of a Monday or of the day after a holiday shows the last session.
+    let (from, to) = recent_window(&cal, cal.window_end(), days);
     let Some((from, to)) = clamp_to_floor(BarUnit::Second, from, to).await else {
         return Ok(History { bars: Vec::new(), partial: false });
     };
@@ -255,7 +275,7 @@ pub async fn get_second_history_tail(
     adjusted: bool,
 ) -> Result<Vec<Candle>> {
     let sym = Symbol::parse(&symbol);
-    if economic(&sym) {
+    if daily_only(&sym) {
         return Ok(Vec::new());
     }
     let bars = provider.second_tail(&sym, mult, since_sec, true).await?;
@@ -286,6 +306,14 @@ fn aggregates_before_window(cal: &SessionCalendar, to: NaiveDate, span_days: u32
     (from, to)
 }
 
+/// The dates of a recent intraday window ending on `end` (today): the last
+/// `days` trading days before it, and `end` itself (its bars so far). Weekends
+/// and holidays are jumped, so the window always holds `days` past sessions.
+fn recent_window(cal: &SessionCalendar, end: NaiveDate, days: u32) -> (NaiveDate, NaiveDate) {
+    let from = *cal.trading_days_before(end - Duration::days(1), days.max(1) as usize).first().unwrap_or(&end);
+    (from, end)
+}
+
 /// Scroll-back pager for the REST-sourced frames (seconds + minutes): one older
 /// window of `mult`-`timespan` bars strictly before `before_sec` (the time, in
 /// seconds, of the chart's oldest loaded bar). `span_days` sizes the window (in
@@ -311,7 +339,7 @@ pub async fn get_aggregates_before(
         BarUnit::Day => return Err(Error::invalid("unsupported timespan for aggregates-before: day")),
     };
     let sym = Symbol::parse(&symbol);
-    if economic(&sym) {
+    if daily_only(&sym) {
         return Ok(Vec::new());
     }
     let cal = calendar_of(provider, &sym).await?;
@@ -335,6 +363,46 @@ pub async fn get_aggregates_before(
     with_dividends(provider, &cal, &sym, bars, adjusted).await
 }
 
+/// What is left of a scroll-back window answered in part: the `before_sec` and
+/// `span_days` of the next call of [`get_aggregates_before`].
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Rest {
+    pub before_sec: i64,
+    pub span_days: u32,
+}
+
+/// The window of `span_days` before `before_sec`, when only its newest `days`
+/// are asked for (the web server bounds one answer): what is left of it. None
+/// when they reach the start of the history.
+pub async fn rest_of_window(
+    provider: &Provider,
+    symbol: &str,
+    timespan: BarUnit,
+    before_sec: f64,
+    span_days: u32,
+    days: u32,
+) -> Result<Option<Rest>> {
+    let sym = Symbol::parse(symbol);
+    if daily_only(&sym) {
+        return Ok(None);
+    }
+    let cal = calendar_of(provider, &sym).await?;
+    let floor = entitlements::history_floor(if timespan == BarUnit::Second { BarUnit::Second } else { BarUnit::Minute }).await;
+    Ok(rest_after(&cal, floor, before_sec, span_days, days))
+}
+
+fn rest_after(cal: &SessionCalendar, floor: Option<NaiveDate>, before_sec: f64, span_days: u32, days: u32) -> Option<Rest> {
+    // The dates of the answer (see `aggregates_before_window`): the one it ends on and `days` sessions.
+    let to = cal.date_of(before_sec as i64 - 1)?;
+    let dates = cal.trading_days_before(to, days as usize + 1);
+    let first = *dates.first()?;
+    if dates.len() <= days as usize || floor.is_some_and(|f| first <= f) {
+        return None;
+    }
+    // The next call counts the session it ends on too.
+    Some(Rest { before_sec: cal.midnight(first)?, span_days: span_days.saturating_sub(days + 1).max(1) })
+}
+
 /// Scroll-back pager for the daily family (1D/1W/1M): older daily candles
 /// strictly before `before_sec`, from the same REST daily source as the initial
 /// load (so 1W/1M re-aggregate against a single consistent source). The frontend
@@ -350,7 +418,7 @@ pub async fn get_daily_history_before(
 ) -> Result<Vec<Candle>> {
     let sym = Symbol::parse(&symbol);
     // An economic series is loaded whole.
-    if economic(&sym) {
+    if daily_only(&sym) {
         return Ok(Vec::new());
     }
     let cal = calendar_of(provider, &sym).await?;

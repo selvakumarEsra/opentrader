@@ -32,7 +32,7 @@ Secrets are kept in OpenTrader's settings on this computer and shown masked.
   `/v2/charts/historical`, asked only for what the store is missing, paced to 4 requests a second. Resolutions
   `1, 5, 15, 60, 1D`; the app builds the others.
 - **Live** (`src/feed.rs`): Dhan's market feed (binary, little-endian) in full mode, up to 100 instruments a
-  message; ticks become live prices and stored 1-minute bars. A disconnect for an expired token (807) makes a new one.
+  message; ticks become live prices (with the depth's best bid and ask) and stored 1-minute bars. A disconnect for an expired token (807) makes a new one.
 - **Store**: SQLite in the cache folder `opentrader-dhan` (`OPENTRADER_DHAN_CACHE`), in the compact layout of
   `specs/compact-bar-store.md`, or ClickHouse tables `dhan_bars` / `dhan_covered`.
 

@@ -406,7 +406,10 @@ string ModifyGroup(CJ *p, const ulong ticket, string &error)
       total += mLots[i];
      }
    double size = ContractSize(t);
-   if(JHasNum(p, "qty") && MathAbs(JNum(p, "qty") - total * size) > size * SymbolInfoDouble(t, SYMBOL_VOLUME_STEP) / 2)
+   // A plain order's quantity comes whole, its filled part included (BrokerModify); a group is listed by what its parts
+   // have left.
+   double whole = JHasNum(p, "filledQty") && !IsOt(magic) && OrderSelect(members[0]) ? OrderGetDouble(ORDER_VOLUME_INITIAL) : total;
+   if(JHasNum(p, "qty") && MathAbs(JNum(p, "qty") - whole * size) > size * SymbolInfoDouble(t, SYMBOL_VOLUME_STEP) / 2)
      {
       error = "MetaTrader 5 cannot change an order's quantity: cancel it and place a new one";
       return "";
@@ -826,6 +829,9 @@ void Notice(const string level, const string message)
    Print("OpenTrader: ", message);
    if(g_ready)
       Notify("broker.notice", "{\"level\":" + JQ(level) + ",\"message\":" + JQ(message) + "}");
+   // An exit level is missing: the position is less protected than the user thinks.
+   if(level == "error")
+      Toast(level, message, true);
   }
 
 //--- The position's levels in broker.state: id = the level's magic number, which stays when its legs are sent again.

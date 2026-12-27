@@ -107,6 +107,11 @@ pub fn file_name(ticker: &str) -> String {
             _ => s.push_str(&format!("~{:x}", ch as u32)),
         }
     }
+    // A company whose per-session folder was shared with another one's preferred share (market_rest/cache.rs
+    // ONCE_SHARED): its series may have been seeded with the other's sessions, so it is built again once.
+    if super::cache::ONCE_SHARED.contains(&s.as_str()) {
+        s.push_str("_2");
+    }
     s
 }
 
@@ -127,8 +132,9 @@ pub fn write_later(path: PathBuf, s: Series) {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, encode(&s)).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        let bytes = encode(&s);
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            super::disk::written(bytes.len());
         }
     });
 }
@@ -362,5 +368,33 @@ mod tests {
         assert_ne!(file_name("BACpB"), file_name("BACPB"));
         assert_eq!(file_name("BRK.B"), "BRK.B");
         assert_eq!(file_name("X/Y"), "X~2fY");
+        // Seeded from a folder shared with a preferred share: a new name, read again once.
+        assert_eq!(file_name("TPC"), "TPC_2");
+        assert_eq!(file_name("TpC"), "T_PC");
+    }
+
+    /// specs/upstream-sync.md REQ-UPS-009.A2, A3: a series file of a company that shared its per-session folder with a
+    /// preferred share (TPC), written before the merge, is not served after it, and its next file is; another stock's
+    /// (AAPL) still is.
+    #[tokio::test]
+    async fn a_series_seeded_from_a_shared_folder_is_loaded_again_once() {
+        let root = std::env::temp_dir().join(format!("opentrader-series-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (lc, s) = (d(2026, 12, 11), Series { from: d(2026, 1, 2), to: d(2026, 12, 11), bars: bars(3) });
+        let before = |ticker: &str| root.join(CACHE_DIR).join(ticker).join("none").join("day1.ots");
+        for t in ["TPC", "AAPL"] {
+            std::fs::create_dir_all(before(t).parent().unwrap()).unwrap();
+            std::fs::write(before(t), encode(&s)).unwrap();
+        }
+        let tpc = path(&root, "TPC", "none", "day", 1);
+        assert_ne!(tpc, before("TPC"));
+        assert_eq!(plan(read(&tpc).await.as_ref(), d(2026, 1, 2), lc), Plan::Miss, "TPC downloads its range");
+        std::fs::create_dir_all(tpc.parent().unwrap()).unwrap();
+        std::fs::write(&tpc, encode(&s)).unwrap();
+        assert_eq!(plan(read(&tpc).await.as_ref(), d(2026, 1, 2), lc), Plan::Serve, "the second load is served");
+        let aapl = path(&root, "AAPL", "none", "day", 1);
+        assert_eq!(aapl, before("AAPL"));
+        assert_eq!(plan(read(&aapl).await.as_ref(), d(2026, 1, 2), lc), Plan::Serve, "AAPL keeps its series");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

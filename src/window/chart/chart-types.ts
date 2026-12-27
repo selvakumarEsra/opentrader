@@ -18,9 +18,9 @@
  *   • volCandles   — candle BODY WIDTH follows the volume weight (volume-widths.ts).
  *   • hlcArea      — high/low/close lines + two band fills.
  *   • hilo         — high→low body + value labels.
- *   • volFootprint — per-bar buy/sell cells need 1-minute sub-bars; ChartView
- *                    passes them via setDataForType's `extras` (intraday only;
- *                    bars without sub-data render as plain candles).
+ *   • volFootprint — footprint-view.ts; its intrabar data comes through
+ *                    setDataForType's `extras` (bars without it are plain
+ *                    candles).
  */
 import { BaselineLines } from "./baseline-lines";
 import {
@@ -38,18 +38,19 @@ import {
   type ISeriesMarkersPluginApi,
   type Time,
 } from "lightweight-charts";
+import type { ChartContext } from "oakscriptjs/script";
 import type { ChartTokens } from "./chart-tokens";
 import * as kv from "../../data/kv";
+import { reportUnorderedBars } from "../../data/error-reports";
 import type { CandleStyleS } from "../header/chart-settings";
+import { FootprintPaneView, type FootprintSource } from "./footprint-view";
 import {
-  FootprintPaneView,
   HiLoPaneView,
   HlcAreaPaneView,
   KagiPaneView,
   PnfPaneView,
   ProfilePaneView,
   VolCandlePaneView,
-  toFootprint,
   toHiLo,
   toHlcArea,
   toProfile,
@@ -90,6 +91,15 @@ export type ChartTypeId =
   | "column" | "hilo"
   | "volFootprint" | "tpo" | "svp"
   | "ha" | "renko" | "pb" | "kagi" | "pnf" | "range";
+
+/** The chart types scripts tell apart (`chart.is_renko`...); every other one is standard. */
+export type ScriptChartType = NonNullable<ChartContext["chartType"]>;
+const SCRIPT_CHART_TYPES: Partial<Record<ChartTypeId, ScriptChartType>> = {
+  ha: "heikinashi", renko: "renko", pb: "linebreak", kagi: "kagi", pnf: "pnf", range: "range",
+};
+export function scriptChartType(type: ChartTypeId): ScriptChartType {
+  return SCRIPT_CHART_TYPES[type] ?? "standard";
+}
 
 export const DEFAULT_CHART_TYPE: ChartTypeId = "candle";
 
@@ -325,8 +335,12 @@ export function createSeriesForType(
       return addCustom(new ProfilePaneView(tokens, "svp"), { priceLineVisible: true });
     case "tpo":
       return addCustom(new ProfilePaneView(tokens, "tpo"), { priceLineVisible: true });
-    case "volFootprint":
-      return addCustom(new FootprintPaneView(tokens), { priceLineVisible: true });
+    case "volFootprint": {
+      const view = new FootprintPaneView(tokens);
+      const series = addCustom(view, { priceLineVisible: true });
+      footprintViews.set(series, view);
+      return series;
+    }
     case "volCandles":
       return addCustom(new VolCandlePaneView(tokens), {
         priceLineVisible: true,
@@ -374,6 +388,12 @@ export function createSeriesForType(
   }
 }
 
+/** The footprint view of each footprint series. */
+const footprintViews = new WeakMap<object, FootprintPaneView>();
+export function footprintViewOf(series: AnySeries | null | undefined): FootprintPaneView | null {
+  return series ? footprintViews.get(series) ?? null : null;
+}
+
 /** A price-based type's items as bars (synthetic time, OHLC, volume) and
  *  the real time of each: the studies run on them and the time axis shows the
  *  real times (reference app). Kept per series by setDataForType. */
@@ -391,15 +411,50 @@ function keepTransformBars(series: AnySeries, items: { time: Time; open: number;
   transformBarsBySeries.set(series, { bars, realTime });
 }
 
+/** Where a chart's bars are shown, told with a report of bars out of time order. */
+export type BarsContext = { interval: string; replay: boolean; sliced: boolean };
+
+/** Bars in ascending time order, one per time (the last one kept). The chart library checks the order only in its
+ *  development build: bars out of order make it throw "Value is null" at paint. Reported once per chart type, with
+ *  where the order broke, so their source can be found. */
+export function barsInTimeOrder(raw: OHLC[], type: string, context?: BarsContext): OHLC[] {
+  for (let i = 1; i < raw.length; i++) {
+    if ((raw[i].time as number) > (raw[i - 1].time as number)) continue;
+    const byTime = new Map<number, OHLC>();
+    for (const b of raw) byTime.set(b.time as number, b);
+    const ordered = [...byTime.values()].sort((a, b) => (a.time as number) - (b.time as number));
+    reportUnorderedBars(type, { points: raw.length, dropped: raw.length - ordered.length, index: i, time: raw[i].time as number, previous: raw[i - 1].time as number }, context);
+    return ordered;
+  }
+  return raw;
+}
+
+/** Time of the newest bar each series was given (its data, then live updates). */
+const lastTimeBySeries = new WeakMap<object, number>();
+/** Time of the newest bar `series` holds, undefined before its first data. A live update older than it makes the
+ *  chart throw "Cannot update oldest data": the bars given were put in order (barsInTimeOrder) while the caller's
+ *  list was not. */
+export function seriesLastTime(series: AnySeries): number | undefined {
+  return lastTimeBySeries.get(series);
+}
+/** A live update gave `series` a bar at `time`. */
+export function noteSeriesUpdate(series: AnySeries, time: number): void {
+  const last = lastTimeBySeries.get(series);
+  if (last === undefined || time > last) lastTimeBySeries.set(series, time);
+}
+
 /** Series data for a chart type. `lastForming`: the newest bar is still
  *  forming (drives projection bars of the price-based types). */
 export function setDataForType(
   series: AnySeries,
   type: ChartTypeId,
-  raw: OHLC[],
+  bars: OHLC[],
   tokens: ChartTokens,
-  extras?: { subMinute?: OHLC[]; lastForming?: boolean; sessions?: SymbolSessions | null },
+  extras?: { footprint?: FootprintSource; lastForming?: boolean; sessions?: SymbolSessions | null; context?: BarsContext },
 ): void {
+  const raw = barsInTimeOrder(bars, type, extras?.context);
+  if (raw.length > 0) lastTimeBySeries.set(series, raw[raw.length - 1].time as number);
+  else lastTimeBySeries.delete(series);
   const st = tokens.styles;
   const forming = !!extras?.lastForming;
   const custom = series as ISeriesApi<"Custom">;
@@ -426,9 +481,11 @@ export function setDataForType(
     case "tpo":
       custom.setData(toProfile(raw, type, st.svp, extras?.sessions ?? null));
       return;
-    case "volFootprint":
-      custom.setData(toFootprint(raw, extras?.subMinute));
+    case "volFootprint": {
+      const view = footprintViews.get(series);
+      if (view) custom.setData(view.build(raw, extras?.footprint, tokens));
       return;
+    }
     case "hlcArea":
       custom.setData(toHlcArea(raw));
       return;

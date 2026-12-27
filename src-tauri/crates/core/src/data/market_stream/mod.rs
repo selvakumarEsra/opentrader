@@ -20,6 +20,10 @@
  *     on reconnect we replay it.
  *   • A clean session-end (rx closed = app shutting down) returns the
  *     task. A graceful WS close resets the backoff.
+ *   • A connection lost without a close (sleep, another network) is noticed
+ *     by its silence: the session pings, and a peer that answered before and
+ *     says nothing any more is gone (see `Mode::silence`). A quiet market is
+ *     no silence, the pings are answered.
  *
  * Real-time tier (#252): with a pass (`data::pass`, a subscribed account)
  * the session connects to `/market/v1/stream/rt` with the pass instead of the
@@ -53,6 +57,7 @@
  */
 use crate::data::gateway::{self, STREAM_RT_URL, STREAM_URL};
 use crate::data::pass;
+use crate::data::symbol::could_be_ticker;
 use crate::host::Event;
 use crate::data::provider::capabilities::StreamCaps;
 use crate::data::provider::entitlements;
@@ -66,18 +71,30 @@ use tokio::time::{sleep_until, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
 mod events;
+pub mod hub;
 mod subscriptions;
 
-pub use events::{ChartAggregate, MarketTier, SecondAggregate, TradeTick};
+pub use events::{ChartAggregate, ChartQuote, LiveTicks, MarketTier, SecondAggregate, Tick, TradeTick};
 use events::handle_text;
 pub use subscriptions::{ticker_of, SubscribeMsg, SubscriptionState};
 
 /// Longest wait for the subscribe replies during `probe_channels`.
 const PROBE_REPLY_WAIT: Duration = Duration::from_secs(6);
+/// Longest wait for the connection (longer than the proxy's own wait).
+const CONNECT_WAIT: Duration = Duration::from_secs(20);
 /// Longest wait for the auth answer.
 const AUTH_WAIT: Duration = Duration::from_secs(10);
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Every trade of a symbol, for tick charts (real-time only).
+const TICKS: &str = "ticks:";
+/// The bid and ask of a charted symbol (real-time only) or of a level 1 symbol.
+const QUOTES: &str = "quote:";
+/// Level 1 a delayed session asks for: the gateway serves it no more quote and tick channels than these.
+const DELAYED_QUOTES: usize = 100;
+const DELAYED_TICKS: usize = 20;
+/// Channels a real-time session asks for: under the gateway's 500.
+const MAX_CHANNELS: usize = 490;
 /// Re-check this often while the build has no gateway token. A local read.
 const NO_KEY_RETRY: Duration = Duration::from_secs(2);
 
@@ -96,6 +113,10 @@ struct Mode {
     gate: Option<fn(&StreamCaps) -> bool>,
     /// Hold the connection only while something is subscribed.
     lazy: bool,
+    /// A ping goes out this often.
+    ping_every: Duration,
+    /// The session ends when nothing came for this long, an answer to a ping included.
+    silence: Duration,
 }
 
 fn wants_second_bars(s: &StreamCaps) -> bool {
@@ -105,7 +126,13 @@ fn wants_second_bars(s: &StreamCaps) -> bool {
 /// 1-second bars for charted symbols: the live source of the seconds charts,
 /// running next to the REST poller (which keeps the watchlist quotes and the
 /// minute / day bars).
-const SECOND_BARS: Mode = Mode { chart: "bar1s:", gate: Some(wants_second_bars), lazy: true };
+const SECOND_BARS: Mode = Mode {
+    chart: "bar1s:",
+    gate: Some(wants_second_bars),
+    lazy: true,
+    ping_every: Duration::from_secs(20),
+    silence: Duration::from_secs(50),
+};
 
 /// The second-bars stream task. Connects only when the probed entitlements
 /// allow the `bar1s` channel and a chart is open; otherwise it stays idle and
@@ -140,16 +167,29 @@ fn spawn_mode(app: HostRef, mode: Mode) -> WsHandle {
     WsHandle { tx }
 }
 
-/// Something for this mode to subscribe to: an open chart.
-fn has_work(state: &SubscriptionState) -> bool {
-    !state.chart_symbols().is_empty()
+/// What a delayed session may carry, per the entitlement probe: the charts' bars, and level 1 (the quotes and the
+/// ticks of the Scalping Desk's symbols, 15 minutes late like the rest).
+#[derive(Clone, Copy, PartialEq)]
+struct Caps {
+    bars: bool,
+    level1: bool,
+}
+
+fn caps_of(mode: Mode, ent: &entitlements::State) -> Caps {
+    Caps { bars: mode.gate.is_none_or(|g| ent.stream_allows(g)), level1: ent.stream_allows(|s| s.quotes) }
+}
+
+/// Something for a delayed session to subscribe to: an open chart, a level 1 window.
+fn has_work(state: &SubscriptionState, caps: Caps) -> bool {
+    (caps.bars && !state.chart_symbols().is_empty()) || (caps.level1 && state.has_level1())
 }
 
 /// Entitled (per the probe) and, for a lazy mode, something to subscribe to.
 /// A subscriber connects at once, before any probe: its session is what
 /// gives the account's REST calls real-time answers (gateway#19).
 fn may_connect(mode: Mode, ent: &entitlements::State, state: &SubscriptionState, realtime: bool) -> bool {
-    realtime || (mode.gate.is_none_or(|g| ent.stream_allows(g)) && (!mode.lazy || has_work(state)))
+    let caps = caps_of(mode, ent);
+    realtime || if mode.lazy { has_work(state, caps) } else { caps.bars }
 }
 
 /// The route of the next session: real-time with the pass when there is one,
@@ -301,9 +341,47 @@ enum SessionExit {
     Idle,
 }
 
-/// Channel list "<prefix><TICKER>" for a ticker set.
-fn channels(prefix: &str, syms: &HashSet<String>) -> Vec<String> {
-    syms.iter().map(|s| format!("{prefix}{s}")).collect()
+/// The channels of a session: the bars of the charted symbols; on a real-time one the ticks of the tick charts, the
+/// charts' quotes and the level 1 symbols' quotes up to MAX_CHANNELS. A delayed one carries what `caps` allows: the
+/// bars, and the quotes and ticks of level 1 (the same list gives the same channels). (Upstream's real-time trades of
+/// the charts, watchlists and level 1 come with its paid tier, which the fork does not take.)
+fn desired(state: &SubscriptionState, mode: Mode, realtime: bool, caps: Caps) -> HashSet<String> {
+    let charts = state.chart_tickers();
+    let sorted = |set: HashSet<String>| {
+        let mut list: Vec<String> = set.into_iter().filter(|t| could_be_ticker(t)).collect();
+        list.sort();
+        list
+    };
+    let level1 = sorted(state.level1_tickers());
+    let mut out: HashSet<String> = HashSet::new();
+    if realtime || caps.bars {
+        out.extend(charts.iter().map(|t| format!("{}{t}", mode.chart)));
+    }
+    if realtime {
+        out.extend(state.tick_tickers().into_iter().filter(|t| could_be_ticker(t)).map(|t| format!("{TICKS}{t}")));
+        out.extend(charts.iter().filter(|t| could_be_ticker(t)).map(|t| format!("{QUOTES}{t}")));
+        for t in &level1 {
+            if out.len() >= MAX_CHANNELS {
+                break;
+            }
+            out.insert(format!("{QUOTES}{t}"));
+        }
+    } else if caps.level1 {
+        out.extend(sorted(state.tick_tickers()).into_iter().take(DELAYED_TICKS).map(|t| format!("{TICKS}{t}")));
+        out.extend(level1.iter().take(DELAYED_QUOTES).map(|t| format!("{QUOTES}{t}")));
+    }
+    out
+}
+
+/// Subscribe and unsubscribe what changed between two channel sets.
+async fn send_changes<W>(write: &mut W, prev: &HashSet<String>, next: &HashSet<String>) -> Result<()>
+where
+    W: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let drops: Vec<String> = prev.difference(next).cloned().collect();
+    let adds: Vec<String> = next.difference(prev).cloned().collect();
+    send_op(write, "unsubscribe", &drops).await?;
+    send_op(write, "subscribe", &adds).await
 }
 
 use crate::net::{self, WsStream};
@@ -312,7 +390,10 @@ use crate::net::{self, WsStream};
 /// rides in a URL). A `probe` gets subscribe replies only and never takes the
 /// account's real-time session.
 async fn connect_authed(url: &str, token: &str, probe: bool) -> Result<WsStream> {
-    let mut ws = net::connect_ws(url).await.context("stream connect failed")?;
+    let mut ws = tokio::time::timeout(CONNECT_WAIT, net::connect_ws(url))
+        .await
+        .map_err(|_| anyhow!("stream: no connection after {} s", CONNECT_WAIT.as_secs()))?
+        .context("stream connect failed")?;
     let auth = if probe {
         serde_json::json!({ "op": "auth", "token": token, "probe": true })
     } else {
@@ -347,13 +428,19 @@ async fn run_session(
 
     // Replay desired subscription state. The frontend may have churned
     // the chart slots / watchlists while we were disconnected.
-    let replay = channels(mode.chart, &state.chart_tickers());
-    send_op(&mut write, "subscribe", &replay).await?;
+    let mut subscribed = desired(state, mode, route.realtime, caps_of(mode, &ent_rx.borrow()));
+    send_changes(&mut write, &HashSet::new(), &subscribed).await?;
 
     // The data messages wait here for the next flush (#261).
     let mut pending = events::Pending::new(app);
     let mut flush = tokio::time::interval(events::BAR_FLUSH);
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The first ping goes at once: once the peer answered one, its silence means a lost connection (one that never
+    // answers pings is not judged by them).
+    let mut ping = tokio::time::interval(mode.ping_every);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut answers = false;
+    let mut heard = Instant::now();
 
     // Main loop — diff incoming subscription updates against current
     // state and emit minimal sub/unsub messages; forward incoming data
@@ -361,20 +448,23 @@ async fn run_session(
     loop {
         tokio::select! {
             _ = flush.tick(), if !pending.is_empty() => pending.flush(),
+            _ = ping.tick() => write.send(Message::Ping(Vec::new())).await.context("stream send ping failed")?,
+            _ = sleep_until(heard + mode.silence), if answers => {
+                eprintln!("[market_stream] silent for {} s", mode.silence.as_secs());
+                return Ok(SessionExit::WsClosed);
+            }
             sub = rx.recv() => {
                 let Some(sub) = sub else { return Ok(SessionExit::ShuttingDown); };
                 // Diff the UNION view before/after applying — an owner update
                 // only touches the wire when it changes the merged set.
-                let prev = state.chart_tickers();
                 state.apply(sub);
-                if mode.lazy && !route.realtime && !has_work(state) {
+                let caps = caps_of(mode, &ent_rx.borrow());
+                if mode.lazy && !route.realtime && !has_work(state, caps) {
                     return Ok(SessionExit::Idle);
                 }
-                let next = state.chart_tickers();
-                let drops = channels(mode.chart, &prev.difference(&next).cloned().collect());
-                let adds = channels(mode.chart, &next.difference(&prev).cloned().collect());
-                send_op(&mut write, "unsubscribe", &drops).await?;
-                send_op(&mut write, "subscribe", &adds).await?;
+                let next = desired(state, mode, route.realtime, caps);
+                send_changes(&mut write, &subscribed, &next).await?;
+                subscribed = next;
             }
             // Connect again through the new proxy.
             _ = proxy_changes.changed() => return Ok(SessionExit::WsClosed),
@@ -398,15 +488,26 @@ async fn run_session(
                 if r.is_err() {
                     return Ok(SessionExit::ShuttingDown);
                 }
-                if let Some(gate) = mode.gate {
-                    if !ent_rx.borrow().stream_allows(gate) {
+                // A delayed session carries what the probe found (the bars, level 1); a real-time one keeps the
+                // fork's gate.
+                if route.realtime {
+                    if mode.gate.is_some_and(|g| !ent_rx.borrow().stream_allows(g)) {
                         return Ok(SessionExit::Idle);
                     }
+                } else {
+                    let caps = caps_of(mode, &ent_rx.borrow());
+                    if !(if mode.lazy { has_work(state, caps) } else { caps.bars }) {
+                        return Ok(SessionExit::Idle);
+                    }
+                    let next = desired(state, mode, false, caps);
+                    send_changes(&mut write, &subscribed, &next).await?;
+                    subscribed = next;
                 }
             }
             frame = read.next() => {
                 let Some(frame) = frame else { return Ok(SessionExit::WsClosed); };
                 let frame = frame.context("stream read error")?;
+                heard = Instant::now();
                 match frame {
                     Message::Text(txt) => {
                         if let Some(reason) = tier_exit(&txt) {
@@ -423,6 +524,7 @@ async fn run_session(
                         handle_text(&mut pending, state, &txt)
                     }
                     Message::Close(_) => return Ok(SessionExit::WsClosed),
+                    Message::Pong(_) => answers = true,
                     _ => {}
                 }
             }
@@ -490,6 +592,9 @@ async fn wait_for_auth(ws: &mut WsStream) -> Result<()> {
         let frame = frame.context("stream closed before auth")?;
         let Message::Text(txt) = frame else { continue };
         for m in messages(&txt) {
+            if let Some(ms) = m.get("serverTime").and_then(|v| v.as_f64()) {
+                crate::clock::observe(ms, crate::clock::Source::Gateway);
+            }
             match field(&m, "type") {
                 Some("status") if field(&m, "status") == Some("authenticated") => return Ok(()),
                 Some("error") => return Err(AuthRefused(error_text(&m)).into()),
@@ -595,6 +700,44 @@ mod gate_tests {
         assert!(!may_connect(SECOND_BARS, &ent(caps(true)), &w, false));
     }
 
+    const BARS: Caps = Caps { bars: true, level1: false };
+
+    #[test]
+    fn a_real_time_session_streams_the_ticks_of_the_tick_charts() {
+        let mut state = SubscriptionState::default();
+        state.apply(SubscribeMsg::SetChart { owner: "main:0".into(), symbol: Some("NASDAQ:AAPL".into()) });
+        state.apply(SubscribeMsg::SetTicks { owner: "main:0".into(), symbol: Some("NASDAQ:AAPL".into()) });
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        assert_eq!(desired(&state, SECOND_BARS, false, BARS), set(&["bar1s:AAPL"]), "no ticks on a delayed stream without level 1");
+        assert_eq!(desired(&state, SECOND_BARS, false, Caps { bars: true, level1: true }), set(&["bar1s:AAPL", "ticks:AAPL"]));
+        assert_eq!(desired(&state, SECOND_BARS, true, BARS), set(&["bar1s:AAPL", "ticks:AAPL", "quote:AAPL"]));
+    }
+
+    #[test]
+    fn level_1_symbols_stream_their_quotes_on_both_tiers() {
+        let mut state = SubscriptionState::default();
+        state.apply(SubscribeMsg::SetLevel1 { owner: "main:desk".into(), symbols: vec!["NASDAQ:AAPL".into(), "NYSE:IBM".into()] });
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        // Real-time: the quotes (no trades: the fork takes no paid tier).
+        assert_eq!(desired(&state, SECOND_BARS, true, BARS), set(&["quote:AAPL", "quote:IBM"]));
+        // Delayed: the quotes when the stream serves them, nothing when it does not.
+        let level1 = Caps { bars: false, level1: true };
+        assert_eq!(desired(&state, SECOND_BARS, false, level1), set(&["quote:AAPL", "quote:IBM"]));
+        assert!(desired(&state, SECOND_BARS, false, BARS).is_empty());
+        assert!(has_work(&state, level1) && !has_work(&state, BARS), "level 1 alone opens a delayed session that serves it");
+        // No more than the gateway serves a delayed session.
+        let many: Vec<String> = (0..300).map(|i| format!("NYSE:A{i}X")).collect();
+        state.apply(SubscribeMsg::SetLevel1 { owner: "main:desk".into(), symbols: many });
+        assert_eq!(desired(&state, SECOND_BARS, false, level1).len(), DELAYED_QUOTES);
+        // Real-time: the charts' channels come before level 1's.
+        let many: Vec<String> = (0..1000).map(|i| format!("NYSE:A{i}X")).collect();
+        state.apply(SubscribeMsg::SetLevel1 { owner: "main:desk".into(), symbols: many });
+        state.apply(SubscribeMsg::SetChart { owner: "main:0".into(), symbol: Some("NASDAQ:ZM".into()) });
+        let d = desired(&state, SECOND_BARS, true, BARS);
+        assert_eq!(d.len(), MAX_CHANNELS);
+        assert!(d.contains("quote:ZM") && d.contains("bar1s:ZM") && d.contains("quote:A0X"));
+    }
+
     #[test]
     fn tier_exit_reads_the_gateway_reasons() {
         assert_eq!(tier_exit(r#"[{"type":"status","status":"downgraded","reason":"revoked"}]"#).as_deref(), Some("revoked"));
@@ -617,9 +760,73 @@ mod gate_tests {
     #[tokio::test]
     #[ignore = "hits the gateway stream; run explicitly"]
     async fn live_stream_probe() {
-        let chans: Vec<String> = ["bar1m:AAPL", "bar1s:AAPL", "trade:AAPL", "quote:AAPL"].map(String::from).to_vec();
+        // No TRADES channel (REQ-UPS-015).
+        let chans: Vec<String> = ["bar1m:AAPL", "bar1s:AAPL", "quote:AAPL"].map(String::from).to_vec();
         let granted = probe_channels(&chans).await.expect("probe");
         eprintln!("granted: {granted:?}");
-        assert_eq!(granted.len(), 4);
+        assert_eq!(granted.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod silence_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    struct NoHost;
+    impl crate::host::Host for NoHost {
+        fn emit_value(&self, _: &'static str, _: serde_json::Value) {}
+    }
+
+    /// A stream that accepts the auth, then answers pings for `reads` (tungstenite answers them while it is read) and
+    /// goes on holding the socket without a word, as a connection cut without a close.
+    async fn stream(reads: Duration) -> &'static str {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let _auth = ws.next().await;
+            ws.send(Message::Text(r#"[{"type":"status","status":"authenticated"}]"#.into())).await.unwrap();
+            if !reads.is_zero() {
+                let _ = tokio::time::timeout(reads, async { while ws.next().await.is_some() {} }).await;
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        Box::leak(url.into_boxed_str())
+    }
+
+    /// How a session on `url` ended within `wait`; `None`: it still runs.
+    async fn session(url: &'static str, wait: Duration) -> Option<Result<SessionExit>> {
+        let _turn = crate::net::tests::PROXY_IN_USE.lock().await;
+        let mode = Mode { ping_every: Duration::from_millis(50), silence: Duration::from_millis(400), ..SECOND_BARS };
+        let route = Route { url, credential: "t".into(), realtime: false };
+        let app: HostRef = std::sync::Arc::new(NoHost);
+        let (_tx, mut rx) = mpsc::channel(1);
+        let (_ent, mut ent_rx) = tokio::sync::watch::channel(entitlements::State::default());
+        let (_pass, mut pass_rx) = tokio::sync::watch::channel(pass::State::default());
+        let mut state = SubscriptionState::default();
+        tokio::time::timeout(wait, run_session(&app, &route, &mut rx, &mut state, mode, &mut ent_rx, &mut pass_rx)).await.ok()
+    }
+
+    #[tokio::test]
+    async fn a_connection_lost_without_a_close_ends_the_session() {
+        let url = stream(Duration::from_millis(200)).await;
+        let end = session(url, Duration::from_secs(5)).await;
+        assert!(matches!(end, Some(Ok(SessionExit::WsClosed))), "the dead connection is still held");
+    }
+
+    /// Night, weekend: no data at all, the pings are answered.
+    #[tokio::test]
+    async fn a_quiet_market_keeps_the_session() {
+        let url = stream(Duration::from_secs(60)).await;
+        assert!(session(url, Duration::from_millis(1500)).await.is_none());
+    }
+
+    /// A peer that never answered a ping is not judged by them.
+    #[tokio::test]
+    async fn a_stream_that_answers_no_ping_is_kept() {
+        let url = stream(Duration::ZERO).await;
+        assert!(session(url, Duration::from_millis(1500)).await.is_none());
     }
 }

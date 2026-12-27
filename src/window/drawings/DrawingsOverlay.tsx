@@ -203,13 +203,16 @@ export function DrawingsOverlay(props: OverlayProps) {
     return undefined;
   }
 
-  // While a tool is armed the overlay captures the whole pane (to receive
-  // placement clicks), which otherwise swallows wheel scroll/zoom. Forward the
-  // wheel to the chart element beneath so it stays scrollable/zoomable while
-  // armed — clicks still place points. No-op when not armed (the
-  // overlay is pointer-events:none then and the chart gets the wheel directly).
+  const capturesPointer = () => !!armedSpec() || !!regionTool() || cmode() === "eraser";
+
+  // While a drawing tool, Measure, Zoom in or the eraser is armed the overlay
+  // captures the whole pane (to receive the clicks), which otherwise swallows
+  // wheel scroll/zoom. Forward the wheel to the chart element beneath so it
+  // stays scrollable/zoomable, a measure in progress included (its first point
+  // follows the chart). No-op otherwise (the overlay is pointer-events:none
+  // then and the chart gets the wheel directly).
   function forwardWheel(e: WheelEvent) {
-    if (!armedSpec()) return;
+    if (!capturesPointer()) return;
     const beneath = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el !== svg && !svg.contains(el));
     if (!beneath) return;
     e.preventDefault();
@@ -230,6 +233,22 @@ export function DrawingsOverlay(props: OverlayProps) {
     }));
   }
 
+  /** The menu of the right click that left a tool: the overlay no longer
+   *  takes the pointer, so the release would open the chart's menu. */
+  function swallowNextContextMenu() {
+    const swallow = (ev: Event) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      stop();
+    };
+    const stop = () => {
+      window.removeEventListener("contextmenu", swallow, true);
+      window.removeEventListener("pointerdown", stop, true);
+    };
+    window.addEventListener("contextmenu", swallow, true);
+    window.addEventListener("pointerdown", stop, true);
+  }
+
   return (
     <>
     {/* The drawings' own text is drawn in the interface language (formatLabel); the text the user typed is not translated. */}
@@ -243,10 +262,7 @@ export function DrawingsOverlay(props: OverlayProps) {
       style={{
         left: `${props.leftInset ?? 0}px`,
         width: `calc(100% - ${props.leftInset ?? 0}px)`,
-        "pointer-events":
-          armedSpec() || regionTool() || cmode() === "eraser"
-            ? "auto"
-            : "none",
+        "pointer-events": capturesPointer() ? "auto" : "none",
         cursor: svgCursor(),
       }}
       on:wheel={{ handleEvent: forwardWheel, passive: false }}
@@ -255,6 +271,18 @@ export function DrawingsOverlay(props: OverlayProps) {
         // While the inline text editor is open, a click outside it should just
         // commit (via the input's blur) — not start a new placement/selection.
         if (textEdit()) return;
+        // Right click with a tool armed returns to the cursor, Keep drawing on
+        // or off, and opens no menu: a path or polyline in progress is
+        // finished with its points, any other half-placed drawing or measure
+        // (and a finished ruler) is dropped.
+        if (e.button === 2 && (armedSpec() || regionTool())) {
+          e.stopPropagation();
+          finalizeVariableLength();
+          cx.setMeasureResult(null);
+          props.onDisarm();
+          swallowNextContextMenu();
+          return;
+        }
         const mode = cmode();
         // Eraser — click removes the drawing under the pointer; never places /
         // selects. The held button drives the sweep in onMove.

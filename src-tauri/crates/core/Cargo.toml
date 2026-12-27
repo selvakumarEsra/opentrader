@@ -12,6 +12,8 @@ publish = false
 # Typed desktop events: derives `tauri_specta::Event` on the event payloads so
 # the desktop crate can list them in its generated bindings.
 tauri = ["dep:tauri-specta"]
+# A stand-in gateway for the web server's tests (`gateway::use_stub`); never in a release build.
+stub-gateway = []
 
 [dependencies]
 # The BL/BR rule, shared with the plugin kit (specs/blbr.md REQ-BLBR-009).
@@ -37,10 +39,15 @@ futures-util = "0.3"
 flate2 = "1"
 # The screener's USA daily bars, kept compressed (specs/blbr.md REQ-BLBR-012).
 zstd = "0.13"
-reqwest = { version = "0.12", features = ["json", "gzip", "socks"] }
+# native-tls-alpn: HTTP/2 with the gateway, so parallel requests share one connection. Without it every request
+# in flight opened its own (450+ at start), past the 1024 open files a desktop launch gets.
+reqwest = { version = "0.12", features = ["json", "gzip", "socks", "native-tls-alpn"] }
 # WebSocket connections through a SOCKS5 proxy (Settings > Network).
 tokio-socks = "0.5"
 # Encode/decode the bare ticker logo URL into the icon proxy path so the
 # token stays out of the views.
 percent-encoding = "2"
 base64 = "0.22"
+# Hub sign-in (hub_oauth.rs): the PKCE challenge and the one-time state, verifier and session ids.
+sha2 = "0.10"
+getrandom = "0.3"

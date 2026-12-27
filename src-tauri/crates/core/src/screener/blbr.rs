@@ -345,7 +345,7 @@ impl Seeder {
     async fn work(self: Arc<Self>, state: Arc<StateFile>, table: Arc<Table>) {
         let d = state.asof;
         // The snapshot's bar of session d, for the rows that show it closed.
-        let today = crate::screener::clock::ny_date_ms(chrono::Utc::now().timestamp_millis() as f64);
+        let today = crate::screener::clock::ny_date_ms(crate::clock::now_ms());
         let snaps: HashMap<String, SnapBar> = table
             .rows
             .iter()
@@ -475,7 +475,7 @@ fn daily_limit(e: &anyhow::Error) -> bool {
 /// New York's regular session is over for the day (16:00).
 fn session_over() -> bool {
     use chrono::Timelike;
-    let ny = chrono::Utc::now().with_timezone(&chrono_tz::America::New_York);
+    let ny = crate::clock::utc().with_timezone(&chrono_tz::America::New_York);
     ny.hour() >= 16
 }
 

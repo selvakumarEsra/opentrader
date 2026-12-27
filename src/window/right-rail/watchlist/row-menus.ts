@@ -7,6 +7,7 @@ import { createSignal } from "solid-js";
 import { type Row } from "../../../data/watchlist";
 import {
   watchlistStore,
+  isColorListId,
   isSectionId,
   isDeletedList,
   isPluginList,
@@ -35,6 +36,8 @@ export interface RowMenusApi {
   openContext: (e: MouseEvent, row: Row, section: string | null) => void;
   openNoteFor: (row: Row) => void;
   openSectionContext: (e: MouseEvent, name: string) => void;
+  /** Right-click under the last row: the row menu without its symbol items. */
+  openBlankContext: (e: MouseEvent) => void;
   sectionCtx: Accessor<{ name: string; x: number; y: number } | null>;
   selectedRows: () => Row[];
   setCtxMenu: Setter<RowMenuState | null>;
@@ -71,6 +74,12 @@ export function createRowMenus(cx: WatchlistCx): RowMenusApi {
     // A data plugin's sections are not edited by hand: nothing to offer.
     if (cx.locked()) return;
     setSectionCtx({ name, x: e.clientX, y: e.clientY });
+  };
+  // Under the last row: no item to act on (`row`, `selected` and `section`
+  // null), the menu adds at the end of the list. The selection is kept.
+  const openBlankContext = (e: MouseEvent) => {
+    e.preventDefault();
+    setCtxMenu({ row: null, selected: null, section: null, x: e.clientX, y: e.clientY });
   };
   // The items the open row menu acts on, in list order: the selection
   // (symbols and section headers) or the clicked row.
@@ -112,7 +121,7 @@ export function createRowMenus(cx: WatchlistCx): RowMenusApi {
   // misses.
   const ctxLists = () => {
     const id = watchlistStore.activeId();
-    const all = watchlistStore.lists().filter((l) => !l.id.startsWith("color-") && !isPluginList(l) && (l.id === id || !isDeletedList(l.id)));
+    const all = watchlistStore.lists().filter((l) => !isColorListId(l.id) && !isPluginList(l) && (l.id === id || !isDeletedList(l.id)));
     return [
       ...all.filter((l) => l.id === id),
       ...all.filter((l) => l.id !== id).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })),
@@ -147,8 +156,10 @@ export function createRowMenus(cx: WatchlistCx): RowMenusApi {
       return r ? [r] : [];
     });
     const rows = items.filter((it): it is Row => typeof it !== "string");
+    // A subsection copied with the section it belongs to stays its subsection.
+    const subs = new Set((active()?.groups ?? []).filter((g) => g.level === 2).map((g) => g.name));
     promptNewWatchlist((name) => {
-      const nm = watchlistStore.createListWith(items, name);
+      const nm = watchlistStore.createListWith(items, name, subs);
       if (nm) showToast(`Added ${rows.length === 1 ? rows[0].short : `${rows.length} symbols`} to ${nm}`);
     });
   };
@@ -167,6 +178,7 @@ export function createRowMenus(cx: WatchlistCx): RowMenusApi {
     openContext,
     openNoteFor,
     openSectionContext,
+    openBlankContext,
     sectionCtx,
     selectedRows,
     setCtxMenu,

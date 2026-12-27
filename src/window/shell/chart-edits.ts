@@ -27,13 +27,18 @@ import { COMPARE_COLORS, newCompareStyle } from "../chart/compare/compare-style"
 import { MAIN_SOURCE_ID } from "../chart/object-tree-sources";
 import type { LayoutId } from "../chart/layouts";
 import type { Sizing } from "../chart/layout-sizes";
+import type { PaneSizes } from "../chart/pane-sizes";
+import type { SavedView } from "../chart/saved-view";
 import { newCompareId, type CompareEntry, type ComparePatch, type ComparePlacement, type PaneChart, type PaneIndicatorSettings } from "./tabs";
 import type { AppTabs } from "./app-tabs";
-import type { ChartSources, CompareUndoEntry, LayoutSizesUndoEntry, StudyUndoEntry, UndoEntry, UndoHistory } from "./undo-history";
+import type { ChartSources, CompareUndoEntry, DrawingSlice, LayoutSizesUndoEntry, StudyUndoEntry, UndoEntry, UndoHistory } from "./undo-history";
 import { chartSources } from "./layout-sources";
+import { scriptIdOfStudy, withoutDeletedScripts, withoutStudies, withStudiesOn } from "../chart/indicators/script-studies";
 import { sourceInputIds, sourceRef, withDescendants } from "../chart/indicators/study-sources";
 import { isScaleKey } from "../chart/scales/scale-layout";
 import { showConfirm } from "../../components/Dialogs";
+import { confirmInputsOf, confirmStudyInputs } from "../chart/confirm-inputs";
+import { cachedSymbolSessions } from "../../data/session";
 import type { ChildStudyParent } from "../../data/app-events";
 import type { DrawingStore } from "../drawings/drawing-store";
 import type { Drawing } from "lightweight-charts-drawing/core/types";
@@ -42,6 +47,10 @@ import type { Drawing } from "lightweight-charts-drawing/core/types";
  *  in a new order, the pane order, the sources' drawing order, the series' scale (null = the chart's scales side)
  *  and pane (the group of the study pane it shares, null = a pane of its own), and the chart's drawings placed
  *  again with them (the drawings `key` holds, in their new order). */
+/** How a study is added: `confirm: false` skips the script's confirm inputs (an agent gives its inputs itself);
+ *  `inputs`: values over the study's defaults. */
+export type AddStudyOptions = { confirm?: boolean; inputs?: Record<string, unknown> };
+
 export type SourcesPatch = {
   studies?: Record<string, PaneIndicatorSettings>;
   compare?: Record<string, ComparePatch>;
@@ -53,9 +62,42 @@ export type SourcesPatch = {
   drawings?: { key: string; list: Drawing[] };
 };
 
+/** An undo step without the studies of a deleted script (`ofScript`), the ones built on them and the drawings they own;
+ *  null when nothing is left of it. */
+function withoutScript(e: UndoEntry, ofScript: (id: string) => boolean): UndoEntry | null {
+  const drawings = (list: Drawing[], removed?: ReadonlySet<string>) => list.filter((x) => !x.owner || !(ofScript(x.owner) || removed?.has(x.owner)));
+  const slices = (all: DrawingSlice[], removed?: ReadonlySet<string>) =>
+    all.map((s) => ({ ...s, before: drawings(s.before, removed), after: drawings(s.after, removed) }));
+  if (e.kind === "study") {
+    const removed = withStudiesOn(e.ids, e.settings, ofScript);
+    const at = e.ids.map((_, i) => i).filter((i) => !removed.has(e.ids[i]));
+    if (at.length === 0) return null;
+    const studies = withoutStudies(e.ids, e.settings, removed);
+    return { ...e, ids: studies.ids, positions: at.map((i) => e.positions[i]), settings: studies.settings ?? {}, slices: slices(e.slices, removed) };
+  }
+  if (e.kind === "layout-sources") {
+    let touched = false;
+    const side = (charts: Record<number, ChartSources>): Record<number, ChartSources> =>
+      Object.fromEntries(
+        Object.entries(charts).map(([i, c]) => {
+          const removed = withStudiesOn(c.indicators, c.indicatorSettings, ofScript);
+          if (removed.size === 0) return [i, c];
+          touched = true;
+          const studies = withoutStudies(c.indicators, c.indicatorSettings, removed);
+          return [i, { ...c, indicators: studies.ids, indicatorSettings: studies.settings }];
+        }),
+      );
+    const next = { ...e, before: side(e.before), after: side(e.after), slices: slices(e.slices) };
+    const same = touched && JSON.stringify([next.before, next.slices.map((s) => s.before)]) === JSON.stringify([next.after, next.slices.map((s) => s.after)]);
+    return same ? null : next;
+  }
+  if (e.kind === undefined) return { ...e, before: drawings(e.before), after: drawings(e.after), ...(e.slices ? { slices: slices(e.slices) } : {}) };
+  return e;
+}
+
 export function createChartEdits(
-  t: Pick<AppTabs, "tabOf" | "patchTab" | "activeTab" | "activePaneState" | "patchActivePane">,
-  undo: Pick<UndoHistory, "commit" | "record" | "rollback" | "undoStack" | "redoStack">,
+  t: Pick<AppTabs, "tabs" | "tabOf" | "patchTab" | "activeTab" | "activePaneState" | "patchActivePane">,
+  undo: Pick<UndoHistory, "commit" | "record" | "rollback" | "rewrite" | "undoStack" | "redoStack">,
   d: Pick<DrawingStore, "drawingKeyFor" | "drawingsFor" | "splitView" | "restoreSlice">,
 ) {
   const { tabOf, patchTab, activeTab, activePaneState } = t;
@@ -128,6 +170,22 @@ export function createChartEdits(
       ...opts,
     });
   }
+  /** The panes of a SPECIFIC chart resized or collapsed as one undo step named `label`: `before` = their sizes when
+   *  the change began (the saved ones may be older: panes added since keep the size the chart gave them). */
+  function changePaneSizes(tabId: string, paneIndex: number, before: PaneSizes | undefined, after: PaneSizes | undefined, label: string) {
+    const pane = tabOf(tabId)?.panes[paneIndex];
+    if (!pane || JSON.stringify(after) === JSON.stringify(pane.paneSizes)) return;
+    const sources = chartSources(pane);
+    undo.commit({
+      kind: "layout-sources",
+      tabId,
+      before: { [paneIndex]: { ...sources, paneSizes: before } },
+      after: { [paneIndex]: { ...sources, paneSizes: after } },
+      slices: [],
+      label,
+      at: Date.now(),
+    });
+  }
   /** A Settings dialog's Cancel: the steps made in its session are taken back (not left to redo). */
   function rollbackSources(session: string) {
     undo.rollback(session);
@@ -154,11 +212,11 @@ export function createChartEdits(
    *  switches and full reloads (ChartView restores it on data load). No-op when
    *  the range is unchanged, so it doesn't churn the tabs signal on every
    *  programmatic re-frame that reports the same window. */
-  function setVisibleRangeForPane(tabId: string, paneIndex: number, range: { from: number; to: number; last?: number; barSpacing?: number; rightOffset?: number }) {
+  function setVisibleRangeForPane(tabId: string, paneIndex: number, range: SavedView) {
     const tab = tabOf(tabId);
     if (!tab) return;
     const cur = tab.panes[paneIndex]?.visibleLogicalRange;
-    if (cur && cur.from === range.from && cur.to === range.to && cur.last === range.last && cur.barSpacing === range.barSpacing) return;
+    if (cur && cur.from === range.from && cur.to === range.to && cur.last === range.last && cur.series === range.series && cur.barSpacing === range.barSpacing) return;
     patchTab(tabId, {
       panes: tab.panes.map((p, i) => (i === paneIndex ? { ...p, visibleLogicalRange: range, initialScale: undefined } : p)),
     });
@@ -207,19 +265,30 @@ export function createChartEdits(
   /** Add a study of type `typeId` (registry id) to the focused pane. Every
    *  call adds a new instance with its own settings, like the reference app
    *  (the same indicator can be on a chart several times). */
-  function addIndicator(typeId: string, parent?: ChildStudyParent) {
+  function addIndicator(typeId: string, parent?: ChildStudyParent, opts?: AddStudyOptions) {
     // The fixed range volume profile row picks its drawing tool, as in the reference app
     // (counted as a drawing tool, not as an indicator).
     if (typeId === FIXED_RANGE_VP_TOOL_ROW) {
       emitAppEvent("select-drawing-tool", { toolId: "fixed-range-volume-profile" });
       return;
     }
-    addStudyTo(activeTab().id, typeId, parent);
+    addStudyTo(activeTab().id, typeId, parent, opts);
   }
   /** Add a study to the focused pane of tab `tabId`, shown or not (an editor tab's chart, #325). */
-  function addStudyTo(tabId: string, typeId: string, parent?: ChildStudyParent) {
+  function addStudyTo(tabId: string, typeId: string, parent?: ChildStudyParent, opts?: AddStudyOptions) {
     const tab = tabOf(tabId);
     if (!tab) return;
+    // A script with `confirm` inputs asks for them first (points on the chart, then the Confirm Inputs dialog); it is
+    // added once they are given, not when they are cancelled.
+    const asking = getIndicatorEntry(typeId);
+    if (opts?.confirm !== false && asking && confirmInputsOf(asking).length) {
+      const base = loadIndicatorDefault(typeId)?.inputs ?? asking.defaultInputs ?? {};
+      const zone = cachedSymbolSessions(tab.panes[tab.activePane]?.symbol ?? "")?.timeZone;
+      void confirmStudyInputs({ tabId: tab.id, paneIndex: tab.activePane }, asking, { ...base }, zone).then((inputs) => {
+        if (inputs) addStudyTo(tabId, typeId, parent, { confirm: false, inputs });
+      });
+      return;
+    }
     // A user's own script is counted, not named.
     track("indicator_added", { indicator: typeId.startsWith("user:") ? "user-script" : typeId });
     const pane = tab.panes[tab.activePane] ?? tab.panes[0];
@@ -258,6 +327,8 @@ export function createChartEdits(
       }
       seed = { ...seed, inputs: { ...seed.inputs, [src]: sourceRef(parent.id, 0) }, options };
     }
+    // The values given for the confirm inputs.
+    if (opts?.inputs && seed) seed = { ...seed, inputs: { ...seed.inputs, ...opts.inputs } };
     // Adding a strategy opens its report (the reference app opens the footer panel).
     if (isStrategyId(typeId)) strategyTester.setCollapsed(false);
     const added: Partial<PaneChart> = {
@@ -295,6 +366,29 @@ export function createChartEdits(
     if (on.length) removeStudies(tab.id, tab.activePane, on);
     else addStudyTo(tab.id, typeId);
   }
+  /** A script was deleted: its studies, the studies built on them and the drawings they own leave every chart of the
+   *  window. Not an undo step (the source is gone), and the steps already made don't bring them back either. */
+  function removeScript(scriptId: string) {
+    const ofScript = (id: string) => scriptIdOfStudy(id) === scriptId;
+    for (const tab of t.tabs()) {
+      let changed = false;
+      const clean = (pane: PaneChart): PaneChart => {
+        const removed = withStudiesOn(pane.indicators, pane.indicatorSettings, ofScript);
+        if (removed.size === 0) return pane;
+        changed = true;
+        const key = d.drawingKeyFor(pane, tab.id);
+        const list = d.drawingsFor(key);
+        const kept = list.filter((x) => !x.owner || !removed.has(x.owner));
+        if (kept.length !== list.length) for (const sl of d.splitView(key, kept)) d.restoreSlice(sl.key, sl.after, sl.before);
+        const studies = withoutStudies(pane.indicators, pane.indicatorSettings, removed);
+        return { ...pane, indicators: studies.ids, indicatorSettings: studies.settings };
+      };
+      const panes = tab.panes.map(clean);
+      const hiddenPanes = tab.hiddenPanes?.map(clean);
+      if (changed) patchTab(tab.id, hiddenPanes ? { panes, hiddenPanes } : { panes });
+    }
+    undo.rewrite((e) => withoutScript(e, ofScript));
+  }
   /** Remove-objects dropdown actions. Indicators live on the active pane. */
   function removeAllIndicators() {
     const tab = activeTab();
@@ -322,11 +416,9 @@ export function createChartEdits(
     if (!tpl) return;
     const tab = activeTab();
     const before = chartSources(activePaneState());
-    const after: ChartSources = {
-      ...before,
-      indicators: [...tpl.indicators],
-      indicatorSettings: JSON.parse(JSON.stringify(tpl.settings)) as PaneChart["indicatorSettings"],
-    };
+    // Without the studies of scripts deleted since the template was saved.
+    const studies = withoutDeletedScripts([...tpl.indicators], JSON.parse(JSON.stringify(tpl.settings)) as PaneChart["indicatorSettings"]);
+    const after: ChartSources = { ...before, indicators: studies.ids, indicatorSettings: studies.settings };
     undo.commit({
       kind: "layout-sources",
       tabId: tab.id,
@@ -401,12 +493,12 @@ export function createChartEdits(
     recordRecentSymbol("compare", symbol);
     changeCompare(tabId, paneIndex, [...cur, entry], translateWith("insert {0}", tickerOf(symbol)));
   }
-  /** Watchlist row menu "Add … to compare": each symbol joins the focused
-   *  pane on the % scale, in list order. */
-  async function addCompareFromList(tickers: string[]) {
+  /** Watchlist row menu "Add … to compare" (the % scale), watchlist rows dropped on a chart (the place chosen): each
+   *  symbol joins the focused pane, in list order. */
+  async function addCompareFromList(tickers: string[], placement: ComparePlacement = "percent") {
     for (const s of tickers) {
       try {
-        addCompare(isFullSymbol(s) ? s.toUpperCase() : await toFullSymbol(s), "percent");
+        addCompare(isFullSymbol(s) ? s.toUpperCase() : await toFullSymbol(s), placement);
       } catch (e) {
         console.warn(`[symbol] ${s}: ${e}`);
       }
@@ -502,6 +594,7 @@ export function createChartEdits(
 
   /** Apply one side of an undo entry. */
   function applyUndoEntry(e: UndoEntry, side: "before" | "after") {
+    const other = side === "before" ? "after" : "before";
     if (e.kind === "pane-fields") {
       const tab = tabOf(e.tabId);
       if (!tab) return;
@@ -518,7 +611,7 @@ export function createChartEdits(
       if (!tab) return;
       const snap = e[side];
       patchTab(e.tabId, { panes: tab.panes.map((p, i) => (snap[i] ? { ...p, ...snap[i] } : p)) });
-      for (const sl of e.slices) d.restoreSlice(sl.key, sl[side]);
+      for (const sl of e.slices) d.restoreSlice(sl.key, sl[side], sl[other]);
       return;
     }
     if (e.kind === "chart-swap") {
@@ -539,20 +632,21 @@ export function createChartEdits(
     }
     if (e.kind === "study") {
       setPaneStudies(e, e.added ? side === "after" : side === "before");
-      for (const sl of e.slices) d.restoreSlice(sl.key, sl[side]);
+      for (const sl of e.slices) d.restoreSlice(sl.key, sl[side], sl[other]);
       return;
     }
     if (e.slices) {
-      for (const sl of e.slices) d.restoreSlice(sl.key, sl[side]);
+      for (const sl of e.slices) d.restoreSlice(sl.key, sl[side], sl[other]);
       return;
     }
-    d.restoreSlice(e.key, e[side]);
+    d.restoreSlice(e.key, e[side], e[other]);
   }
 
   return {
     removeIndicatorFromPane,
     setIndicatorSettingsForPane,
     editSources,
+    changePaneSizes,
     rollbackSources,
     editStudySettings,
     patchStudyInputs,
@@ -561,6 +655,7 @@ export function createChartEdits(
     toggleScriptOnChart,
     toggleScriptOnTab,
     addStudyTo,
+    removeScript,
     removeAllIndicators,
     saveIndicatorTemplateNamed,
     applyIndicatorTemplate,

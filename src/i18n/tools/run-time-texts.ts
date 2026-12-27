@@ -4,8 +4,43 @@
  * where the text comes from, and a text leaves this list when its source no longer shows it.
  */
 import type { FoundText } from "./catalog";
+import { timezonesAt } from "../../data/timezones";
+
+/** The time zone labels carry the offset of the season the app starts in ("(UTC+1) Berlin" in winter, "(UTC+2) Berlin"
+ *  in summer): both are listed, read on 15 January and 15 July. */
+function zoneLabels(): string[] {
+  const year = new Date().getUTCFullYear();
+  const labels = [0, 6].flatMap((month) => timezonesAt(Date.UTC(year, month, 15) / 1000).slice(2).map((t) => t.label));
+  return [...new Set(labels)];
+}
+
 
 const GROUPS: Record<string, string[]> = {
+  "data/cloud-sync/hub.ts and engine.ts, account sync's own messages in Settings > Sync (the hub's are shown as it wrote them)": [
+    "The hub could not be reached. Sync tries again in a minute.",
+    "Sign in to the hub again to keep syncing.",
+    "This account has no sync access on the hub. Ask your hub admin.",
+    "The account's synced copy is full.",
+    "The hub asks to wait before syncing again.",
+    "The hub is unavailable. Sync tries again in a minute.",
+    "The hub refused the request.",
+    "Another computer changed some of these keys.",
+  ],
+  "Settings > Market data hub, the hub sign-in's messages (src-tauri/crates/core/src/hub_oauth.rs, hub_session.rs)": [
+    "This address is not a market data hub",
+    "The sign-in answer doesn't match. Try again.",
+    "The sign-in did not complete.",
+    "Your hub session ended. Sign in again.",
+    "Set the market data hub address first.",
+  ],
+  "symbol search, the spread operator buttons (data/spread-symbol.ts SPREAD_OPERATORS)": [
+    "Division",
+    "Subtraction",
+    "Addition",
+    "Multiplication",
+    "Exponentiation",
+    "Reciprocal",
+  ],
   "drawing library, labels translated by i18n/drawing-labels.ts": [
     "Left Shoulder",
     "Head",
@@ -64,6 +99,7 @@ const GROUPS: Record<string, string[]> = {
     "This symbol doesn't exist, please pick another one.",
   ],
   "window/drawings/DrawingToolbar.tsx, magnet modes": ["Weak magnet", "Strong magnet"],
+  "window/chart/IndicatorSettingsDialog.tsx, a timeframe input whose value is not in its list (Select display)": ["Not selected"],
   "volume profile, rows layout option": ["Number Of Rows"],
   // The words too: a sense falls back to its word ("right" is already the side).
   "data/providers/gateway.ts TYPE_LABELS and data/symbol-search.ts, the market type of a symbol search row": [
@@ -149,6 +185,30 @@ const GROUPS: Record<string, string[]> = {
     "Bond / debenture",
     "REIT / InvIT",
   ],
+  "data/screener-catalog.ts SymbolType, IPOOfferDate, NewHighSimplified, LastTradeTime, Listing: the values of the filters (tuples)": [
+    "Common stock",
+    "Preferred stock",
+    "Depositary receipt",
+    "This year",
+    "Past 3 months",
+    "Past 6 months",
+    "Past 12 months",
+    "Past 2 years",
+    "Past 3 years",
+    "Past 5 years",
+    "More than 1 year ago",
+    "More than 5 years ago",
+    "More than 10 years ago",
+    "More than 15 years ago",
+    "More than 20 years ago",
+    "More than 25 years ago",
+    "1 month",
+    "3 months",
+    "6 months",
+    "52 weeks",
+    "Yes",
+    "No",
+  ],
   "window/right-rail/AlertsPanel.tsx, the Log tab (SegmentedControl sense)": ["Log|history"],
   "window/header/symbol-search/search-model.ts REGION_ORDER, the region headers of the Economy country panel": [
     "North America",
@@ -161,6 +221,13 @@ const GROUPS: Record<string, string[]> = {
   ],
   "window/blbr/blbr-records.ts RECORD_COLUMNS, the Blbr records panel's RSI columns": ["RSI (14)", "Gain", "Loss", "Avg Gain", "Avg Loss"],
   "window/screener/plugin-markets.ts marketName, the Stock Screener's markets served by data plugins": ["India", "USA (moomoo)"],
+  "data/timezones.ts timezonesAt, the time zone labels (bottom bar, chart settings)": zoneLabels(),
+  "data/screener-heatmap.ts GROUPINGS none, the heatmap group of the stocks without a value (drawn on the canvas)": ["No sector", "No asset class"],
+  "window/themes/CompanyTable.tsx purityHint, the title of the Purity column by the group shown": [
+    "Share of the business in its main subtheme",
+    "Share of the business in the subthemes of the price theme",
+    "Share of the business in this group",
+  ],
 };
 
 export const RUN_TIME_TEXTS: FoundText[] = Object.entries(GROUPS).flatMap(([at, texts]) => texts.map((text) => ({ text, at: `run time: ${at}` })));

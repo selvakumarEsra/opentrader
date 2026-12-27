@@ -12,6 +12,7 @@ import {
   parseSide,
   parseStamp,
 } from "../trade-journal-csv";
+import { stampToUtc } from "../trade-journal-calc";
 
 describe("parseCsv", () => {
   it("reads quotes, CRLF, BOM and skips blank lines", () => {
@@ -30,6 +31,11 @@ describe("parseCsv", () => {
 });
 
 describe("guessMapping", () => {
+  it("reads Opened / Exited headers as the dates", () => {
+    const m = guessMapping(["Symbol", "Entered", "Exited", "Exit price"]);
+    expect(m.entry).toBe(1);
+    expect(m.exit).toBe(2);
+  });
   it("maps common broker headers", () => {
     const m = guessMapping(["Ticker", "Side", "Open Date", "Close Date", "Shares", "Entry Price", "Exit Price", "Commission", "Notes"]);
     expect(m).toEqual({ symbol: 0, side: 1, entry: 2, exit: 3, qty: 4, entryPrice: 5, exitPrice: 6, fees: 7, notes: 8 });
@@ -47,6 +53,14 @@ describe("parseStamp", () => {
     expect(parseStamp("2024-01-05T14:30:00Z")).toEqual({ kind: "utc", sec: Date.UTC(2024, 0, 5, 14, 30) / 1000, dateOnly: false });
     expect(parseStamp("2024-01-05T09:30:00-05:00")).toEqual({ kind: "utc", sec: Date.UTC(2024, 0, 5, 14, 30) / 1000, dateOnly: false });
   });
+  it("reads a time marked UTC or GMT as an instant, whatever zone the import reads wall times in", () => {
+    const at = Date.UTC(2024, 0, 5, 14, 35) / 1000;
+    expect(parseStamp("2024-01-05 14:35:00 UTC")).toEqual({ kind: "utc", sec: at, dateOnly: false });
+    expect(stampToUtc(parseStamp("2024-01-05 14:35:00 UTC")!, "America/New_York")).toBe(at);
+    expect(stampToUtc(parseStamp("05/01/2024 2:35 PM GMT", "dmy")!, "America/New_York")).toBe(at);
+    expect(stampToUtc(parseStamp("2024-01-05 09:35:00")!, "America/New_York")).toBe(at);
+    expect(parseStamp("2024-01-05 UTC")).toBeNull();
+  });
   it("reads numeric dates in the given order, with AM/PM", () => {
     expect(parseStamp("05/01/2024", "dmy")).toMatchObject({ y: 2024, m: 0, d: 5 });
     expect(parseStamp("05/01/2024", "mdy")).toMatchObject({ y: 2024, m: 4, d: 1 });
@@ -58,6 +72,8 @@ describe("parseStamp", () => {
     expect(parseStamp("Jan 5, 2024 10:00")).toMatchObject({ y: 2024, m: 0, d: 5, h: 10 });
     expect(parseStamp("1704465000")).toEqual({ kind: "utc", sec: 1704465000, dateOnly: false });
     expect(parseStamp("1704465000000")).toEqual({ kind: "utc", sec: 1704465000, dateOnly: false });
+    // Milliseconds of 03/01/2000: below 1e12.
+    expect(parseStamp("946857600000")).toEqual({ kind: "utc", sec: 946857600, dateOnly: false });
   });
   it("rejects invalid dates", () => {
     expect(parseStamp("2024-02-30")).toBeNull();
@@ -75,7 +91,9 @@ describe("values", () => {
   it("reads clocks, numbers and sides", () => {
     expect(parseClock("12:05 AM")).toBe(300);
     expect(parseClock("9:30")).toBe(9 * 3600 + 1800);
-    expect(parseClock("25:00")).toBeNull();
+    expect(parseClock("0935")).toBe(9 * 3600 + 35 * 60);
+    expect(parseClock("093510")).toBe(9 * 3600 + 35 * 60 + 10);
+    expect(["25:00", "2500", "0960", "935"].map(parseClock)).toEqual([null, null, null, null]);
     expect(parseNumber("$1,234.50")).toBe(1234.5);
     expect(parseNumber("(12.30)")).toBe(-12.3);
     expect(parseNumber("1.234,5", true)).toBe(1234.5);

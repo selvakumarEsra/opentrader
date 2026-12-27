@@ -23,12 +23,24 @@ describe("community markdown", () => {
     expect(renderInline('[a](https://x.com/"onmouseover="y)')).not.toContain('"onmouseover');
   });
 
+  it("shows the code in a link's text", () => {
+    const a = (html: string) => `<a href="https://example.com/rsi" data-external="1" rel="noopener noreferrer">${html}</a>`;
+    expect(renderInline("See [`ta.rsi`](https://example.com/rsi) for it.")).toBe(`See ${a("<code>ta.rsi</code>")} for it.`);
+    expect(renderInline("[the **`a*b*c`** and `<b>` pages](https://example.com/rsi)")).toBe(a("the <strong><code>a*b*c</code></strong> and <code>&lt;b&gt;</code> pages"));
+  });
+
+  it("puts no HTML in an address holding code or a link", () => {
+    for (const src of ["https://x.com/`code`", "[x](https://x.com/`code`)", "https://x.com/[a](https://y/onmouseover=alert(1)//)", "[`c`](https://x.com/`\"onmouseover=alert(1)`)"]) {
+      for (const [, href] of renderInline(src).matchAll(/href="([^"]*)"/g)) expect(href, src).not.toMatch(/[<>]/);
+    }
+  });
+
   it("renders blocks", () => {
     expect(renderMarkdown("# Title\n\nline one\nline two\n\n- a\n- b\n\n1. x\n2. y")).toBe(
       "<h3>Title</h3><p>line one<br>line two</p><ul><li>a</li><li>b</li></ul><ol><li>x</li><li>y</li></ol>",
     );
     expect(renderMarkdown("> quoted\n> more\n\n---\n\n```\n<b>code</b>\n```")).toBe(
-      "<blockquote><p>quoted<br>more</p></blockquote><hr><pre><code>&lt;b&gt;code&lt;/b&gt;</code></pre>",
+      "<blockquote><p>quoted<br>more</p></blockquote><hr><pre data-block=\"0\"><code>&lt;b&gt;code&lt;/b&gt;</code></pre>",
     );
   });
 
@@ -36,6 +48,12 @@ describe("community markdown", () => {
     expect(renderMarkdown("| A | B |\n|---|:-:|\n| 1 | 2 |\n| 3 |")).toBe(
       "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>3</td><td></td></tr></tbody></table>",
     );
+  });
+
+  it("keeps a list's numbers across blank lines", () => {
+    expect(renderMarkdown("1. one\n\n2. two\n\n3. three")).toBe("<ol><li>one</li><li>two</li><li>three</li></ol>");
+    expect(renderMarkdown("Intro\n\n4. four\n5. five")).toBe('<p>Intro</p><ol start="4"><li>four</li><li>five</li></ol>');
+    expect(renderMarkdown("- a\n\n1. x")).toBe("<ul><li>a</li></ul><ol><li>x</li></ol>");
   });
 
   it("starts a list right after a paragraph line", () => {

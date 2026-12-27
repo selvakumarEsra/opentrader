@@ -12,20 +12,30 @@ import { numberText } from "../../i18n/format";
  * importing (read, parse, store), so thousands of files never sit in memory
  * together. A summary lists the files that could not be imported, and why.
  *
+ * A file's bars are one bar size of its series (#431): a file of another bar
+ * size under the same name adds to the series, one of the same size replaces
+ * those bars. A word telling the bar size at the end of a file name is left
+ * out of the name it suggests ("AAPL_15.csv", "AAPL_1D.csv": LOCAL:AAPL).
+ *
+ * Trading hours (#450): a series follows those of its bars, or keeps those
+ * set for it, unless the user chooses others here, for every series imported.
+ *
  * In the desktop app a folder can be kept in sync (data/local-folders).
  *
  * pickSeriesFiles / pickSeriesFolder open the pickers; ImportSeriesHost shows the dialog.
  */
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import { commands, type LocalSource } from "../../bindings";
-import { parseBarsCsv, parseSeedSymbolInfo, ROW, SERIES_NAME, seriesNameFromFile, type ParsedBars } from "../../data/local-series-csv";
-import { importLocalSeries, localSeriesChanged, localSeriesList } from "../../data/local-series";
+import { fileStemName, parseBarsCsv, parseSeedSymbolInfo, ROW, SERIES_NAME, seriesNameFromFile, type ParsedBars } from "../../data/local-series-csv";
+import { importLocalSeries, localSeriesChanged, localSeriesHours, localSeriesList, setLocalSeriesHours } from "../../data/local-series";
+import { TradingHoursField } from "./TradingHoursField";
 import { addLocalFolder, syncLocalFolder } from "../../data/local-folders";
 import { TIMEZONES } from "../../data/timezones";
 import { showNotice } from "../../components/Dialogs";
 import { isTauri } from "../shell/window-bridge";
 import { Dialog } from "../../components/Dialog";
 import { translatePlural, translateWith } from "../../i18n/translator";
+import { SelectControl } from "../../components/form";
 
 type SeedInfo = ReturnType<typeof parseSeedSymbolInfo>;
 /** A bar file to import: its text is read when needed. `text` is set for the
@@ -124,13 +134,15 @@ export function ImportSeriesHost() {
 /** The time zones offered: UTC and the cities of the chart's list. */
 const ZONES = TIMEZONES.filter((z) => z.label !== "Exchange");
 
-/** "5 minutes", "1 day", "30 seconds". */
-function baseText(base: string): string {
-  const m = /^(\d+)([SD]?)$/.exec(base);
+/** "5 minutes", "1 day", "30 seconds", "1 week", "1 month": an imported file's bar size. */
+export function baseText(base: string): string {
+  const m = /^(\d+)([SDWM]?)$/.exec(base);
   if (!m) return base;
   const n = Number(m[1]);
   if (m[2] === "S") return translatePlural(n, { one: "{0} second", other: "{0} seconds" });
   if (m[2] === "D") return translatePlural(n, { one: "{0} day", other: "{0} days" });
+  if (m[2] === "W") return translatePlural(n, { one: "{0} week", other: "{0} weeks" });
+  if (m[2] === "M") return translatePlural(n, { one: "{0} month", other: "{0} months" });
   return translatePlural(n, { one: "{0} minute", other: "{0} minutes" });
 }
 
@@ -152,16 +164,46 @@ type Entry = PickedFile & {
 type Result = { imported: number; failed: { file: string; message: string }[]; notes: string[]; stopped: boolean };
 
 function ImportSeriesDialog(props: { picked: Picked; onClose: () => void }) {
-  const [zone, setZone] = createSignal("UTC");
+  // Bars added to a series are read in its zone, unless the user picks another.
+  const series = localSeriesList();
+  const joined = props.picked.files.map((f) => series.find((s) => s.name === seriesNameFromFile(f.fileName))).find((s) => s);
+  const [zone, setZone] = createSignal(joined?.timezone ?? "UTC");
   const [busy, setBusy] = createSignal(false);
   const [done, setDone] = createSignal(0);
   const [result, setResult] = createSignal<Result | null>(null);
   const [keepInSync, setKeepInSync] = createSignal(false);
+  // Shown: those set for the series added to. Given to the series only once the user chose.
+  const [hours, showHours] = createSignal<string | null>(null);
+  const [hoursChosen, setHoursChosen] = createSignal(false);
+  if (joined) void localSeriesHours(joined.name).then((h) => !hoursChosen() && showHours(h.set), () => {});
+  const setHours = (h: string | null) => {
+    setHoursChosen(true);
+    showHours(h);
+  };
   const preview = props.picked.files.length <= PREVIEW_MAX;
-  const entries: Entry[] = props.picked.files.map((f) => {
-    const guess = seriesNameFromFile(f.fileName);
-    const seed = props.picked.info.get(guess);
-    const [name, setName] = createSignal(guess);
+  /** Each previewed file read in the chosen zone: its bars, or why it holds none. */
+  const parsed = createMemo(() =>
+    preview
+      ? props.picked.files.map((f): ParsedBars | string => {
+          if (f.text === undefined) return f.readError ?? "The file could not be read.";
+          try {
+            return parseBarsCsv(f.text, zone());
+          } catch (err) {
+            return message(err);
+          }
+        })
+      : [],
+  );
+  const entries: Entry[] = props.picked.files.map((f, i) => {
+    const seed = props.picked.info.get(fileStemName(f.fileName)) ?? props.picked.info.get(seriesNameFromFile(f.fileName));
+    // The name the file suggests (with the bar size read, once previewed) until the user types one.
+    const [typed, setName] = createSignal<string | null>(null);
+    const name = () => {
+      const t = typed();
+      if (t !== null) return t;
+      const p = preview ? parsed()[i] : undefined;
+      return seriesNameFromFile(f.fileName, p && typeof p !== "string" ? p.base : undefined);
+    };
     const [description, setDescription] = createSignal(seed?.description ?? "");
     const [skip, setSkip] = createSignal(false);
     return { ...f, name, setName, description, setDescription, pricescale: seed?.pricescale, skip, setSkip };
@@ -170,27 +212,26 @@ function ImportSeriesDialog(props: { picked: Picked; onClose: () => void }) {
   let closed = false;
   onCleanup(() => (closed = true));
 
-  /** Each previewed file read in the chosen zone: its bars, or why it holds none. */
-  const parsed = createMemo(() =>
-    preview
-      ? entries.map((e): ParsedBars | string => {
-          if (e.text === undefined) return e.readError ?? "The file could not be read.";
-          try {
-            return parseBarsCsv(e.text, zone());
-          } catch (err) {
-            return message(err);
-          }
-        })
-      : [],
-  );
-  const existing = createMemo(() => new Set(localSeriesList().map((s) => s.name)));
+  /** Bar sizes of each series there is (reactive). */
+  const existing = createMemo(() => new Map(localSeriesList().map((s) => [s.name, s.timeframes.map((f) => f.base)])));
   const nameOf = (e: Entry) => e.name().trim().toUpperCase();
+  const baseOf = (i: number) => {
+    const p = parsed()[i];
+    return p && typeof p !== "string" ? p.base : null;
+  };
   const problem = (i: number): string | null => {
     const name = nameOf(entries[i]);
     if (!SERIES_NAME.test(name)) return "A name is 1 to 42 characters: A-Z, 0-9, '.', '_' or '-'.";
-    if (entries.some((e, j) => j !== i && !e.skip() && nameOf(e) === name)) return "Two files have this name.";
+    if (entries.some((e, j) => j !== i && !e.skip() && nameOf(e) === name && baseOf(j) === baseOf(i))) return "Two files have this name and bar size.";
     const p = parsed()[i];
     return typeof p === "string" ? p : null;
+  };
+  /** What importing a previewed file does to the series of its name, if there is one. */
+  const joinText = (i: number): string | null => {
+    const sizes = existing().get(nameOf(entries[i]));
+    const base = baseOf(i);
+    if (!sizes || !base) return null;
+    return sizes.includes(base) ? translateWith("(replaces its {0} bars)", baseText(base)) : translateWith("(adds {0} bars to the series of this name)", baseText(base));
   };
   /** The files to import: not skipped and, previewed, holding bars. */
   const chosen = () => entries.filter((e, i) => !e.skip() && (!preview || problem(i) === null));
@@ -217,15 +258,13 @@ function ImportSeriesDialog(props: { picked: Picked; onClose: () => void }) {
       }
       setDone(i);
       const e = files[i];
-      const name = nameOf(e);
-      if (taken.has(name)) {
-        r.failed.push({ file: e.fileName, message: `Another file is LOCAL:${name}.` });
-        continue;
-      }
-      taken.add(name);
       try {
         const index = entries.indexOf(e);
-        const csv = preview ? (parsed()[index] as ParsedBars) : await e.read();
+        const csv = preview ? (parsed()[index] as ParsedBars) : parseBarsCsv(await e.read(), zone());
+        // Not previewed: named after the file, without a word telling the bar size read.
+        const name = preview ? nameOf(e) : seriesNameFromFile(e.fileName, csv.base);
+        if (taken.has(`${name}@${csv.base}`)) throw new Error(`Another file is LOCAL:${name} (${csv.base}).`);
+        taken.add(`${name}@${csv.base}`);
         const out = await importLocalSeries({
           name,
           csv,
@@ -235,7 +274,10 @@ function ImportSeriesDialog(props: { picked: Picked; onClose: () => void }) {
           source: e.source ?? null,
           deferRefresh: true,
         });
-        r.imported++;
+        if (!names.includes(out.series.name)) {
+          r.imported++;
+          if (hoursChosen()) await setLocalSeriesHours(out.series.name, hours(), { deferRefresh: true });
+        }
         names.push(out.series.name);
         if (out.skipped) r.notes.push(translatePlural(out.skipped, { one: "{0}: {1} line was not a bar and was left out.", other: "{0}: {1} lines were not bars and were left out." }, out.series.name, numberText(out.skipped)));
       } catch (err) {
@@ -266,9 +308,16 @@ function ImportSeriesDialog(props: { picked: Picked; onClose: () => void }) {
             <Show when={props.picked.folder}>{(f) => <div class="ls-import-folder">{f()}</div>}</Show>
             <div class="tj-form">
               <label class="tj-form-label">Times without an offset are in</label>
-              <select class="tj-select" value={zone()} disabled={busy()} onChange={(e) => setZone(e.currentTarget.value)}>
-                <For each={ZONES}>{(z) => <option value={z.iana}>{z.label}</option>}</For>
-              </select>
+              <SelectControl
+                class="tj-select-ctl is-fill"
+                value={zone()}
+                options={ZONES.map((z) => z.iana)}
+                disabled={busy()}
+                labelOf={(v) => ZONES.find((z) => z.iana === v)?.label ?? v}
+                onPick={setZone}
+              />
+              <label class="tj-form-label">Trading hours</label>
+              <TradingHoursField value={hours()} disabled={busy()} onChange={setHours} />
             </div>
             <Show when={isTauri() && props.picked.folder}>
               <label class="ls-import-sync">
@@ -294,7 +343,7 @@ function ImportSeriesDialog(props: { picked: Picked; onClose: () => void }) {
                           <span>
                             LOCAL:{e.name()}
                             <Show when={existing().has(e.name())}>
-                              <span class="tj-muted"> (replaces)</span>
+                              <span class="tj-muted"> (joins the series of this name)</span>
                             </Show>
                           </span>
                         </div>
@@ -328,9 +377,7 @@ function ImportSeriesDialog(props: { picked: Picked; onClose: () => void }) {
                         fallback={
                           <div class="ls-import-summary">
                             {summary(parsed()[i()] as ParsedBars)}
-                            <Show when={existing().has(nameOf(e))}>
-                              <span class="tj-muted"> (replaces the series of this name)</span>
-                            </Show>
+                            <Show when={joinText(i())}>{(t) => <span class="tj-muted"> {t()}</span>}</Show>
                           </div>
                         }
                       >

@@ -3,6 +3,7 @@ import {
   EXTRA_FIELDS,
   ETF_PRIMARY_UNIVERSE_CLAUSE,
   ETF_UNIVERSE_CLAUSE,
+  PRIMARY_LISTING_CLAUSE,
   PRIMARY_UNIVERSE_CLAUSE,
   UNIVERSE_CLAUSE,
   activeColumns,
@@ -207,6 +208,17 @@ describe("filterClauses", () => {
     expect(filterClauses(box(C("TechnicalRating"), ["Buy", "StrongBuy"]))).toEqual([{ left: "TechRating_1D", operation: "in_range", right: ["Buy", "StrongBuy"] }]);
   });
 
+  it("compiles the filters with clauses of their own", () => {
+    // New high / low: the period's extreme is the day's.
+    expect(filterClauses(box(C("NewHighSimplified"), ["month_3"]))).toEqual([{ left: "High.3M", operation: "eless", right: "high" }]);
+    expect(filterClauses(box(C("NewLowSimplified"), ["weeks_52"]))).toEqual([{ left: "price_52_week_low", operation: "egreater", right: "low" }]);
+    expect(filterClauses(box(C("LastTradeTime"), ["false"]))).toEqual([{ left: "active_symbol", operation: "equal", right: 0 }]);
+    expect(filterClauses(box(C("SymbolType"), ["CommonStock", "PreferredStock"]))).toEqual([{ left: "type", operation: "in_range", right: ["stock", "preferred", "structured"] }]);
+    expect(filterClauses(box(C("Listing"), ["true"]))?.[0]).toMatchObject({ left: "type", operation: "in_range" });
+    expect(pillTexts(box(C("NewHighSimplified"), ["weeks_52"]))).toEqual({ primary: "New high", value: "52 weeks" });
+    expect(pillTexts(box(C("SymbolType"), ["DepositaryReceipt"]))).toEqual({ primary: "", value: "Depositary receipt" });
+  });
+
   it("compiles a relative date filter to the range of its days (New York calendar days, weeks from Monday)", () => {
     const day = (d: string) => Date.parse(`${d}T00:00:00Z`) / 1000;
     const end = (d: string) => day(d) + 86399;
@@ -219,6 +231,9 @@ describe("filterClauses", () => {
       expect(relativeDateRange("PreviousWeek", now)).toEqual([day("2026-11-16"), end("2026-11-22")]);
       expect(relativeDateRange("ThisMonth", now)).toEqual([day("2026-11-01"), end("2026-11-30")]);
     }
+    const now = new Date("2026-11-23T19:30:00Z");
+    expect(relativeDateRange("ThisYear", now)).toEqual([day("2026-01-01"), end("2026-12-31")]);
+    expect(relativeDateRange("Past12Months", now)).toEqual([day("2025-11-22"), end("2026-11-22")]);
     expect(relativeDateRange("Nope")).toBeNull();
     const [lo, hi] = relativeDateRange("ThisMonth")!;
     expect(filterClauses(box(C("EarningsRecent"), ["ThisMonth"]))).toEqual([{ left: "f.earnings_recent", operation: "in_range", right: [lo, hi] }]);
@@ -248,6 +263,12 @@ describe("filterClauses", () => {
     expect(up("offset_range_10")).toEqual([{ left: "EMA50", operation: "above%", right: ["close", 10] }]);
     expect(down("offset_range_20")).toEqual([{ left: "EMA50", operation: "below%", right: ["close", 20] }]);
     expect(filterClauses(cond(EMA("50"), "abovePercent", { column: C("Price") }))).toEqual([]);
+    // The bands' ranges: the upper Bollinger band 100% or more above the lower one, 0% to 5% below the price.
+    const bb = (plot: string) => C("BollingerBands", { plot: `BollingerBands:${plot}`, length: "20" });
+    expect(filterClauses(cond(bb("Upper"), "abovePercent", { column: bb("Lower") }, { offsetRangeId: "offset_range_100" })))
+      .toEqual([{ left: "BB.upper", operation: "above%", right: ["BB.lower", 100] }]);
+    expect(filterClauses(cond(bb("Upper"), "belowPercent", { column: C("Price") }, { offsetRangeId: "offset_range_0_5" })))
+      .toEqual([{ left: "BB.upper", operation: "in_range%", right: ["close", 0.95, 1] }]);
   });
 
   it("gives nothing for an empty value, null for an unknown column", () => {
@@ -279,8 +300,9 @@ describe("planScreen", () => {
     expect(plan.fields).toEqual([
       "close", "change", "volume", "relative_volume_10d_calc", "market_cap_basic", "f.pe", "f.eps_dil_ttm", "f.eps_dil_growth_ttm_yoy", "dividends_yield_current", "sector", ...EXTRA_FIELDS,
     ]);
-    expect(plan.filter).toEqual([PRIMARY_UNIVERSE_CLAUSE]);
+    expect(plan.filter).toEqual([PRIMARY_UNIVERSE_CLAUSE, PRIMARY_LISTING_CLAUSE]);
     expect(planScreen({ ...defaultScreen(), primaryListing: false }, all, null).filter).toEqual([UNIVERSE_CLAUSE]);
+    expect(planScreen(defaultScreen(), (f) => f !== "listing", null).filter).toEqual([PRIMARY_UNIVERSE_CLAUSE]);
     expect(plan.sort).toEqual({ sortBy: "market_cap_basic", sortOrder: "desc" });
     expect(plan.tickers).toBeNull();
   });
@@ -288,7 +310,7 @@ describe("planScreen", () => {
   it("scans ETFs, notes and commodity trusts on an ETF screen", () => {
     const plan = planScreen(defaultEtfScreen(), all, null);
     expect(plan.filter).toEqual([ETF_UNIVERSE_CLAUSE]);
-    expect(planScreen({ ...defaultEtfScreen(), primaryListing: true }, all, null).filter).toEqual([ETF_PRIMARY_UNIVERSE_CLAUSE]);
+    expect(planScreen({ ...defaultEtfScreen(), primaryListing: true }, all, null).filter).toEqual([ETF_PRIMARY_UNIVERSE_CLAUSE, PRIMARY_LISTING_CLAUSE]);
     expect(plan.columns.map((c) => c.id)).toEqual(["Price", "Change", "VolumePrice", "RelativeVolume", "AssetsUnderManagement", "TotalHoldings", "ExpenseRatio", "AssetClass"]);
   });
 
@@ -314,9 +336,9 @@ describe("planScreen", () => {
       cond(C("Nope"), "above", { value: 1 }), // unknown column
     ];
     const plan = planScreen(s, without("EMA50"), null);
-    expect(plan.filter).toEqual([PRIMARY_UNIVERSE_CLAUSE, { left: "close", operation: "egreater", right: 5 }, { left: "sector", operation: "in_range", right: ["Technology"] }]);
+    expect(plan.filter).toEqual([PRIMARY_UNIVERSE_CLAUSE, PRIMARY_LISTING_CLAUSE, { left: "close", operation: "egreater", right: 5 }, { left: "sector", operation: "in_range", right: ["Technology"] }]);
     const full = planScreen(s, all, null);
-    expect(full.filter).toHaveLength(5);
+    expect(full.filter).toHaveLength(6);
     expect(full.filter).toContainEqual({ left: "EMA50", operation: "above%", right: ["close", 10] });
   });
 

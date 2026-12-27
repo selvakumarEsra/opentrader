@@ -378,24 +378,26 @@ mod tests {
             ticker: "AAA".into(),
             name: "Aaa Inc".into(),
             kind: "stock".into(),
-            exchange: "XNAS".into(),
+            exchange: "NASDAQ".into(),
             currency: "usd".into(),
+            market: "stocks".into(),
+            primary: None,
         }];
         Table::build(7, rows, Arc::new(refs), state.map(Arc::new))
     }
 
     fn state(asof: (i32, u32, u32)) -> StateFile {
         let mut num = HashMap::new();
-        num.insert("EMA50".to_string(), vec![Some(9.0), Some(5.0), None]);
-        num.insert("SMA5".to_string(), vec![Some(9.5), Some(4.5), None]);
-        num.insert("SMA5|next".to_string(), vec![Some(40.0), Some(16.0), None]);
-        num.insert("shares".to_string(), vec![Some(100.0), None, None]);
+        num.insert("EMA50".to_string(), vec![Some(9.0), Some(5.0), None].into_iter().collect());
+        num.insert("SMA5".to_string(), vec![Some(9.5), Some(4.5), None].into_iter().collect());
+        num.insert("SMA5|next".to_string(), vec![Some(40.0), Some(16.0), None].into_iter().collect());
+        num.insert("shares".to_string(), vec![Some(100.0), None, None].into_iter().collect());
         let mut text = HashMap::new();
-        text.insert("sector".to_string(), vec![Some("Finance".to_string()), Some("Energy".to_string()), None]);
+        text.insert("sector".to_string(), [Some("Finance"), Some("Energy"), None].into_iter().collect());
         StateFile {
             version: STATE_VERSION,
             asof: NaiveDate::from_ymd_opt(asof.0, asof.1, asof.2).unwrap(),
-            tickers: vec!["AAA".into(), "BBB".into(), "CCC".into()],
+            tickers: vec!["AAA".to_string(), "BBB".into(), "CCC".into()].into(),
             num,
             text,
         }
@@ -422,7 +424,7 @@ mod tests {
     #[test]
     fn list_field_matches_any_of_its_values() {
         let mut st = state((2026, 9, 29));
-        st.text.insert("indexes".to_string(), vec![Some("SPX,NDX".to_string()), Some("RUT".to_string()), None]);
+        st.text.insert("indexes".to_string(), [Some("SPX,NDX"), Some("RUT"), None].into_iter().collect());
         let t = table(Some(st));
         let set = |v: &[&str]| Operand::List(v.iter().map(|s| Operand::Text(s.to_string())).collect());
         let r = run(&t, &req(vec![clause("indexes", Op::InRange, set(&["NDX", "RUT"]))], Some(("name", SortOrder::Asc)))).unwrap();
@@ -541,7 +543,7 @@ mod tests {
         // AAA on 29/09: price 10, high 10.2, low 9.8, volume 1000.
         let with_values = |mut st: StateFile| {
             for (k, v) in [("Volatility.W", 3.0), ("Volatility.W|s", 8.0), ("Volatility.W|n", 3.0), ("volume|1W", 7000.0), ("volume|1W|next", 7000.0), ("Recommend.All", 0.6)] {
-                st.num.insert(k.to_string(), vec![Some(v), None, None]);
+                st.num.insert(k.to_string(), vec![Some(v), None, None].into_iter().collect());
             }
             st
         };
@@ -571,7 +573,7 @@ mod tests {
         // AAA on 29/09: volume 1000; D's volume 800 (S's previous session).
         let with_values = |mut st: StateFile| {
             for (k, v) in [("volume_change", 60.0), ("volume_change_abs", 300.0), ("volume_change|next", 800.0)] {
-                st.num.insert(k.to_string(), vec![Some(v), None, None]);
+                st.num.insert(k.to_string(), vec![Some(v), None, None].into_iter().collect());
             }
             st
         };
@@ -590,14 +592,60 @@ mod tests {
     }
 
     #[test]
+    fn change_from_open_and_last_trade_fields() {
+        let mut a = mrow("AAA", 10.0, 1000.0, true, "2026-09-29T20:30:00Z");
+        a.open = 9.5;
+        let b = mrow("BBB", 4.0, 5000.0, true, "2026-09-28T20:30:00Z");
+        let mut t = Table::build(1, vec![a, b], Arc::new(vec![]), None);
+        // The latest session that opened: Tue 29/09; BBB last traded on Mon 28/09.
+        t.session = NaiveDate::from_ymd_opt(2026, 9, 29);
+        let v = |id: &str, i: usize| Field::parse(id).unwrap().eval(&t, &t.rows[i]);
+        assert_eq!(v("change_from_open_abs", 0), Some(Val::Num(0.5)));
+        assert_eq!((v("active_symbol", 0), v("active_symbol", 1)), (Some(Val::Num(1.0)), Some(Val::Num(0.0))));
+        let r = run(&t, &req(vec![clause("active_symbol", Op::Equal, Operand::Num(0.0))], None)).unwrap();
+        assert_eq!(tickers(&r), vec!["BBB"]);
+    }
+
+    #[test]
+    fn ipo_price_performance_and_country() {
+        // AAA: price 10, offered at 4.
+        let mut st = state((2026, 9, 28));
+        st.num.insert("f.ipo_price".to_string(), vec![Some(4.0), None, None].into_iter().collect());
+        st.text.insert("f.country".to_string(), [Some("Canada"), None, None].into_iter().collect());
+        let t = table(Some(st));
+        let v = |id: &str| Field::parse(id).unwrap().eval(&t, &t.rows[0]);
+        assert_eq!(v("f.ipo_price_perf"), Some(Val::Num(150.0)));
+        assert_eq!(v("f.country"), Some(Val::Text("Canada")));
+        assert_eq!(crate::screener::fields::text_values(&t, "f.country").unwrap(), vec!["Canada".to_string()]);
+    }
+
+    #[test]
+    fn average_turnover_field() {
+        // AAA on 29/09: price 10, volume 1000; the 9 bars before hold 81,000 of close x volume.
+        let with_values = |mut st: StateFile| {
+            for (k, v) in [("AvgValue.Traded_10d", 9000.0), ("AvgValue.Traded_10d|next", 81000.0)] {
+                st.num.insert(k.to_string(), vec![Some(v), None, None].into_iter().collect());
+            }
+            st
+        };
+        let t = table(Some(with_values(state((2026, 9, 28)))));
+        let v = |id: &str| Field::parse(id).unwrap().eval(&t, &t.rows[0]);
+        assert_eq!(v("AvgValue.Traded_10d"), Some(Val::Num(9100.0)));
+        let t = table(Some(with_values(state((2026, 9, 29)))));
+        assert_eq!(Field::parse("AvgValue.Traded_10d").unwrap().eval(&t, &t.rows[0]), Some(Val::Num(9000.0)));
+        let ids: Vec<String> = crate::screener::fields::catalog(&table(Some(state((2026, 9, 28))))).into_iter().filter(|f| f.available).map(|f| f.id).collect();
+        assert!(!ids.contains(&"AvgValue.Traded_10d".to_string()));
+    }
+
+    #[test]
     fn fundamentals_and_their_price_ratios() {
         // AAA: price 10, 100 shares (market cap 1000).
         let mut st = state((2026, 9, 28));
         let col = |a: f64| vec![Some(a), None, None];
         for (k, v) in [("f.eps_dil_ttm", 2.0), ("f.eps_dil_growth_ttm_yoy", 25.0), ("f.revenue_ps_ttm", 4.0), ("f.total_debt_fq", 300.0), ("f.cash_fq", 100.0), ("f.ebitda_ttm", 240.0), ("f.div_indicated", 0.5), ("f.market_cap_1y", 500.0)] {
-            st.num.insert(k.to_string(), col(v));
+            st.num.insert(k.to_string(), col(v).into_iter().collect());
         }
-        st.text.insert("f.fiscal_period".to_string(), vec![Some("Q3 2026".to_string()), None, None]);
+        st.text.insert("f.fiscal_period".to_string(), [Some("Q3 2026"), None, None].into_iter().collect());
         let t = table(Some(st));
         let row = &t.rows[0];
         let v = |id: &str| Field::parse(id).unwrap().eval(&t, row);
@@ -617,6 +665,42 @@ mod tests {
         let ids: Vec<String> = crate::screener::fields::catalog(&t).into_iter().map(|f| f.id).collect();
         assert!(ids.contains(&"f.eps_dil_ttm".to_string()) && ids.contains(&"f.ev_ebitda".to_string()) && ids.contains(&"f.fiscal_period".to_string()));
         assert!(!ids.contains(&"f.pb".to_string()));
+        // A fundamental the state does not hold (a screen saved by another version of the app) shows no value.
+        let req = ScanRequest {
+            columns: vec!["f.not_there".into(), "f.eps_dil_ttm".into()],
+            filter: Vec::new(),
+            sort: Some(SortSpec { sort_by: "f.not_there".into(), sort_order: SortOrder::Desc }),
+            range: (0, 1),
+            tickers: None,
+        };
+        assert_eq!(run(&t, &req).unwrap().rows[0].d, [None, Some(Cell::Num(2.0))]);
+    }
+
+    #[test]
+    fn ratios_of_the_more_fundamentals() {
+        // AAA: price 10, 100 shares (market cap 1000), EV 1200.
+        let mut st = state((2026, 9, 28));
+        let col = |a: f64| vec![Some(a), Some(-a), None];
+        for (k, v) in [("f.eps_dil_ttm", 2.0), ("f.total_debt_fq", 300.0), ("f.cash_fq", 100.0), ("f.fcf_ttm", 60.0), ("f.gross_profit_ttm", 400.0), ("f.wc_ps_fq", 4.0), ("f.net_buyback_ttm", 20.0), ("f.ebitda_fy", 500.0), ("f.employees", 50.0)] {
+            st.num.insert(k.to_string(), col(v).into_iter().collect());
+        }
+        let t = table(Some(st));
+        let v = |id: &str, r: usize| Field::parse(id).unwrap().eval(&t, &t.rows[r]);
+        assert_eq!(v("f.ev_fcf", 0), Some(Val::Num(20.0)));
+        assert_eq!(v("f.ev_gross_profit", 0), Some(Val::Num(3.0)));
+        assert_eq!(v("f.price_wc", 0), Some(Val::Num(2.5)));
+        assert_eq!(v("f.earnings_yield", 0), Some(Val::Num(20.0)));
+        assert_eq!(v("f.buyback_yield", 0), Some(Val::Num(2.0)));
+        assert_eq!(v("f.ebitda_per_employee_fy", 0), Some(Val::Num(10.0)));
+        // A negative free cash flow, gross profit or working capital has no ratio; a loss has a negative yield; no
+        // employees, no per-employee value.
+        assert_eq!(v("f.ev_fcf", 1), None);
+        assert_eq!(v("f.price_wc", 1), None);
+        assert!(matches!(v("f.earnings_yield", 1), Some(Val::Num(y)) if y < 0.0));
+        assert_eq!(v("f.ebitda_per_employee_fy", 1), None);
+        let ids: Vec<String> = crate::screener::fields::catalog(&t).into_iter().map(|f| f.id).collect();
+        assert!(ids.contains(&"f.ev_fcf".to_string()) && ids.contains(&"f.ebitda_per_employee_fy".to_string()));
+        assert!(!ids.contains(&"f.total_assets_per_employee_fy".to_string()));
     }
 
     #[test]
@@ -696,7 +780,7 @@ mod live_step {
     pub(super) async fn load_state() -> StateFile {
         let src = std::env::var("SCREENER_STATE").unwrap();
         if src == "gateway" {
-            return crate::screener::state::fetch(None).await.unwrap().expect("gateway serves the state");
+            return crate::screener::state::fetch(None, None).await.unwrap().expect("gateway serves the state");
         }
         serde_json::from_slice(&std::fs::read(src).unwrap()).unwrap()
     }

@@ -17,8 +17,10 @@ import { splitSymbol } from "../../data/symbol-name";
 import { symbolSessions } from "../../data/session";
 import { symbolInfoGroups, type InfoField } from "../../data/symbol-info";
 import { fieldText, pluginFields } from "../../data/plugin-fields";
+import { iconBody, iconNode } from "./inline-icon";
 import { sessionTimeline } from "./legend-status";
 import { SessionTimelineView } from "./LegendStatusPopup";
+import { serverNow } from "../../data/server-clock";
 
 type Props = { symbol: string; onClose: () => void };
 
@@ -30,7 +32,7 @@ export function SymbolInfoDialog(props: Props) {
   // A data plugin's instrument values (circuit limits…): a group of their own after the symbol's (#383).
   const plugin = pluginFields(() => props.symbol);
   const [allDays, setAllDays] = createSignal(false);
-  const [now, setNow] = createSignal(Math.floor(Date.now() / 1000));
+  const [now, setNow] = createSignal(Math.floor(serverNow() / 1000));
   const groups = createMemo(() => {
     const i = info();
     const exchange = splitSymbol(props.symbol).exchange;
@@ -60,7 +62,7 @@ export function SymbolInfoDialog(props: Props) {
   });
 
   onMount(() => {
-    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 30_000);
+    const timer = setInterval(() => setNow(Math.floor(serverNow() / 1000)), 30_000);
     onCleanup(() => clearInterval(timer));
   });
 
@@ -84,7 +86,7 @@ export function SymbolInfoDialog(props: Props) {
           <div class="sid-session-header">
             <span class="sid-label">Session</span>
             <button type="button" class="sid-all" aria-expanded={allDays()} onClick={() => setAllDays(!allDays())}>
-              <svg classList={{ "is-open": allDays() }} viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" d="m5 7.5 4 3.5 4-3.5" /></svg>
+              <svg classList={{ "is-open": allDays() }} viewBox="0 0 18 18" width="18" height="18" aria-hidden="true" innerHTML={iconBody("glyph-caret-down-18")} />
               All sessions
             </button>
           </div>
@@ -120,14 +122,14 @@ function Field(props: { field: InfoField }) {
           {(href) => (
             <a class="sid-link" href={href()} target="_blank" rel="noreferrer">
               <span>{props.field.value}</span>
-              <svg class="sid-link-icon" viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" d="M10.5 4.5h3v3m0-3L8 10m-1-5.5H5.5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V11" /></svg>
+              {iconNode("glyph-external-link-18", { class: "sid-link-icon", "aria-hidden": "true" })}
             </a>
           )}
         </Show>
         <Show when={props.field.copy}>
           <Tooltip text={copied() ? "Text copied to clipboard" : "Copy"}>
             <button type="button" class="sid-copy" aria-label="Copy" onClick={copy}>
-              <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" d="M6.5 2.5h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm-2 3h-.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-.5" /></svg>
+              {iconNode("glyph-copy-18", { "aria-hidden": "true" })}
             </button>
           </Tooltip>
         </Show>

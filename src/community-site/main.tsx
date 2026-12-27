@@ -1,39 +1,48 @@
 /*
- * OpenTrader Community website (community.opentrader.markets): a community
+ * OpenTrader Community website, served by the owner's market data hub under `<hub>/community` (REQ-COMC-004): a community
  * that informs, then lets you go. Every post declares a type; ideas carry
  * levels and settle against price, so authors build a track record, not a
  * following; readers say why a post was useful instead of voting. The home
  * feed starts at the last visit and ends when you're caught up.
  *
- * Reading is open to everyone; posting, replying and rating need a sign-in
- * (pop-up, public/community-auth.html). The desktop app's Community panel
+ * The hub's members only: the site signs in on the portal's own page and its requests carry the portal's session
+ * cookie (no hub token in the page). The desktop app's Community panel
  * is the other, compact design of the same content; the account, the
  * notifications and the moderation queue reuse its views, restyled here.
  */
 import { render } from "solid-js/web";
-import { Match, Show, Switch, createResource, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createResource, createSignal } from "solid-js";
 import { hydrateKv } from "../data/kv";
 import { api } from "../data/community/api";
-import { initSession, me } from "../data/community/session";
+import { access, initSession, me, ready } from "../data/community/session";
 import { startNotifications } from "../data/community/notifications";
 import { ModQueue } from "../window/right-rail/community/ModQueue";
 import { AboutView, AccountView, NotificationsView } from "../window/right-rail/community/MoreViews";
 import { SignInBox } from "../community-shared/parts";
-import { ContactPage } from "./ContactPage";
 import { TopBar } from "./TopBar";
 import { Home } from "./Home";
 import { PostPage } from "./PostPage";
 import { Compose } from "./Compose";
+import { EditPost } from "./EditPost";
 import { GeneralPage, TickerPage } from "./TickerPage";
+import { BacktestsPage } from "./Backtest";
+import { AnnouncementsPage } from "./Announcements";
 import { SearchPage } from "./SearchPage";
 import { ProfilePage } from "./ProfilePage";
 import { TickersPage } from "./TickersPage";
 import { SuggestCompose, SuggestionsPage } from "./SuggestionsPage";
-import { go, navigate, route, type Route } from "./router";
+import { go, siteHref, navigate, route, type Route } from "./router";
 import { communityHref } from "./ui";
 import "./site.css";
 
-const APP_URL = "https://opentrader.markets";
+/** Footer links the fork's build sets (REQ-COMC-001); one not set is not shown. */
+const envUrl = (v: unknown): string | null => (typeof v === "string" && /^https?:\/\//.test(v.trim()) ? v.trim() : null);
+const FOOTER = [
+  { label: "Guidelines", url: envUrl(import.meta.env.VITE_COMMUNITY_RULES_URL) },
+  { label: "Terms", url: envUrl(import.meta.env.VITE_COMMUNITY_TERMS_URL) },
+  { label: "Privacy", url: envUrl(import.meta.env.VITE_COMMUNITY_PRIVACY_URL) },
+  { label: "Get the app", url: envUrl(import.meta.env.VITE_APP_DOWNLOAD_URL) },
+].filter((l): l is { label: string; url: string } => !!l.url);
 
 const TITLES: Partial<Record<Route["page"], string>> = {
   home: "OpenTrader Community",
@@ -41,10 +50,10 @@ const TITLES: Partial<Record<Route["page"], string>> = {
   suggestions: "Suggestions · OpenTrader Community",
   suggest: "Suggest a feature · OpenTrader Community",
   submit: "New post · OpenTrader Community",
+  edit: "Edit post · OpenTrader Community",
   notifications: "Notifications · OpenTrader Community",
   account: "Account · OpenTrader Community",
   queue: "Moderation queue · OpenTrader Community",
-  contact: "Contact and reports · OpenTrader Community",
   signin: "Sign in · OpenTrader Community",
   notfound: "Page not found · OpenTrader Community",
 };
@@ -54,12 +63,27 @@ function back(): void {
   else navigate("/");
 }
 
-function SignInPage(props: { next: string }) {
-  const [providers] = createResource(() => api.providers().then((r) => r.providers).catch(() => [] as string[]));
+/** The prompt shown instead of a page while signed out (REQ-COMC-004.A4, A5). */
+function SignInGate() {
   const [error, setError] = createSignal<string | null>(null);
   return (
     <section class="cs-signin">
-      <SignInBox providers={providers() ?? null} error={error()} onError={setError} onSignedIn={() => navigate(props.next)} />
+      <SignInBox error={error()} onError={setError} onSignedIn={() => {}} />
+    </section>
+  );
+}
+
+/** Sign in: the portal's own sign-in page, which comes back here; then on to `next` (REQ-COMC-004.A2). */
+function SignInPage(props: { next: string }) {
+  const [error, setError] = createSignal<string | null>(null);
+  createEffect(() => {
+    if (ready() && me()) navigate(props.next.startsWith("/") ? props.next : "/", { replace: true });
+  });
+  return (
+    <section class="cs-signin">
+      <Show when={ready()} fallback={<p class="cs-loading">Loading…</p>}>
+        <SignInBox error={error()} onError={setError} onSignedIn={() => navigate(props.next)} />
+      </Show>
     </section>
   );
 }
@@ -94,46 +118,49 @@ function Site() {
       <Show when={r().page !== "submit"}><TopBar /></Show>
       {syncTitle()}
       <div class="cs-frame">
-        <Switch>
-          <Match when={r().page === "home"}><Home /></Match>
-          <Match when={r().page === "ticker" && (r() as { ticker: string }).ticker}>{(t) => <TickerPage ticker={t()} />}</Match>
-          <Match when={r().page === "general"}><GeneralPage /></Match>
-          <Match when={r().page === "post" && (r() as { id: string }).id}>{(id) => <PostPage id={id()} />}</Match>
-          <Match when={r().page === "submit" && (r() as Extract<Route, { page: "submit" }>)}>{(s) => <Compose to={s().to} type={s().type} />}</Match>
-          <Match when={r().page === "search"}><SearchPage q={(r() as { q: string }).q} /></Match>
-          <Match when={r().page === "user" && (r() as { name: string }).name}>{(n) => <ProfilePage name={n()} />}</Match>
-          <Match when={r().page === "tickers"}><TickersPage /></Match>
-          <Match when={r().page === "suggestions"}><SuggestionsPage /></Match>
-          <Match when={r().page === "suggest"}><SuggestCompose /></Match>
-          <Match when={r().page === "about" && (r() as { community: string }).community}>{(id) => <Narrow><AboutPage id={id()} /></Narrow>}</Match>
-          <Match when={r().page === "notifications"}>
-            <Narrow><div class="cs-panel-page"><NotificationsView onBack={back} onOpenPost={(id) => navigate(`/p/${id}`)} /></div></Narrow>
-          </Match>
-          <Match when={r().page === "account"}><Narrow><div class="cs-panel-page"><AccountView onBack={() => navigate("/")} /></div></Narrow></Match>
-          <Match when={r().page === "queue"}>
-            <Narrow><div class="cs-panel-page"><ModQueue onBack={back} onOpenPost={(id) => id && navigate(`/p/${id}`)} /></div></Narrow>
-          </Match>
-          <Match when={r().page === "contact"}><Narrow><div class="cs-panel-page"><ContactPage onBack={back} /></div></Narrow></Match>
-          <Match when={r().page === "signin" && (r() as { next: string }).next}>{(next) => <Narrow><SignInPage next={next()} /></Narrow>}</Match>
-          <Match when={r().page === "notfound"}>
-            <Narrow><p class="cs-page-msg">This page doesn't exist. <a href="/" onClick={go("/")}>Back to the community</a>.</p></Narrow>
-          </Match>
-        </Switch>
+        {/* Anonymous reads are off on the hub (REQ-COMC-004.A4): signed out, or once the portal session has ended, a
+            page shows the sign-in prompt and nothing of the community. */}
+        <Show when={ready() || r().page === "notfound"} fallback={<p class="cs-loading">Loading…</p>}>
+          <Show when={access() === "member" || r().page === "signin" || r().page === "notfound"} fallback={<Narrow><SignInGate /></Narrow>}>
+            <Switch>
+              <Match when={r().page === "home"}><Home /></Match>
+              <Match when={r().page === "ticker" && (r() as { ticker: string }).ticker}>{(t) => <TickerPage ticker={t()} />}</Match>
+              <Match when={r().page === "general"}><GeneralPage /></Match>
+              <Match when={r().page === "backtests"}><BacktestsPage /></Match>
+              <Match when={r().page === "announcements"}><AnnouncementsPage /></Match>
+              <Match when={r().page === "post" && (r() as { id: string }).id}>{(id) => <PostPage id={id()} />}</Match>
+              <Match when={r().page === "edit" && (r() as { id: string }).id}>{(id) => <EditPost id={id()} />}</Match>
+              <Match when={r().page === "submit" && (r() as Extract<Route, { page: "submit" }>)}>{(s) => <Compose to={s().to} type={s().type} />}</Match>
+              <Match when={r().page === "search"}><SearchPage q={(r() as { q: string }).q} /></Match>
+              <Match when={r().page === "user" && (r() as { name: string }).name}>{(n) => <ProfilePage name={n()} />}</Match>
+              <Match when={r().page === "tickers"}><TickersPage /></Match>
+              <Match when={r().page === "suggestions"}><SuggestionsPage /></Match>
+              <Match when={r().page === "suggest"}><SuggestCompose /></Match>
+              <Match when={r().page === "about" && (r() as { community: string }).community}>{(id) => <Narrow><AboutPage id={id()} /></Narrow>}</Match>
+              <Match when={r().page === "notifications"}>
+                <Narrow><div class="cs-panel-page"><NotificationsView onBack={back} onOpenPost={(id) => navigate(`/p/${id}`)} /></div></Narrow>
+              </Match>
+              <Match when={r().page === "account"}><Narrow><div class="cs-panel-page"><AccountView onBack={() => navigate("/")} /></div></Narrow></Match>
+              <Match when={r().page === "queue"}>
+                <Narrow><div class="cs-panel-page"><ModQueue onBack={back} onOpenPost={(id) => id && navigate(`/p/${id}`)} /></div></Narrow>
+              </Match>
+              <Match when={r().page === "signin" && (r() as { next: string }).next}>{(next) => <Narrow><SignInPage next={next()} /></Narrow>}</Match>
+              <Match when={r().page === "notfound"}>
+                <Narrow><p class="cs-page-msg">This page doesn't exist. <a href={siteHref("/")} onClick={go("/")}>Back to the community</a>.</p></Narrow>
+              </Match>
+            </Switch>
+          </Show>
+        </Show>
       </div>
       <footer class="cs-foot">
-        <a href={`${APP_URL}/community-rules.html`}>Guidelines</a>
-        <a href={`${APP_URL}/terms.html`}>Terms</a>
-        <a href={`${APP_URL}/privacy.html`}>Privacy</a>
-        <a href={`${APP_URL}/legal.html`}>Legal notice</a>
-        <a href="/contact" onClick={go("/contact")}>Contact and reports</a>
-        <a href={`${APP_URL}/download.html`}>Get the app</a>
-        <span>Posts are members' opinions, not financial advice. Prices delayed 15 minutes. Markets: US stocks.</span>
+        <For each={FOOTER}>{(l) => <a href={l.url}>{l.label}</a>}</For>
+        <span>Posts are members' opinions, not financial advice.</span>
       </footer>
     </div>
   );
 }
 
-// The server writes the page's content in for search engines (deploy/community/src/pages.ts): the live page replaces it.
+// The hub writes the page's title and description only (anonymous reads are off): the live page replaces the rest.
 void hydrateKv().finally(() => {
   const root = document.getElementById("root")!;
   root.textContent = "";

@@ -33,6 +33,7 @@ import {
   setRailSelectedTool,
   toggleFavoriteTool,
 } from "./favorite-tools";
+import { iconBody, iconNode } from "../chart/inline-icon";
 import { FontIconPicker, type FontIconTab } from "./FontIconPicker";
 import { findOverlaySpec } from "lightweight-charts-drawing/core/specs";
 import { PLACE_AT_CURSOR_EVENT, type PlaceAtCursorDetail } from "./DrawingsOverlay";
@@ -93,6 +94,12 @@ function isToolImplemented(toolId: string): boolean {
 }
 
 type Props = {
+  /** The panel is collapsed: its rail is hidden but the toolbar stays mounted,
+   *  so the favorites toolbar, the hotkeys and the icon picker still work (#447). */
+  collapsed: boolean;
+  /** This toolbar takes the drawing hotkeys and the favorites toolbar's picks (false: another instance does, as the
+   *  drawing panels of a screen's charts leave them to the chart tabs' one, always mounted). */
+  hotkeys?: boolean;
   /** Currently-armed tool id; `null` when nothing is armed. App owns this. */
   armedTool: string | null;
   setArmedTool: (id: string | null) => void;
@@ -170,8 +177,8 @@ const modeOn = (m: ObjectsMode, st: { drawings: boolean; indicators: boolean }) 
   m === "all" ? st.drawings && st.indicators : st[m];
 const SYNC_LABELS: Record<SyncMode, string> = {
   none: "No sync",
-  layout: "New drawings sync in layout",
-  global: "New drawings sync globally",
+  layout: "Sync new drawings in the layout",
+  global: "Sync new drawings everywhere",
 };
 /** Sync button tooltip per mode (`drawingSyncMode-button` title). */
 const SYNC_TOOLTIPS: Record<SyncMode, string> = {
@@ -229,7 +236,7 @@ export function DrawingToolbar(props: Props) {
   // button is a split control: the icon toggles magnet, the caret opens this.
   const [magnetMenuOpen, setMagnetMenuOpen] = createSignal(false);
   // Right-click context menu on the toolbar background — its single item is the
-  // "Show / Hide Favorite Drawing Tools Toolbar" toggle (inverse of the
+  // "Show / Hide the favorite drawing tools bar" toggle (inverse of the
   // favorites bar's own "Hide …" menu). Null when closed; else the {x,y} anchor.
   const [toolbarMenu, setToolbarMenu] = createSignal<{ x: number; y: number } | null>(null);
   let root!: HTMLElement;
@@ -279,9 +286,7 @@ export function DrawingToolbar(props: Props) {
               setOpen(next);
             }}
           >
-            <svg viewBox="0 0 10 16" width="4" height="7" aria-hidden="true">
-              <path d="M.6 1.4l1.4-1.4 8 8-8 8-1.4-1.4 6.389-6.532-6.389-6.668z" />
-            </svg>
+            {iconNode("glyph-caret-right-4x7", { "aria-hidden": "true" })}
           </button>
         </Tooltip>
         <Show when={open()}>
@@ -401,6 +406,12 @@ export function DrawingToolbar(props: Props) {
 
     // The favorites toolbar drives tool selection through the SAME path via an
     // app event, so MRU-promotion + arming stays in one place.
+    onCleanup(() => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("mousedown", onMenuDown);
+      document.removeEventListener("keydown", onEsc);
+    });
+    if (props.hotkeys === false) return;
     const offSelectTool = onAppEvent("select-drawing-tool", (d) => {
       const id = d?.toolId;
       if (id) selectTool(id);
@@ -464,9 +475,6 @@ export function DrawingToolbar(props: Props) {
     document.addEventListener("keydown", onHideAllHotkey);
 
     onCleanup(() => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("mousedown", onMenuDown);
-      document.removeEventListener("keydown", onEsc);
       document.removeEventListener("keydown", onHotkey);
       document.removeEventListener("keydown", onHideAllHotkey);
       offSelectTool();
@@ -475,7 +483,7 @@ export function DrawingToolbar(props: Props) {
 
   return (
     <aside
-      class="drawing-toolbar"
+      class={"drawing-toolbar" + (props.collapsed ? " is-collapsed" : "")}
       aria-label="Drawing tools"
       ref={root as HTMLElement}
       onContextMenu={(e) => {
@@ -538,9 +546,7 @@ export function DrawingToolbar(props: Props) {
                           setOpenGroup(isOpen() ? null : group.id);
                         }}
                       >
-                        <svg viewBox="0 0 10 16" width="4" height="7" aria-hidden="true">
-                          <path d="M.6 1.4l1.4-1.4 8 8-8 8-1.4-1.4 6.389-6.532-6.389-6.668z" />
-                        </svg>
+                        {iconNode("glyph-caret-right-4x7", { "aria-hidden": "true" })}
                       </button>
                     </Tooltip>
                     <Show when={isOpen()}>
@@ -623,18 +629,8 @@ export function DrawingToolbar(props: Props) {
                                           toggleFavoriteTool(tool.id);
                                         }}
                                       >
-                                        {/* 5-point star, viewBox 0 0 18 18 — rendered
-                                         * at its native 18×18 (the
-                                         * preset-menu-favorite-button size). */}
-                                        <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
-                                          <path
-                                            fill={fav() ? "currentColor" : "none"}
-                                            stroke="currentColor"
-                                            stroke-width="1.2"
-                                            stroke-linejoin="round"
-                                            d="M9 2.2l1.96 3.97 4.38.64-3.17 3.09.75 4.36L9 12.16l-3.92 2.06.75-4.36L2.66 6.81l4.38-.64z"
-                                          />
-                                        </svg>
+                                        {/* Star at its own 18×18 (the preset-menu-favorite-button size): filled once a favorite. */}
+                                        <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true" innerHTML={iconBody(fav() ? "glyph-star-fill-18" : "glyph-star-18")} />
                                       </button>
                                     </div>
                                   );
@@ -692,7 +688,7 @@ export function DrawingToolbar(props: Props) {
            *  opens a Weak/Strong strength menu + a "Snap to indicator" checkbox. */}
           <div class={"drawing-tool-group" + (magnetMenuOpen() ? " open" : "")}>
             <Tooltip
-              text="Magnet mode snaps drawings placed near price bars to the closest OHLC value"
+              text="With the magnet on, a point placed near a bar snaps to its nearest open, high, low or close"
               hotkey="Ctrl"
               side="right"
               width="narrow"
@@ -728,9 +724,7 @@ export function DrawingToolbar(props: Props) {
                   setMagnetMenuOpen(!magnetMenuOpen());
                 }}
               >
-                <svg viewBox="0 0 10 16" width="4" height="7" aria-hidden="true">
-                  <path d="M.6 1.4l1.4-1.4 8 8-8 8-1.4-1.4 6.389-6.532-6.389-6.668z" />
-                </svg>
+                {iconNode("glyph-caret-right-4x7", { "aria-hidden": "true" })}
               </button>
             </Tooltip>
             <Show when={magnetMenuOpen()}>
@@ -836,9 +830,7 @@ export function DrawingToolbar(props: Props) {
                   setSyncMenuOpen(!syncMenuOpen());
                 }}
               >
-                <svg viewBox="0 0 10 16" width="4" height="7" aria-hidden="true">
-                  <path d="M.6 1.4l1.4-1.4 8 8-8 8-1.4-1.4 6.389-6.532-6.389-6.668z" />
-                </svg>
+                {iconNode("glyph-caret-right-4x7", { "aria-hidden": "true" })}
               </button>
             </Tooltip>
             <Show when={syncMenuOpen()}>
@@ -905,9 +897,7 @@ export function DrawingToolbar(props: Props) {
                   setRemoveMenuOpen(!removeMenuOpen());
                 }}
               >
-                <svg viewBox="0 0 10 16" width="4" height="7" aria-hidden="true">
-                  <path d="M.6 1.4l1.4-1.4 8 8-8 8-1.4-1.4 6.389-6.532-6.389-6.668z" />
-                </svg>
+                {iconNode("glyph-caret-right-4x7", { "aria-hidden": "true" })}
               </button>
             </Tooltip>
             <Show when={removeMenuOpen()}>
@@ -965,14 +955,14 @@ export function DrawingToolbar(props: Props) {
         <div class="drawing-toolbar-section">
           {/* Static title, whatever the bar's state; the
            *  button's active state shows whether the bar is visible. */}
-          <Tooltip text="Show Favorite Drawing Tools Toolbar" side="right">
+          <Tooltip text="Show the favorite drawing tools bar" side="right">
             <button
               type="button"
               class={
                 "ot-toolbar-button drawing-tool-btn drawing-fav-toggle" +
                 (favoritesToolbarVisible() ? " active" : "")
               }
-              aria-label="Show Favorite Drawing Tools Toolbar"
+              aria-label="Show the favorite drawing tools bar"
               aria-pressed={favoritesToolbarVisible()}
               onClick={() => setFavoritesToolbarVisible(!favoritesToolbarVisible())}
             >
@@ -1006,7 +996,7 @@ export function DrawingToolbar(props: Props) {
               }}
             >
               <span class="drawing-tool-submenu-label">
-                {favoritesToolbarVisible() ? "Hide Favorite Drawing Tools Toolbar" : "Show Favorite Drawing Tools Toolbar"}
+                {favoritesToolbarVisible() ? "Hide the favorite drawing tools bar" : "Show the favorite drawing tools bar"}
               </span>
             </button>
           </div>

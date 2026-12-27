@@ -5,6 +5,8 @@
  * handler of them runs, so the parts reach each other through it without
  * optional calls.
  */
+import type { SavedView } from "../saved-view";
+import type { TestRange } from "../../shell/tabs";
 import type { LegendValues } from "../ChartLegend";
 import type { SetStoreFunction } from "solid-js/store";
 import type { Accessor, Resource, Setter } from "solid-js";
@@ -25,6 +27,7 @@ import type { CompareEntry, PaneIndicatorSettings } from "../../shell/tabs";
 import type { ChartEdits } from "../../shell/chart-edits";
 import type { DrawingStore } from "../../drawings/drawing-store";
 import type { PaneEdits } from "./pane-edits";
+import type { PaneSizes } from "../pane-sizes";
 import type { Draft } from "../../header/chart-settings";
 import { appearanceFrom } from "../../header/chart-settings";
 import { readChartTokens } from "../chart-tokens";
@@ -43,6 +46,7 @@ import type { CompareApi } from "./compare";
 import type { SourcesApi } from "./sources";
 import type { SnapshotApi } from "./snapshot";
 import type { LiveApi } from "./live";
+import type { FootprintApi } from "./footprint";
 import type { NewsApi } from "./news";
 import type { EventsApi } from "./events";
 import type { EventMarkersPrimitive } from "../event-markers";
@@ -55,6 +59,8 @@ import type { LegendApi } from "./legend";
 import type { SourceMenuApi } from "./source-menu";
 import type { ScalesApi } from "./scales";
 import type { ReplayApi } from "./replay";
+import type { PointPickApi } from "./point-pick";
+import type { StudyPointsApi } from "./study-points";
 import type { TradingLinesApi } from "./trading-lines";
 import type { FutureAxisApi } from "./future-axis";
 import type { SeriesApi } from "./series";
@@ -75,6 +81,12 @@ export type ChartViewProps = {
   /** Saved id of the chart in its layout (a saved replay is matched by it). */
   chartUid?: string;
   chartType?: ChartTypeId;
+  /** The chart of a Script Lab tab (#444): it feeds the Lab's bar inspector. */
+  lab?: boolean;
+  /** Script Lab's pinned test data: the studies run on these bars only (test-range.ts). */
+  testRange?: TestRange;
+  /** Its split in and out of sample (first out-of-sample bar, UNIX seconds, #445). */
+  testSplit?: number;
   armedTool?: string | null;
   /** Cursor-group interaction mode; drives the chart-host cursor + overlay
    *  erase/laser behaviour. */
@@ -117,6 +129,8 @@ export type ChartViewProps = {
   /** Pane group of the study pane the main series was dragged into (absent
    *  = the series has a pane of its own). */
   seriesPane?: string;
+  /** Saved sizes and collapsed states of the panes (pane-sizes.ts). */
+  paneSizes?: PaneSizes;
   /** Scale the main series is pinned to (series menu "Pin to scale"), absent = the scales side. */
   seriesScale?: string;
   /** Persisted drawing order of the sources, front first (Object tree). */
@@ -168,9 +182,8 @@ export type ChartViewProps = {
   settings?: Draft;
   /** Persisted visible logical range (bar-index based) for THIS pane. Restored
    *  when new data loads instead of snapping to the latest bars; undefined or
-   *  out-of-bounds falls back to the default framing. `last` = index of the
-   *  last item when saved (price-based types: their item count changes). */
-  visibleLogicalRange?: { from: number; to: number; last?: number; barSpacing?: number; rightOffset?: number };
+   *  out-of-bounds falls back to the default framing (saved-view.ts). */
+  visibleLogicalRange?: SavedView;
   /** First framing of a chart added by a larger template (see PaneChart). */
   initialScale?: { barSpacing: number; rightOffset: number };
 };
@@ -210,7 +223,8 @@ export interface ChartCore {
   /** The chart's crosshair handler (legend, crosshair sync), for a crosshair the chart was told to show (an armed
    *  drawing tool): the chart reports no move for it. */
   emitCrosshair: ((param: MouseEventParams) => void) | null;
-  crosshairAt: { time: number; y: number } | null;
+  /** The crosshair on a bar of the main pane; `x` when the mouse put it there (a mirrored one follows its time). */
+  crosshairAt: { time: number; y: number; x?: number } | null;
   crosshairPrice: number | null;
   ctxMenu: Accessor<ChartMenuState | null>;
   currentTokens: () => ReturnType<typeof readChartTokens>;
@@ -225,7 +239,7 @@ export interface ChartCore {
   hoveredStudy: string | null;
   indLegend: () => IndicatorLegendRow[];
   lastLegendTime: number | undefined;
-  /** "Lock vertical cursor line by time" views (crosshair-lock.ts): the time label on the main series, the line
+  /** "Pin the vertical cursor line to a time" views (crosshair-lock.ts): the time label on the main series, the line
    *  and padlock in every pane (created with the chart). */
   lockViews: CrosshairLockViews | null;
   lockAxis: CrosshairLockAxisPrimitive | null;
@@ -293,6 +307,7 @@ export type ChartCx = ChartCore &
   SourcesApi &
   SnapshotApi &
   LiveApi &
+  FootprintApi &
   NewsApi &
   EventsApi &
   PointerApi &
@@ -304,6 +319,8 @@ export type ChartCx = ChartCore &
   SourceMenuApi &
   ScalesApi &
   ReplayApi &
+  PointPickApi &
+  StudyPointsApi &
   TradingLinesApi &
   FutureAxisApi &
   SeriesApi &

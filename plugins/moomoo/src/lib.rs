@@ -333,6 +333,11 @@ impl Plugin {
         if let Err(e) = self.client.request(proto::QOT_SUB, stream::sub_request(&symbols, true)).await {
             println!("[warn] live prices of {} are off: {e}", symbols.join(", "));
             self.subs.lock().await.forget(&symbols);
+            return;
+        }
+        // Their best bid and ask (REQ-UPS-003): asked apart, so a refusal (no order book rights) keeps the prices.
+        if let Err(e) = self.client.request(proto::QOT_SUB, stream::book_request(&symbols, true)).await {
+            println!("[info] bid and ask of {} are off: {e}", symbols.join(", "));
         }
     }
 
@@ -342,6 +347,9 @@ impl Plugin {
             let now = chrono::Utc::now().timestamp();
             match e {
                 Event::Connected => {
+                    // OpenD can be read now: the symbols the app asked while it could not be reached are asked again
+                    // (plugins/PROTOCOL.md "Unknown symbols", upstream #423).
+                    self.out.notify("data.symbolInfoChanged", json!({}));
                     // Minutes missed while disconnected are not known: coverage starts again.
                     locked(&self.minute_cover).reset();
                     let again = self.subs.lock().await.reconnected(tokio::time::Instant::now());
@@ -392,6 +400,13 @@ impl Plugin {
                     };
                     self.send_quotes(sent);
                 }
+                Event::Push { proto: proto::QOT_UPDATE_ORDER_BOOK, s2c } => {
+                    let sent = {
+                        let subs = self.subs.lock().await;
+                        self.quotes.lock().unwrap_or_else(|e| e.into_inner()).book_push(&s2c, &subs, now)
+                    };
+                    self.send_quotes(sent.into_iter().collect());
+                }
                 Event::Push { proto: proto::QOT_UPDATE_TICKER, s2c } => {
                     let symbol = s2c.get("security").and_then(|v| serde_json::from_value::<proto::Security>(v.clone()).ok()).and_then(|s| market::symbol_of(&s));
                     if let Some(sym) = symbol.filter(|s| locked(&self.trade_tickers).contains(s)) {
@@ -420,6 +435,8 @@ impl Plugin {
                 if let Err(e) = self.client.request(proto::QOT_SUB, stream::sub_request(&due, false)).await {
                     println!("[warn] could not stop live prices of {}: {e}", due.join(", "));
                 }
+                // Their order books, when OpenD had them.
+                let _ = self.client.request(proto::QOT_SUB, stream::book_request(&due, false)).await;
             }
             let due = self.trade_subs.lock().await.due(tokio::time::Instant::now());
             if !due.is_empty() {
@@ -439,8 +456,9 @@ impl Plugin {
         for q in sent {
             let ticker = q["ticker"].as_str().unwrap_or_default();
             if watched.contains(ticker) {
-                // Basic quotes carry no bid and ask: the ticket shows the last price.
-                self.out.notify("broker.quote", json!({ "ticker": ticker, "bid": null, "ask": null, "last": q["price"] }));
+                // The order book's best bid and ask once pushed; before that the ticket shows the last price.
+                let side = |k: &str| q.get(k).cloned().unwrap_or(Value::Null);
+                self.out.notify("broker.quote", json!({ "ticker": ticker, "bid": side("bid"), "ask": side("ask"), "last": q["price"] }));
             }
             if data.contains(ticker) {
                 self.out.notify("data.quote", q);

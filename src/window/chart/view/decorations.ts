@@ -1,6 +1,6 @@
 /*
  * Price lines and labels drawn on the main series (Scales tab): high / low,
- * previous day close, pre / post market, the countdown plate, the baseline
+ * previous day close, pre / post market, bid and ask, the countdown plate, the baseline
  * waterline, the gradient label colour and the locked price-to-bar ratio.
  */
 import { translate, translateAs } from "../../../i18n/translator";
@@ -13,13 +13,16 @@ import { countdownText } from "../countdown";
 import { isEconomicSymbol, isIntradayInterval, isLocalSymbol, splitSymbol } from "../../../data/datafeed";
 import { heikinAshiLast, isTransformType } from "../chart-types";
 import { quoteFor } from "../../../data/quotes";
+import { bidAskFor } from "../../../data/bid-ask";
 import { marketSession as marketSessionOf } from "../../../data/market-session";
 import { cachedSymbolSessions } from "../../../data/session";
-import { mixColor, textColorOn } from "./helpers";
+import { lastPriceShown, mixColor, textColorOn } from "./helpers";
 import { type ChartCx } from "./context";
 import type { MarketSession } from "../../../data/session";
 import type { Setter } from "solid-js";
 import { lastAtOrBefore, lowerBound } from "../time-search";
+import { serverNow } from "../../../data/server-clock";
+import { paneSizeOf } from "../axis-width";
 
 /** What createDecorations adds to the chart context. */
 export interface DecorationsApi {
@@ -35,6 +38,7 @@ export interface DecorationsApi {
   updateCountdown: () => void;
   updateHighLowLines: () => void;
   updatePrePostLine: () => void;
+  updateBidAskLines: () => void;
   updatePrevClosePriceLine: () => void;
 }
 
@@ -53,6 +57,10 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
   // series-owned lifecycle.
   let prePostLine: IPriceLine | null = null;
   let prePostKey = "";
+  // "Bid and ask" price lines + labels (Scales tab). Same series-owned lifecycle.
+  let bidLine: IPriceLine | null = null;
+  let askLine: IPriceLine | null = null;
+  let bidAskKey = "";
 
   /** Locked ratio, other direction: a price-scale change (axis drag, pane
    *  resize) sets the bar spacing that keeps the ratio
@@ -62,7 +70,7 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     if (!t.lockRatio || !cx.chart || !cx.series || lockApplying) return;
     const ratio = t.lockRatioValue;
     const r = cx.series.priceScale().getVisibleRange();
-    const h = cx.chart.paneSize(cx.mainPane()).height;
+    const h = paneSizeOf(cx.chart, cx.mainPane()).height;
     if (!(ratio !== undefined && ratio > 0) || !r || !(h > 0)) return;
     const len = Math.abs(r.to - r.from);
     if (!(len > 0)) return;
@@ -84,7 +92,7 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     for (const layer of cx.compareLayers.values()) layer.syncBaseline();
     if (!cx.chart || !cx.series || cx.activeType !== "baseline") return;
     const b = currentTokens().styles.baseline;
-    const h = cx.chart.paneSize(cx.mainPane()).height;
+    const h = paneSizeOf(cx.chart, cx.mainPane()).height;
     if (!(h > 0)) return;
     const y = (h * Math.abs(100 - b.level)) / 100;
     const price = cx.series.coordinateToPrice(y);
@@ -106,7 +114,7 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     const s = currentTokens().styles[cx.activeType];
     if (s.type !== "Gradient") return;
     const last = cx.raw.length > 0 ? cx.raw[cx.raw.length - 1] : null;
-    const h = cx.chart.paneSize(cx.mainPane()).height;
+    const h = paneSizeOf(cx.chart, cx.mainPane()).height;
     const y = last ? cx.series.priceToCoordinate(last.close) : null;
     if (y == null || !(h > 0)) return;
     cx.series.applyOptions({ color: mixColor(s.start, s.end, Math.max(0, Math.min(1, (y as number) / h))) } as never);
@@ -121,7 +129,7 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     const c0 = ts.logicalToCoordinate(0 as Logical);
     const c1 = ts.logicalToCoordinate(1 as Logical);
     const r = cx.series.priceScale().getVisibleRange();
-    const h = cx.chart.paneSize(cx.mainPane()).height;
+    const h = paneSizeOf(cx.chart, cx.mainPane()).height;
     if (c0 == null || c1 == null || !r || !(h > 0)) return undefined;
     return (Math.abs((c1 as number) - (c0 as number)) * Math.abs(r.to - r.from)) / h;
   }
@@ -139,7 +147,7 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     const c0 = ts.logicalToCoordinate(0 as Logical);
     const c1 = ts.logicalToCoordinate(1 as Logical);
     const r = cx.series.priceScale().getVisibleRange();
-    const h = cx.chart.paneSize(cx.mainPane()).height;
+    const h = paneSizeOf(cx.chart, cx.mainPane()).height;
     if (c0 == null || c1 == null || !r || !(h > 0)) return;
     const spacing = Math.abs((c1 as number) - (c0 as number));
     if (!(spacing > 0)) return;
@@ -191,11 +199,11 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
    *  itself (daily/weekly/monthly, or intraday on the regular session).
    *  Colour by session; label text black/white from the background. No
    *  overnight ("night") price: the data plan has none. */
-  const [statusClock, setStatusClock] = createSignal(Date.now());
+  const [statusClock, setStatusClock] = createSignal(serverNow());
   /** Market state of the charted symbol's own market (re-read every 15 s). */
   const marketSession = () => marketSessionOf(props.symbol ?? "", new Date(statusClock())) ?? undefined;
   onMount(() => {
-    const id = window.setInterval(() => { if (!hidden()) setStatusClock(Date.now()); }, 15_000);
+    const id = window.setInterval(() => { if (!hidden()) setStatusClock(serverNow()); }, 15_000);
     onCleanup(() => window.clearInterval(id));
   });
 
@@ -242,6 +250,53 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
       axisLabelTextColor: textColorOn(color),
     });
   }
+
+  /** Scales → "Bid and ask": the symbol's best bid and ask as dotted lines with "Bid" / "Ask" price labels, while
+   *  quotes come (live data). Not in Bar Replay, which shows past bars. */
+  function updateBidAskLines() {
+    if (!cx.series) return;
+    const t = currentTokens();
+    const q = bidAskFor(props.symbol);
+    const enabled = (t.bidAskLabels || t.bidAskLines) && !!q && !cx.replayWatermark();
+    const key = `${t.bidAskLabels}|${t.bidAskLines}|${t.bidColor}|${t.askColor}`;
+    const sync = (line: IPriceLine | null, price: number | null | undefined, title: string, color: string): IPriceLine | null => {
+      if (!enabled || price == null) {
+        if (line) cx.series!.removePriceLine(line);
+        return null;
+      }
+      if (line && key === bidAskKey) {
+        line.applyOptions({ price });
+        return line;
+      }
+      if (line) cx.series!.removePriceLine(line);
+      return cx.series!.createPriceLine({
+        price,
+        color,
+        title,
+        // Dotted, width 1, as the pre/post line.
+        lineStyle: LineStyle.SparseDotted,
+        lineWidth: 1,
+        lineVisible: t.bidAskLines,
+        axisLabelVisible: t.bidAskLabels,
+        axisLabelColor: color,
+        axisLabelTextColor: textColorOn(color),
+      });
+    };
+    bidLine = sync(bidLine, q?.bid, translate("Bid"), t.bidColor);
+    askLine = sync(askLine, q?.ask, translate("Ask"), t.askColor);
+    bidAskKey = key;
+  }
+
+  createEffect(() => {
+    chartReady();
+    appearance();
+    const q = bidAskFor(props.symbol);
+    q?.bid;
+    q?.ask;
+    cx.replayWatermark();
+    if (hidden()) return;
+    updateBidAskLines();
+  });
 
   createEffect(() => {
     chartReady();
@@ -339,11 +394,13 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     // The countdown shows for time-based styles only (renko, line break,
     // kagi, P&F and range bars have no bar close to count to).
     const timeBased = !isTransformType(cx.activeType);
-    // An economic series has no bar forming (one value per observation), an imported one no live data.
-    const text = last && timeBased && !isEconomicSymbol(props.symbol) && !isLocalSymbol(props.symbol)
+    // An economic series has no bar forming (one value per observation), an imported one no live data;
+    // Bar Replay shows past bars, whose close the wall clock does not count to (the reference app shows none).
+    const text = last && timeBased && !isEconomicSymbol(props.symbol) && !isLocalSymbol(props.symbol) && !cx.replayWatermark()
       ? countdownText(
           props.interval ?? "1D",
-          Date.now() / 1000,
+          // The symbol's server time: an Indian symbol's the hub's (REQ-INHUB-007).
+          serverNow(props.symbol) / 1000,
           typeof last.time === "number" ? (last.time as number) : undefined,
           props.session ?? "RTH",
           cachedSymbolSessions(props.symbol ?? ""),
@@ -372,7 +429,12 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
       }
     }
     const labelOn = t.symbolLastValue && last != null;
-    const active = last != null && (showCountdown || (labelOn && (pctText !== "" || haReal)));
+    // A window of past bars (Go to far back): its last bar is neither forming nor the last price.
+    const past = cx.pastWindowEnd !== null && !cx.replayActive;
+    const active = !past && last != null && (showCountdown || (labelOn && (pctText !== "" || haReal)));
+    // As the library label it replaces: the Symbol line colour picked in Scales, else the last bar's,
+    // without its transparency, and text in black or white to read on it (a white up bar takes black text).
+    const backColor = mixColor(t.symbolPriceLineColor || (labelUp ? t.up : t.down), "#000000", 0);
     countdown.setState({
       visible: active,
       price: labelPrice,
@@ -386,8 +448,8 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
           : "",
       pctText: active && labelOn ? pctText : "",
       text: showCountdown ? text ?? "" : "",
-      backColor: labelUp ? t.up : t.down,
-      textColor: "#ffffff",
+      backColor,
+      textColor: textColorOn(backColor),
       fontSize: t.scaleFontSize,
       fontFamily: readFontFamily(),
     });
@@ -396,10 +458,9 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     // the library label off/on as the market opens/closes. Read-compare so
     // the 1s timer doesn't spam applyOptions.
     if (cx.series) {
-      const wantLabel = t.symbolLastValue && !active;
-      if (cx.series.options().lastValueVisible !== wantLabel) {
-        cx.series.applyOptions({ lastValueVisible: wantLabel });
-      }
+      const want = lastPriceShown(t, active, past);
+      const now = cx.series.options();
+      if (now.lastValueVisible !== want.lastValueVisible || now.priceLineVisible !== want.priceLineVisible) cx.series.applyOptions(want);
     }
   }
 
@@ -424,6 +485,9 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     prevCloseKey = "";
     prePostLine = null;
     prePostKey = "";
+    bidLine = null;
+    askLine = null;
+    bidAskKey = "";
   }
 
   return {
@@ -439,6 +503,7 @@ export function createDecorations(cx: ChartCx): DecorationsApi {
     updateCountdown,
     updateHighLowLines,
     updatePrePostLine,
+    updateBidAskLines,
     updatePrevClosePriceLine,
   };
 }

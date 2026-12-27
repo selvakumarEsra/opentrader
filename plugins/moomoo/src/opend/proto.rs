@@ -9,6 +9,7 @@ pub const KEEP_ALIVE: u32 = 1004;
 pub const QOT_SUB: u32 = 3001;
 pub const QOT_UPDATE_BASIC: u32 = 3005;
 pub const QOT_UPDATE_KL: u32 = 3007;
+pub const QOT_UPDATE_ORDER_BOOK: u32 = 3013;
 pub const QOT_HISTORY_KL: u32 = 3103;
 pub const QOT_HISTORY_KL_QUOTA: u32 = 3104;
 pub const QOT_STATIC_INFO: u32 = 3202;
@@ -34,6 +35,7 @@ pub const TRD_UPDATE_ORDER_FILL: u32 = 2218;
 pub const PACKET_ENC_NONE: i32 = -1;
 pub const PACKET_ENC_AES_CBC: i32 = 2;
 pub const SUB_BASIC: i32 = 1;
+pub const SUB_ORDER_BOOK: i32 = 2;
 pub const SUB_TICKER: i32 = 4;
 pub const SUB_KL_1MIN: i32 = 11;
 pub const REHAB_FORWARD: i32 = 1;
@@ -41,7 +43,7 @@ pub const KL_1MIN: i32 = 1;
 
 /// Messages OpenD sends unasked.
 pub fn is_push(proto: u32) -> bool {
-    matches!(proto, QOT_UPDATE_BASIC | QOT_UPDATE_KL | QOT_UPDATE_TICKER | TRD_UPDATE_ORDER | TRD_UPDATE_ORDER_FILL)
+    matches!(proto, QOT_UPDATE_BASIC | QOT_UPDATE_KL | QOT_UPDATE_ORDER_BOOK | QOT_UPDATE_TICKER | TRD_UPDATE_ORDER | TRD_UPDATE_ORDER_FILL)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -81,6 +83,16 @@ pub struct BasicQot {
     pub volume: f64,
     #[serde(default)]
     pub update_timestamp: Option<f64>,
+}
+
+/// One level of an order book push (Qot_UpdateOrderBook): its price and quantity.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderBook {
+    #[serde(default)]
+    pub price: f64,
+    #[serde(default, deserialize_with = "number")]
+    pub volume: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

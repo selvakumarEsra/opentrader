@@ -26,6 +26,8 @@
  * the last replayed price, the spread between). One-click trading is
  * app-wide (trading-prefs.ts).
  */
+import { bidAskFor } from "../../../data/bid-ask";
+import { buySellQuote } from "./buy-sell-quote";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import type { Time } from "lightweight-charts";
 import { Icon } from "../../../components/Icon";
@@ -35,7 +37,7 @@ import { tradingAppearance, type TradingAppearance } from "../../header/chart-se
 import { broker, brokerOf, focusPane, tradesOn } from "../../../data/trading/broker";
 import { pluginBroker } from "../../../data/trading/plugin-broker";
 import { ticketQty, tradingUi } from "../../../data/trading/trading-ui";
-import type { TradingOrder, TradingPosition } from "../../../data/trading/types";
+import { parentPosition, type TradingOrder, type TradingPosition } from "../../../data/trading/types";
 import { cachedSymbolSessions } from "../../../data/session";
 import { confirmCancelOrder, confirmClosePosition } from "../../trading/confirm";
 import { BuySellPresetsButton, placePresetOrder } from "../../trading/OrderPresets";
@@ -43,6 +45,7 @@ import { QtyCalculator, QtyPill } from "../../trading/QtyCalculator";
 import { moveOrder } from "../../trading/order-actions";
 import { canAddOrderBrackets, canMove } from "../../../data/trading/capabilities";
 import { Popover, PopDivider, PopItem } from "../../screener/Popover";
+import { iconBody, iconNode } from "../inline-icon";
 import { lastAtOrBefore } from "../time-search";
 import {
   defaultBracket,
@@ -69,6 +72,7 @@ import {
   withNewLevel,
 } from "../trading-lines-model";
 import { type ChartCx } from "./context";
+import { paneSizeOf } from "../axis-width";
 
 /** Distance of the chips from the price axis (px). */
 const RIGHT_OFFSET = 64;
@@ -82,8 +86,8 @@ const SELL_COLOR = "#f23645";
 /** A P&L text's colour, over the line's: green in profit, red in loss. */
 const toneClass = (tone: ReturnType<typeof plTone> | undefined) => ({ "is-profit": tone === "profit", "is-loss": tone === "loss" });
 /** The replay broker projects no market order (reference app: none on the
- *  chart while the ticket is on Market, whatever "Project order for market
- *  orders" says; the setting adds Market to the project order's types). */
+ *  chart while the ticket is on Market, whatever "Draft order for market
+ *  orders" says; the setting adds Market to the draft order's types). */
 const MARKET_PROJECT = false;
 
 export interface TradingLinesApi {
@@ -105,20 +109,10 @@ type Geom = {
   axisW: number;
 };
 
-const ReverseIcon = () => (
-  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
-    <path fill="none" stroke="currentColor" stroke-width="1.4" d="M4.5 12V2.5M2 5l2.5-2.5L7 5M9.5 2v9.5M7 9l2.5 2.5L12 9" />
-  </svg>
-);
-const CloseIcon = () => (
-  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
-    <path fill="none" stroke="currentColor" stroke-width="1.3" d="m2 2 8 8m0-8-8 8" />
-  </svg>
-);
+const ReverseIcon = () => iconNode("glyph-arrows-down-up-14", { "aria-hidden": "true" });
+const CloseIcon = () => iconNode("glyph-x-sm-12", { "aria-hidden": "true" });
 const ArrowIcon = (props: { down: boolean }) => (
-  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 14" width="12" height="14" aria-hidden="true" style={{ transform: props.down ? "rotate(180deg)" : undefined }}>
-    <path fill="none" stroke="currentColor" stroke-width="2" d="M6 13V2M1.5 6.5 6 2l4.5 4.5" />
-  </svg>
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 14" width="12" height="14" aria-hidden="true" style={{ transform: props.down ? "rotate(180deg)" : undefined }} innerHTML={iconBody("glyph-arrow-up-bold-12x14")} />
 );
 
 export function createTradingLines(cx: ChartCx): TradingLinesApi {
@@ -130,7 +124,8 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
   /** This chart's Trading settings. */
   const ta = (): TradingAppearance => cx.appearance().trading ?? DEFAULT_TRADING;
   const tick = () => cachedSymbolSessions(cx.props.symbol ?? "")?.mintick ?? broker.quote()?.minTick ?? 0.01;
-  const position = () => (on() && ta().positions ? broker.position(paneId) : null);
+  /** The positions drawn: each of a hedging account's on its own line (#446), else the chart's one position. */
+  const positions = () => (on() && ta().positions ? broker.positions(paneId) : []);
   const orders = () => (on() && ta().positions ? broker.orders(paneId) : []);
   const executions = () => (on() && ta().executions ? broker.executions(paneId) : []);
   /** What this chart's broker supports (#320): the lines offer only that. */
@@ -198,7 +193,7 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
         plotRight: plotLeft + plotW,
         hostW: cx.host.clientWidth,
         top: box?.top ?? 0,
-        height: box?.height ?? cx.chart.paneSize(m).height,
+        height: box?.height ?? paneSizeOf(cx.chart, m).height,
         axisLeft,
         axisW: cx.firstAxisWidthOf(axisLeft ? "left" : "right"),
       };
@@ -213,6 +208,9 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
     };
 
     const byId = createMemo(() => new Map(orders().map((o) => [o.id, o])));
+    const posById = createMemo(() => new Map(positions().map((p) => [p.id, p])));
+    /** Position rows by id: a row stays from one broker update to the next (a plugin updates on every quote). */
+    const posIds = createMemo(() => positions().map((p) => p.id), [], { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) });
 
     type Line = OrderLine;
     /** Each line keeps its object (its row) from one broker update to the
@@ -321,14 +319,20 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
 
     const stop = (e: Event) => e.stopPropagation();
 
+    /** The position whose line's menu is open. */
+    const menuPosition = () => {
+      const id = menu()?.position;
+      return id !== undefined ? posById().get(id) ?? null : null;
+    };
+
     /** Right-click menu of a line (reference app): an order "<Side> <qty>
      *  @<price> <Type>" / Modify order / Cancel order; the position Protect
      *  position / Close position / Reverse position. */
-    const [menu, setMenu] = createSignal<{ anchor: HTMLElement; order: TradingOrder | null } | null>(null);
-    const openMenu = (e: MouseEvent, order: TradingOrder | null) => {
+    const [menu, setMenu] = createSignal<{ anchor: HTMLElement; order: TradingOrder | null; position?: string } | null>(null);
+    const openMenu = (e: MouseEvent, order: TradingOrder | null, position?: string) => {
       e.preventDefault();
       e.stopPropagation();
-      setMenu({ anchor: e.currentTarget as HTMLElement, order });
+      setMenu({ anchor: e.currentTarget as HTMLElement, order, position });
     };
 
     /** The row spans the plot: the chips sit right, centre or left (Order and
@@ -490,10 +494,10 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
         const v = at ?? defaultBracket(pos, kind, tick());
         if (hasExits(pos)) {
           const levels = addLevel(pos.qty, pos, kind, v, defaultBracket(pos, kind === "tp" ? "sl" : "tp", tick()));
-          if (levels) broker.setPositionExitLevels(levels, paneId);
+          if (levels) broker.setPositionExitLevels(levels, paneId, pos.id);
           return;
         }
-        broker.setPositionBrackets(kind === "tp" ? v : pos.takeProfit, kind === "sl" ? v : pos.stopLoss, paneId);
+        broker.setPositionBrackets(kind === "tp" ? v : pos.takeProfit, kind === "sl" ? v : pos.stopLoss, paneId, pos.id);
       };
       const chip = (kind: "tp" | "sl") =>
         caps().positionBrackets && (hasExits(p.pos) ? levelRoom(p.pos) : kind === "tp" ? p.pos.takeProfit === null : p.pos.stopLoss === null);
@@ -501,7 +505,7 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
         <Show when={y() !== null}>
           <div class="ot-trd-row is-position" style={{ "--c": sideColor(p.pos.side), top: `${y()}px`, ...rowBox(p.g) }}>
             <Lead />
-            <Show when={ta().reverseButton}>
+            <Show when={ta().reverseButton && broker.canReverse(paneId)}>
               <Tooltip text="Reverse Position" side="top">
                 <button type="button" class="ot-trd-chip is-button" aria-label="Reverse position" onPointerDown={stop} onMouseDown={stop} onClick={() => broker.reverse(paneId)}>
                   <ReverseIcon />
@@ -510,7 +514,7 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
               <span class="ot-trd-seg" />
             </Show>
             <BracketChips tp={chip("tp")} sl={chip("sl")} set={setBracket} />
-            <div class="ot-trd-chip is-position-chip" onPointerDown={stop} onMouseDown={stop} onContextMenu={(e) => openMenu(e, null)}>
+            <div class="ot-trd-chip is-position-chip" onPointerDown={stop} onMouseDown={stop} onContextMenu={(e) => openMenu(e, null, p.pos.id)}>
               <Tooltip text={fmtPl(p.pos.pl, broker.currency(paneId))} side="top">
                 <span class="ot-trd-chip__part is-qty is-filled">
                   <Icon name="replay-status" size={14} />
@@ -529,7 +533,10 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
                   type="button"
                   class="ot-trd-chip__part is-close"
                   aria-label="Close position"
-                  onClick={() => askClose(p.pos, () => broker.closePosition(null, paneId))}
+                  onClick={() => {
+                    const pos = p.pos;
+                    askClose(pos, () => broker.closePosition(null, paneId, pos.id));
+                  }}
                 >
                   <CloseIcon />
                 </button>
@@ -549,8 +556,9 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
       const at = orderLinePrice(o);
       let base: number | null = null;
       let long = true;
-      if (o.parentId === "position") {
-        const pos = position();
+      const posId = parentPosition(o.parentId);
+      if (posId !== null) {
+        const pos = posId ? posById().get(posId) : positions()[0];
         if (!pos) return null;
         base = pos.avgPrice;
         long = pos.side === "buy";
@@ -584,7 +592,7 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
       );
     }
 
-    // ── Project order: the open ticket's new order on the focused chart ──
+    // ── Draft order: the open ticket's new order on the focused chart ──
     /** The ticket's order, its lines (the stop of a stop-limit, its limit
      *  dotted) and exits; null when the ticket is closed, sent, modifies an
      *  order or is on another chart. A market order is not projected (the
@@ -655,11 +663,11 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
     // keyboard press (detail 0) has no pointer press before it.
     const toggleQtyCalc = (el: HTMLElement) => setQtyCalc(qtyCalc() ? null : el);
     const toggleTypeMenu = (el: HTMLElement) => setTypeMenu(typeMenu() ? null : el);
-    /** Types the project order can switch to: Market only with "Project
+    /** Types the draft order can switch to: Market only with "Draft
      *  order for market orders". */
     const projectTypes = (): TradingOrder["type"][] => caps().orderTypes.filter((t) => t !== "market" || ta().projectMarket);
 
-    /** Default exit of the project order: the ticket's distance from its entry. */
+    /** Default exit of the draft order: the ticket's distance from its entry. */
     const defaultProjectExit = (kind: "tp" | "sl"): number | null => {
       const pr = project();
       if (!pr || pr.main === null) return null;
@@ -668,7 +676,7 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
       return snapToTick(entry + sgn * (kind === "tp" ? TP_TICKS : SL_TICKS) * tick(), tick());
     };
 
-    /** The project order's main line: the send button (Buy / Sell), dotted
+    /** The draft order's main line: the send button (Buy / Sell), dotted
      *  TP / SL chips while its exits are off, and its chip (quantity: the
      *  calculator; type: the type menu; x: cancel), half transparent. */
     function ProjectRow(p: { g: Geom }) {
@@ -713,8 +721,8 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
                   {orderTypeText(pr().type)}
                 </button>
               </Tooltip>
-              <Tooltip text="Cancel project order" side="top">
-                <button type="button" class="ot-trd-chip__part is-close" aria-label="Cancel project order" onPointerDown={stop} onMouseDown={stop} onClick={() => tradingUi.closeTicket()}>
+              <Tooltip text="Cancel draft order" side="top">
+                <button type="button" class="ot-trd-chip__part is-close" aria-label="Cancel draft order" onPointerDown={stop} onMouseDown={stop} onClick={() => tradingUi.closeTicket()}>
                   <CloseIcon />
                 </button>
               </Tooltip>
@@ -725,7 +733,7 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
       );
     }
 
-    /** A take profit / stop loss of the project order, or the limit line of
+    /** A take profit / stop loss of the draft order, or the limit line of
      *  a stop-limit (dotted): dragged, the ticket follows; x turns it off. */
     function ProjectSideRow(p: { g: Geom; k: "limit" | "tp" | "sl" }) {
       const y = () => yOf(projectPrice(p.k), p.g);
@@ -787,10 +795,9 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
       const g = geom();
       if (!g) return [];
       const out: { key: string; y: number; color: string; filled: boolean; dotted?: boolean; faded?: boolean; text: string }[] = [];
-      const pos = position();
-      if (pos) {
+      for (const pos of positions()) {
         const y = yOf(pos.avgPrice, g);
-        if (y !== null) out.push({ key: "position", y, color: sideColor(pos.side), filled: true, text: fmtPrice(pos.avgPrice, tick()) });
+        if (y !== null) out.push({ key: `position@${pos.id}`, y, color: sideColor(pos.side), filled: true, text: fmtPrice(pos.avgPrice, tick()) });
       }
       for (const l of lines()) {
         const o = byId().get(l.id);
@@ -862,7 +869,7 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
                 </div>
               )}
             </For>
-            <Show when={position()}>{(pos) => <PositionRow pos={pos()} g={g()} />}</Show>
+            <For each={posIds()}>{(id) => <Show when={posById().get(id)}>{(pos) => <PositionRow pos={pos()} g={g()} />}</Show>}</For>
             <For each={lines()}>{(l) => <OrderRow line={l} g={g()} />}</For>
             <GhostRow g={g()} />
             <Show when={domLine()}>
@@ -883,8 +890,8 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
                           <PopItem
                             title="Protect position"
                             onClick={() => {
+                              const pos = menuPosition();
                               setMenu(null);
-                              const pos = position();
                               if (pos) tradingUi.editPosition(pos, paneId);
                             }}
                           />
@@ -892,18 +899,20 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
                         <PopItem
                           title="Close position"
                           onClick={() => {
+                            const pos = menuPosition();
                             setMenu(null);
-                            const pos = position();
-                            if (pos) askClose(pos, () => broker.closePosition(null, paneId));
+                            if (pos) askClose(pos, () => broker.closePosition(null, paneId, pos.id));
                           }}
                         />
-                        <PopItem
-                          title="Reverse position"
-                          onClick={() => {
-                            setMenu(null);
-                            broker.reverse(paneId);
-                          }}
-                        />
+                        <Show when={broker.canReverse(paneId)}>
+                          <PopItem
+                            title="Reverse position"
+                            onClick={() => {
+                              setMenu(null);
+                              broker.reverse(paneId);
+                            }}
+                          />
+                        </Show>
                       </>
                     }
                   >
@@ -975,9 +984,9 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
               <Show when={projectMenu()}>
                 {(anchor) => (
                   <Popover anchor={anchor()} onClose={() => setProjectMenu(null)} class="ot-trd-menu" offset={{ x: 0, y: 4 }}>
-                    <PopItem title="Edit project order" onClick={() => setProjectMenu(null)} />
+                    <PopItem title="Edit draft order" onClick={() => setProjectMenu(null)} />
                     <PopItem
-                      title="Cancel project order"
+                      title="Cancel draft order"
                       onClick={() => {
                         setProjectMenu(null);
                         tradingUi.closeTicket();
@@ -995,8 +1004,8 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
   }
 
   /** Buy / Sell buttons (Chart settings → Trading → Buy/sell buttons) while
-   *  the chart is in replay: Sell (bid) | spread | Buy (ask) at the last
-   *  replayed price. A click opens the order ticket on that side, or with
+   *  the chart trades: Sell (bid) | spread | Buy (ask), at the broker's quote
+   *  on the focused chart, else at the last price (replay quotes one price). A click opens the order ticket on that side, or with
    *  one-click trading sends the order at once (a market order of the next
    *  orders' quantity, shown in the pill under the spread). With order
    *  presets, a chevron picks the preset the buttons use (its title on them). */
@@ -1006,6 +1015,11 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
       const last = cx.latestBar();
       return last ? snapToTick(last.close, tick()) : null;
     });
+    const quoted = createMemo(() => {
+      broker.version();
+      return buySellQuote(cx.props.symbol, broker.quote(), bidAskFor(cx.props.symbol));
+    });
+    const decimals = () => Math.max(2, String(tick()).split(".")[1]?.length ?? 2);
     const preset = () => tradingUi.activePreset();
     const go = (side: "buy" | "sell") => {
       focusPane(paneId);
@@ -1027,19 +1041,19 @@ export function createTradingLines(cx: ChartCx): TradingLinesApi {
         <div class="ot-trd-buysell" data-name="buy-sell-buttons" onMouseDown={stop} onPointerDown={stop}>
           <Tooltip text="Sell" side="bottom">
             <button type="button" class="ot-trd-buysell__btn is-sell" data-name="sell-order-button" onClick={() => go("sell")}>
-              <span class="ot-trd-buysell__price">{fmtPrice(price()!, tick())}</span>
+              <span class="ot-trd-buysell__price">{fmtPrice(quoted()?.bid ?? price()!, tick())}</span>
               <span class="ot-trd-buysell__title">{preset()?.title ?? "Sell"}</span>
             </button>
           </Tooltip>
           <span class="ot-trd-buysell__mid">
-            <span class="ot-trd-buysell__spread">{(0).toFixed(Math.max(2, String(tick()).split(".")[1]?.length ?? 2))}</span>
+            <span class="ot-trd-buysell__spread">{(quoted() ? quoted()!.ask - quoted()!.bid : 0).toFixed(decimals())}</span>
             <Show when={oneClick()}>
               <QtyPill />
             </Show>
           </span>
           <Tooltip text="Buy" side="bottom">
             <button type="button" class="ot-trd-buysell__btn is-buy" data-name="buy-order-button" onClick={() => go("buy")}>
-              <span class="ot-trd-buysell__price">{fmtPrice(price()!, tick())}</span>
+              <span class="ot-trd-buysell__price">{fmtPrice(quoted()?.ask ?? price()!, tick())}</span>
               <span class="ot-trd-buysell__title">{preset()?.title ?? "Buy"}</span>
             </button>
           </Tooltip>

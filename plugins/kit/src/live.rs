@@ -23,6 +23,11 @@ pub struct Tick {
     pub high: Option<f64>,
     pub low: Option<f64>,
     pub prev_close: Option<f64>,
+    /// The best bid and ask and their sizes, when the stream gives them (Plugin API 11).
+    pub bid: Option<f64>,
+    pub ask: Option<f64>,
+    pub bid_size: Option<f64>,
+    pub ask_size: Option<f64>,
 }
 
 struct Forming {
@@ -106,11 +111,17 @@ impl Minutes {
             day.prev_close = t.prev_close;
         }
         let minute = self.forming.get(&t.symbol).map(|f| f.bar).unwrap_or([m as f64, p, p, p, p, 0.0]);
-        let quote = json!({
+        let mut quote = json!({
             "ticker": t.symbol, "time": t.time, "price": p, "prevClose": day.prev_close,
             "minute": minute,
             "day": [day.start, day.open, day.high, day.low, p, t.day_volume.unwrap_or(0.0)],
         });
+        // The best bid and ask (Plugin API 11), only when the stream gave them: a quote without them keeps the last.
+        for (name, v) in [("bid", t.bid), ("ask", t.ask), ("bidSize", t.bid_size), ("askSize", t.ask_size)] {
+            if let Some(v) = v.filter(|v| v.is_finite()) {
+                quote[name] = json!(v);
+            }
+        }
         (closed, quote)
     }
 }
@@ -153,6 +164,21 @@ mod tests {
         store_minute(&store, "NSE:INFY", closed[0]).await;
         let key = Key::new("NSE:INFY", "1", false);
         assert!(store.read(&key, |s| s.covered_at(t0 + 60) && s.covered_at(t0 + 119) && !s.covered_at(t0 + 120)).await);
+    }
+
+    // specs/upstream-sync.md REQ-UPS-003.A3
+    #[test]
+    fn a_quote_carries_the_bid_and_ask_only_when_the_tick_has_them() {
+        let cal = Calendar::india("NSE");
+        let mut m = Minutes::default();
+        let t0 = 1_763_017_200;
+        let (_, q) = m.tick(&tick(t0, 100.0, 10.0), &cal);
+        for name in ["bid", "ask", "bidSize", "askSize"] {
+            assert!(q.get(name).is_none(), "{name} in {q}");
+        }
+        let with = Tick { bid: Some(99.95), ask: Some(100.05), bid_size: Some(120.0), ask_size: Some(80.0), ..tick(t0 + 1, 100.0, 11.0) };
+        let (_, q) = m.tick(&with, &cal);
+        assert_eq!((q["bid"].as_f64(), q["ask"].as_f64(), q["bidSize"].as_f64(), q["askSize"].as_f64()), (Some(99.95), Some(100.05), Some(120.0), Some(80.0)));
     }
 
     #[test]

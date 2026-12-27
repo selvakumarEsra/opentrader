@@ -30,6 +30,9 @@ export const SYMBOL_CHANGE_MAX_BACK = 298;
 /** Fewest bars a date-range sync target frames (the time scale's minimum
  *  visible bar count). */
 export const SYNC_MIN_BARS = 2;
+/** Largest share of a pane's width after its newest bar that date-range sync
+ *  carries (a pane showing almost only that space keeps some bars). */
+export const MAX_FUTURE_SHARE = 0.9;
 /** Depth cap for history loaded back to a date on behalf of date-range / time
  *  sync, linked tabs and the Go to dialog (display bars); the user's own
  *  scroll-back pager is not capped. A date further back than GOTO_WINDOW_PAGES
@@ -154,8 +157,10 @@ export function appearanceOptions(t: ReturnType<typeof readChartTokens>) {
       background,
       textColor: t.scaleTextColor,
       fontSize: t.scaleFontSize,
-      // No logo on the chart: the library's attribution notice and link are
-      // in the README ("Third-party notices"), as its licence allows.
+      // No logo on the chart: the library's attribution notice and link, which
+      // its licence asks for where the users see them, are in Settings > About
+      // ("Open-source notices"), on the website's legal page and under each
+      // embedded chart (public/embed.js); src/data/open-source-notices.ts.
       attributionLogo: false,
       // The library defaults are light-theme (#E0E3EB separator) — theme the
       // stacked-pane divider like the rest of the chrome.
@@ -186,6 +191,10 @@ export function appearanceOptions(t: ReturnType<typeof readChartTokens>) {
     },
     rightPriceScale: { ...scaleOpts, visible: !onLeft },
     leftPriceScale: { ...scaleOpts, visible: onLeft },
+    // The scales without an axis (a study or compared symbol on no scale, the extra axes) keep the pane's margins
+    // too (reference), not the library's 20% / 10%. A study with margins of its own (Volume, a script's declared
+    // ones) sets them on its scale again when it is redrawn after this.
+    overlayPriceScales: { scaleMargins: scaleOpts.scaleMargins },
     // A series with no scale id takes the chosen side even while the other
     // side is shown too (the series in a study pane, a compared symbol on a
     // new price scale).
@@ -267,4 +276,11 @@ export function projectionBars(chart: IChartApi, mainLast: number | null): numbe
   const ts = chart.timeScale();
   const r = ts.getVisibleLogicalRange();
   return r ? Math.max(0, Math.round(r.to - ts.scrollPosition() - mainLast)) : 0;
+}
+
+/** Whether the library draws its last-value label and the price line. Neither in a window of past bars (`past`): its
+ *  last bar is not the present, a line and a label there would read as the current price. The label not either while
+ *  the countdown plate takes its place. */
+export function lastPriceShown(t: { symbolLastValue: boolean; symbolPriceLine: boolean }, plate: boolean, past: boolean): { lastValueVisible: boolean; priceLineVisible: boolean } {
+  return { lastValueVisible: t.symbolLastValue && !plate && !past, priceLineVisible: t.symbolPriceLine && !past };
 }

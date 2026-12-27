@@ -8,6 +8,7 @@
  * command, the server tests that it routes exactly these.
  */
 use crate::data::market_rest::economics;
+use crate::data::market_rest::{fetch_theme_company, fetch_themes_index, ThemeCompany, ThemesIndex};
 use crate::data::provider::capabilities::ProviderCapabilities;
 use crate::data::provider::{entitlements, Provider};
 use crate::data::session::SymbolSession;
@@ -47,8 +48,11 @@ pub const SERVED: &[&str] = &[
     "get_filings",
     "read_filing",
     "get_revenue_breakdown",
+    "get_themes_index",
+    "get_theme_company",
     "get_data_provider",
     "get_provider_capabilities",
+    "server_clock",
     "screener_open",
     "screener_close",
     "screener_scan",
@@ -56,6 +60,15 @@ pub const SERVED: &[&str] = &[
     "screener_custom_fields",
     "screener_values",
     "screener_progress",
+    // The hub's India market `hub:IN` only (the web server's hub_screener.rs, WEBB-DOC REQ-WEBB-023).
+    "plugin_screener_markets",
+    "plugin_screener_open",
+    "plugin_screener_close",
+    "plugin_screener_scan",
+    "plugin_screener_fields",
+    "plugin_screener_values",
+    "plugin_screener_status",
+    "plugin_screener_visible",
 ];
 
 /// The arguments of the served commands as the bindings send them (camelCase).
@@ -201,6 +214,12 @@ pub mod args {
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
+    pub struct Ticker {
+        pub ticker: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     pub struct Field {
         pub field: String,
     }
@@ -213,9 +232,10 @@ fn is_economic_symbol(symbol: &str) -> bool {
     symbol.split_once(':').is_some_and(|(ex, _)| economics::is_economic(ex))
 }
 
-/// The symbol a chart streams, normalised as every [`Symbol`]; none for an economic series.
+/// The symbol a chart streams, normalised as every [`Symbol`]; none for an
+/// economic series or a closed listing (data/listings.rs).
 pub fn live_symbol(symbol: Option<String>) -> Option<String> {
-    symbol.map(|s| Symbol::parse(&s).to_string()).filter(|s| !is_economic_symbol(s))
+    symbol.map(|s| Symbol::parse(&s)).filter(|s| s.closed().is_none()).map(|s| s.to_string()).filter(|s| !is_economic_symbol(s))
 }
 
 /// The symbols a watchlist streams (see [`live_symbol`]).
@@ -296,6 +316,19 @@ pub async fn revenue_breakdown(provider: &Provider, symbol: &str) -> Result<Reve
     Ok(provider.revenue_breakdown(&Symbol::parse(symbol)).await?)
 }
 
+// ── Themes ──
+
+/// The tree of business groups, the price themes and every company's weights
+/// (the Themes screen). The gateway's own data, whatever feeds the charts.
+pub async fn themes_index() -> Result<ThemesIndex> {
+    Ok(ThemesIndex::clone(&*fetch_themes_index().await?))
+}
+
+/// One company of the themes: `ticker` as the index spells it.
+pub async fn theme_company(ticker: &str) -> Result<ThemeCompany> {
+    Ok(fetch_theme_company(ticker.trim()).await?)
+}
+
 // ── Provider ──
 
 pub fn data_provider(provider: &Provider) -> String {
@@ -304,6 +337,11 @@ pub fn data_provider(provider: &Provider) -> String {
 
 pub fn provider_capabilities(provider: &Provider) -> ProviderCapabilities {
     entitlements::full_capabilities(provider)
+}
+
+/// The server clock (#422): the window measures its own offset from `now` and the round trip.
+pub fn server_clock() -> crate::clock::Reading {
+    crate::clock::reading()
 }
 
 // ── Screener ──

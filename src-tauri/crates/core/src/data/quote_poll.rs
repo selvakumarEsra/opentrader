@@ -29,11 +29,12 @@
  * seconds charts only (see `provider/gateway.rs` spawn).
  */
 use crate::data::market_rest::{self, LiveTick};
+use crate::data::provider::entitlements;
 use crate::data::trading_calendar;
 use crate::data::symbol::could_be_ticker;
 use crate::screener::clock::ny_offset_hours;
 use chrono::{DateTime, Timelike, Utc};
-use crate::data::market_stream::{ticker_of, ChartAggregate, SubscribeMsg, SubscriptionState, TradeTick, WsHandle};
+use crate::data::market_stream::{ticker_of, ChartAggregate, ChartQuote, SubscribeMsg, SubscriptionState, TradeTick, WsHandle};
 use crate::host::{Event, HostRef};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -85,7 +86,7 @@ async fn run_poller(app: HostRef, mut rx: mpsc::Receiver<SubscribeMsg>) {
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                if p.due(Utc::now()) {
+                if p.due(crate::clock::utc()) {
                     p.poll().await;
                 }
             }
@@ -98,6 +99,7 @@ async fn run_poller(app: HostRef, mut rx: mpsc::Receiver<SubscribeMsg>) {
                 }
                 for m in burst {
                     p.replay(&m);
+                    p.seed_quotes(&m);
                     p.state.apply(m);
                 }
                 // A ticker not polled yet: poll now so the view populates
@@ -156,7 +158,41 @@ impl Poller {
                     }
                 }
             }
+            SubscribeMsg::SetLevel1 { owner, symbols } => {
+                for symbol in symbols {
+                    let Some(t) = self.last.get(&ticker_of(symbol)) else { continue };
+                    if let Some(e) = trade_tick(symbol, t) {
+                        let _ = e.emit_to(&self.app, owner);
+                    }
+                    if let Some(e) = chart_quote(symbol, t) {
+                        let _ = e.emit_to(&self.app, owner);
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// The last quote of the level 1 symbols `msg` adds, read once: a delayed session's stream sends a symbol's bid
+    /// and ask only when they change, which a quiet symbol does not do for minutes (a real-time snapshot carries
+    /// them). Asked only when the stream serves quotes to this session: an older gateway has no such answer.
+    fn seed_quotes(&self, msg: &SubscribeMsg) {
+        let SubscribeMsg::SetLevel1 { symbols, .. } = msg else { return };
+        if crate::data::pass::realtime() || !entitlements::subscribe().borrow().stream_allows(|s| s.quotes) {
+            return;
+        }
+        let known = self.state.level1_symbols();
+        for symbol in symbols.iter().filter(|s| !known.contains(*s) && could_be_ticker(&ticker_of(s))) {
+            let (app, symbol) = (self.app.clone(), symbol.clone());
+            crate::rt::spawn(async move {
+                match market_rest::fetch_quote(&symbol).await {
+                    Ok(Some(q)) => {
+                        let _ = ChartQuote { symbol, time: q.time, bid: q.bid, ask: q.ask, bid_size: q.bid_size, ask_size: q.ask_size, bid_exchange: q.bid_exchange, ask_exchange: q.ask_exchange }.emit(&app);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("[quote_poll] last quote of {symbol}: {e:#}"),
+                }
+            });
         }
     }
 
@@ -202,6 +238,13 @@ impl Poller {
                     let _ = e.emit(app);
                 }
             }
+            // A real-time snapshot's last quote: the bid and ask of a chart or of a level 1 window before the
+            // stream's next one.
+            for symbol in self.state.quote_symbols_for(&t.ticker) {
+                if let Some(e) = chart_quote(&symbol, &t) {
+                    let _ = e.emit(app);
+                }
+            }
             self.last.insert(t.ticker.clone(), t);
         }
     }
@@ -234,6 +277,20 @@ fn trade_tick(symbol: &str, t: &LiveTick) -> Option<TradeTick> {
 /// one, so daily-family charts keep updating. That fallback stamps `time: 0`
 /// so the frontend's intraday bucketing skips it (only the daily path, which
 /// reads `day` directly, consumes such a tick).
+fn chart_quote(symbol: &str, t: &LiveTick) -> Option<ChartQuote> {
+    let q = t.quote.as_ref()?;
+    Some(ChartQuote {
+        symbol: symbol.to_string(),
+        time: q.time,
+        bid: q.bid,
+        ask: q.ask,
+        bid_size: q.bid_size,
+        ask_size: q.ask_size,
+        bid_exchange: q.bid_exchange.clone(),
+        ask_exchange: q.ask_exchange.clone(),
+    })
+}
+
 fn chart_aggregate(symbol: &str, t: &LiveTick) -> Option<ChartAggregate> {
     let day_only = t.minute.is_none();
     let bar = t.minute.as_ref().or(t.day.as_ref())?;

@@ -23,7 +23,7 @@ import {
   type Operation,
   type Screen,
 } from "../data/screener-catalog";
-import { planScreen, PRIMARY_UNIVERSE_CLAUSE } from "../data/screener-query";
+import { planScreen, PRIMARY_LISTING_CLAUSE, PRIMARY_UNIVERSE_CLAUSE } from "../data/screener-query";
 import { onScreenerUpdate, screenerClose, screenerFields, screenerOpen, screenerScan, screenerValues } from "../data/screener-api";
 import { screenerPanel, screenerStore } from "../data/screener-store";
 import { scriptScreenStore } from "../data/script-screen-store";
@@ -46,7 +46,7 @@ function useTable(): Promise<void> {
   }, KEEP_MS);
   ready ??= (async () => {
     const st = await screenerOpen(OWNER);
-    if (st.updatedMs !== null && st.complete) return;
+    if (st.complete) return;
     // The first complete table (with the ticker list and the daily state): wait for its update (at most 30 s).
     await new Promise<void>((resolve) => {
       let off: (() => void) | null = null;
@@ -181,11 +181,13 @@ export function pillOf(f: unknown): Filter {
     if (!op) throw new AgentError('A comparison with another column takes op ">" or "<".');
     return cond(op, { column }, column.id);
   }
+  // A column the screener only filters by range (Market cap) takes "more than" / "less than" as an open range.
+  const rangeOnly = !cfg.operations.includes("above") && !cfg.operations.includes("below");
   switch (x.op) {
     case ">":
-      return cond("above", { value: num(v) });
+      return rangeOnly ? cond("between", { left: num(v), right: null }) : cond("above", { value: num(v) });
     case "<":
-      return cond("below", { value: num(v) });
+      return rangeOnly ? cond("between", { left: null, right: num(v) }) : cond("below", { value: num(v) });
     // At least / at most: an open range, as the screener's presets write them.
     case ">=":
       return cond("between", { left: num(v), right: null });
@@ -419,7 +421,11 @@ export function createScreenerTools(): AgentTool[] {
         if (sortField && sortField !== "name" && !has(sortField)) throw new AgentError(`Unknown sort field "${sortField}".`);
         const res = await screenerScan({
           columns: out,
-          filter: [...(has(PRIMARY_UNIVERSE_CLAUSE.left) ? [PRIMARY_UNIVERSE_CLAUSE] : []), ...filters],
+          filter: [
+            ...(has(PRIMARY_UNIVERSE_CLAUSE.left) ? [PRIMARY_UNIVERSE_CLAUSE] : []),
+            ...(has(PRIMARY_LISTING_CLAUSE.left) ? [PRIMARY_LISTING_CLAUSE] : []),
+            ...filters,
+          ],
           sort: sortField ? { sortBy: sortField, sortOrder: sortArg?.order === "asc" ? "asc" : "desc" } : null,
           range: [0, limit],
           tickers: await scopeTickers(args.scope),

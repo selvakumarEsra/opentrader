@@ -21,7 +21,8 @@ export function firstLoad(
   loaded: boolean,
   u: { updatedMs: number | null; complete: boolean; error?: string | null },
 ): { first: boolean; skip: boolean } {
-  const first = !loaded && u.updatedMs !== null && u.complete;
+  // A complete table loads even with no trade time (a market holiday before the open).
+  const first = !loaded && u.complete;
   // A later update with an error keeps the rows shown and refreshes nothing.
   return { first, skip: !!u.error && !first };
 }
@@ -37,6 +38,7 @@ export function createScanController(plan: () => Plan | null, market: () => stri
   let gen = 0;
   let inflight = false;
   let visible = { first: 0, last: 0 };
+  const [visRev, setVisRev] = createSignal(0);
   let lastMs = 0;
 
   const neededPages = (): number[] => {
@@ -108,8 +110,20 @@ export function createScanController(plan: () => Plan | null, market: () => stri
     rev,
     lastScanMs: () => lastMs,
     setVisible(first: number, last: number): void {
+      if (first !== visible.first || last !== visible.last) setVisRev((v) => v + 1);
       visible = { first, last };
       void pump();
+    },
+    /** Tickers of the rows on screen now (loaded ones only). Tracks scrolling and row changes. */
+    visibleTickers(): string[] {
+      rev();
+      visRev();
+      const out: string[] = [];
+      for (let i = visible.first; i <= visible.last; i++) {
+        const r = pages.get(Math.floor(i / PAGE))?.[i % PAGE];
+        if (r) out.push(r.s);
+      }
+      return out;
     },
     /** Plan changed: drop every row and load the first visible pages. */
     reset(): void {

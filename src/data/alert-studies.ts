@@ -16,7 +16,7 @@ import { canCalculateHere, getIndicatorEntry } from "../window/chart/indicators/
 import { scriptChartContext } from "../window/chart/indicators/script-chart";
 import { scriptBars } from "../backtester/oakscript";
 import { setSourceResolver, type Bar } from "oakscriptjs";
-import { alignToBars, sourceSpecsOf, SOURCES_KEY, type SourceSpec } from "../window/chart/indicators/study-sources";
+import { alignToBars, sourceSpecsOf, SOURCES_KEY, visibleRangeOf, VISIBLE_RANGE_KEY, type SourceSpec } from "../window/chart/indicators/study-sources";
 import { priceOf } from "../window/chart/series-transforms";
 import type { OHLC } from "../window/chart/chart-types";
 import type { ChartContext } from "oakscriptjs/script";
@@ -25,6 +25,7 @@ import { alertCallsOf, conditionBars, type StudyAlertCall } from "./alert-study-
 import { outputByKey, outputSeries, outputValue } from "./alert-outputs";
 import { barBucket, DEFAULT_SESSION, engineRules, resolutionMs } from "./alert-bars";
 import { isDailyInterval } from "./interval";
+import { serverNow } from "./server-clock";
 
 /** Chart id the strategy runs of the alerts report under (the Strategy Tester shows charts' runs only). */
 export const ALERTS_CHART = "alerts";
@@ -71,7 +72,7 @@ export function liveBarState(symbol: string, resolution: string, session: string
   const last = bars[bars.length - 1];
   const sessions = cachedSymbolSessions(symbol);
   if (!last || !sessions) return CLOSED_BARS;
-  const now = Date.now();
+  const now = serverNow();
   let forming: boolean;
   if (isDailyInterval(resolution)) {
     forming = barBucket(symbol, resolution, session as SessionId, now) === last.time * 1000;
@@ -104,6 +105,7 @@ export function runStudy(
   const chart: ChartContext & Record<string, unknown> = {
     ...scriptChartContext(symbol, resolution, session),
     ...state,
+    now: serverNow(),
     // Bars of other symbols (request.security of another ticker): loaded on the first request, read by the next poll.
     bars: (s, tf) => alertSymbols.bars(s, tf, resolution),
     symbolInfo: (s) => alertSymbols.symbolInfo(s),
@@ -120,6 +122,14 @@ export function runStudy(
   if (!canCalculateHere(entry)) return { result: null, bars: given };
   // The inputs of a rule are a store proxy: a plain copy, which a user script's worker can receive.
   const plain = inputs && typeof inputs === "object" ? JSON.parse(JSON.stringify(inputs)) : inputs;
+  // The bars in view when the alert was made, as the study reads them.
+  const view = visibleRangeOf(plain);
+  if (view) {
+    const [l, r] = scriptBars([view.from, view.to].map((time) => ({ time, open: 0, high: 0, low: 0, close: 0, volume: 0 }) as Bar), chart);
+    chart.leftVisibleBarTime = (l.time as number) * 1000;
+    chart.rightVisibleBarTime = (r.time as number) * 1000;
+    delete (plain as Record<string, unknown>)[VISIBLE_RANGE_KEY];
+  }
   // A study calculated on other sources (study on study): their values first, read by its source inputs.
   const specs = sourceSpecsOf(plain);
   if (!specs) return { result: calculate(given, plain, chart), bars: given };
@@ -165,7 +175,7 @@ export function indicatorOperandValue(symbol: string, op: Extract<Operand, { kin
   // An older alert has no inputs of its own: the charted study's value while
   // a chart shows the symbol on the alert's interval, else the factory inputs.
   if (!op.inputs && charted && !out) {
-    const live = indicatorPlotValue(symbol, op.indicatorId, plot);
+    const live = indicatorPlotValue(symbol, op.indicatorId, plot, resolution, session);
     if (live != null) return live;
   }
   let bars = charted ?? fetchedBars(symbol, resolution, session);

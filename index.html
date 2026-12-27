@@ -9,7 +9,7 @@
     <link rel="apple-touch-icon" href="/src/assets/app-icon-256.png" />
     <title>OpenTrader</title>
     <!-- Splash: plain HTML + inline CSS so it paints before any script loads.
-         index.tsx fades it out once the App has rendered. -->
+         index.tsx fades it out once the App has rendered and its charts have loaded. -->
     <style>
       #splash {
         position: fixed;
@@ -43,15 +43,6 @@
         color: #6a6d78;
         font-size: 13px;
       }
-      .splash-warning {
-        margin-top: 16px;
-        padding: 8px 12px;
-        border-radius: 6px;
-        background: #fff3e0;
-        color: #8a4b00;
-        font-size: 13px;
-        line-height: 18px;
-      }
       .splash-web {
         margin-top: 10px;
         color: #555;
@@ -59,8 +50,23 @@
         line-height: 18px;
         text-align: center;
       }
+      /* Turns until the first charts have their bars (src/window/shell/startup-splash.ts). */
+      .splash-wheel {
+        width: 22px;
+        height: 22px;
+        margin: 14px auto 2px;
+        border: 2px solid #e0e3eb;
+        border-top-color: #2962ff;
+        border-radius: 50%;
+        animation: splash-spin 0.8s linear infinite;
+      }
+      @keyframes splash-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
       /* The text waits for the interface language (index.tsx), so it is not shown in English first. */
-      #splash:not(.is-translated) :is(.splash-version, .splash-warning, .splash-web) {
+      #splash:not(.is-translated) :is(.splash-version, .splash-web) {
         color: transparent;
       }
     </style>
@@ -72,8 +78,8 @@
       <div class="splash-card">
         <img src="/docs/assets/banner.png" alt="OpenTrader" />
         <div class="splash-version">Version <span data-no-translate>__APP_VERSION__</span></div>
-        <div class="splash-warning">Market data is delayed by 15 minutes.</div>
         <!--web-desktop-app-->
+        <div class="splash-wheel"></div>
       </div>
     </div>
     <script>

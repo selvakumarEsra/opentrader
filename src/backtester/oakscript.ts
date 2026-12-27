@@ -27,6 +27,7 @@ import {
   type ScriptOptions,
   type ScriptRun,
   type SymbolInfo as ScriptSymbolInfo,
+  type SymbolEvents,
   type ScriptRunResult,
   type StrategyCloseAllOptions,
   type StrategyCloseOptions,
@@ -48,6 +49,7 @@ import { localDay, localToUtc } from '../data/session/zone';
 import { seedSymbol } from '../data/symbol-name';
 import {
   DEFAULT_SYMBOL,
+  keepsOrderLog,
   type BacktestReport,
   type Bar,
   type StrategyProperties,
@@ -329,11 +331,13 @@ export interface OakScriptRunOptions {
   symbols?: OtherSymbolData;
 }
 
-/** Bars of other symbols for `request.security` (keyed `symbol|timeframe` as the script asks) and the calendar and
- *  properties of each symbol: plain data, sent to the workers. */
+/** Bars of other symbols for `request.security` (keyed `symbol|timeframe` as the script asks), the calendar and
+ *  properties of each symbol, and the events of the symbols `request.dividends` / `splits` / `earnings` read: plain
+ *  data, sent to the workers. */
 export type OtherSymbolData = {
   bars: Record<string, Bar[]>;
   info: Record<string, ScriptSymbolInfo>;
+  events?: Record<string, SymbolEvents>;
 };
 
 /** The chart context with the accessors of the other symbols' bars (a request not in `symbols` is missing: the run
@@ -345,6 +349,7 @@ export function chartWithSymbols(chart: ChartContext | undefined, symbols: Other
     ...chart,
     bars: (symbol, timeframe) => symbols.bars[`${symbol}|${timeframe}`],
     symbolInfo: (symbol) => symbols.info[symbol],
+    events: (symbol) => symbols.events?.[symbol],
     seedSymbol,
   };
 }
@@ -360,17 +365,42 @@ const DECLARATION_BAR: Bar = { time: 0, open: 0, high: 0, low: 0, close: 0, volu
  * stands in too: a script that asks a series of its own symbol (`request.security(syminfo.tickerid + "_OI", …)`,
  * #383) reads it at its top level.
  */
-export const DECLARATION_CHART: ChartContext = {
-  tickerid: 'DECLARATION:SYMBOL',
-  timeframe: '1D',
+/** The symbol fields (syminfo.*) of a declaration run: none, so that a script that reads them at its top level, or inside
+ *  request.security, declares itself. */
+const DECLARATION_FIELDS: ScriptSymbolInfo = {
   timezone: 'Etc/UTC',
-  sessionType: 'regular',
   session: '24x7',
   mintick: DEFAULT_SYMBOL.mintick,
   pointvalue: DEFAULT_SYMBOL.pointValue,
   mincontract: DEFAULT_SYMBOL.qtyStep,
-  // Another symbol of request.security runs on one empty bar.
+  symbolType: 'stock',
+  currency: 'USD',
+  description: null,
+  basecurrency: null,
+  country: null,
+  currentContract: null,
+  expirationDate: null,
+  sector: null,
+  industry: null,
+  isin: null,
+  volumetype: null,
+  employees: null,
+  shareholders: null,
+  sharesOutstandingTotal: null,
+  sharesOutstandingFloat: null,
+  recommendations: null,
+  targetPrice: null,
+};
+
+export const DECLARATION_CHART: ChartContext = {
+  tickerid: 'DECLARATION:SYMBOL',
+  timeframe: '1D',
+  sessionType: 'regular',
+  ...DECLARATION_FIELDS,
+  // Another symbol of request.security runs on one empty bar with the same fields, request.dividends... on no event.
   bars: () => [DECLARATION_BAR],
+  symbolInfo: () => DECLARATION_FIELDS,
+  events: () => ({}),
 };
 
 /**
@@ -475,6 +505,24 @@ export function withChartTimes<T>(result: T, seen: Bar[], bars: Bar[], kept?: We
   return copy(result) as T;
 }
 
+/**
+ * What a run gives the chart to draw: its result, with the kinds of drawings it created (the Style tab lists one row
+ * per kind) and the colour of each plot on this chart (`plotColors`). A plot's colour can depend on the symbol
+ * (`syminfo.tickerid.endsWith("PE") ? a : b`, #454): the compile step declares the plots on a stand-in symbol, so the
+ * chart draws the colour of its own run.
+ */
+export function drawnResult(run: Pick<ScriptRunResult, 'result' | 'drawingKinds' | 'plotConfig'>): ScriptRunResult['result'] {
+  const plotColors: Record<string, string> = {};
+  for (const p of run.plotConfig) if (typeof p.color === 'string') plotColors[p.id] = p.color;
+  const colored = Object.keys(plotColors).length > 0;
+  if (!colored && !run.drawingKinds.length) return run.result;
+  return {
+    ...run.result,
+    ...(run.drawingKinds.length ? { drawingKinds: run.drawingKinds } : {}),
+    ...(colored ? { plotColors } : {}),
+  };
+}
+
 export interface OakScriptRunResult {
   /** undefined when the script did not declare strategy() or did not run strategy.eachBar(). */
   report?: BacktestReport;
@@ -531,6 +579,7 @@ function strategyOptions(body: () => void, opts: OakScriptRunOptions, symbol: Sy
       pass.fills = opts.heikinAshi && !props.fillOrdersOnStandardOhlc ? pass.ha : pass.bars;
       const magnify = props.barMagnifier && !opts.heikinAshi;
       const e = (pass.engine = new BrokerEngine(pass.fills, props, symbol, magnify ? binIntrabars(pass.fills, opts.intrabars, opts.intrabarSeconds) : undefined));
+      if (keepsOrderLog(opts.chart)) e.broker.orderLog = [];
       // "On order fill" / "On history bar tick": the script runs again inside the bar, on the bars up to it.
       if (recorder && (props.calcOnOrderFills || props.calcOnEveryHistoryTick)) {
         const { seen, chart } = pass;
@@ -553,8 +602,8 @@ function strategyOptions(body: () => void, opts: OakScriptRunOptions, symbol: Sy
 
 /**
  * Sets `pass` to the bars of a calculation; returns the chart context of the script run. `skipLast`: a realtime last
- * bar the script does not run on without calc_on_every_tick ("On realtime bar tick"); the broker still fills the
- * pending orders on it (see strategyResult).
+ * bar still open, which the script does not run on without calc_on_every_tick ("On realtime bar tick"); the broker
+ * still fills the pending orders on it (see strategyResult). A realtime bar that closed (`lastBarConfirmed`) runs.
  */
 function setPass(pass: StrategyPass, bars: Bar[], opts: OakScriptRunOptions, chart: ChartContext, skipLast: boolean): ChartContext {
   pass.bars = bars;
@@ -590,7 +639,7 @@ export function runOakScriptStrategy(body: () => void, bars: Bar[], opts: OakScr
   const symbol = strategySymbol(opts);
   const chart = strategyChart(chartWithSymbols(opts.chart, opts.symbols), symbol);
   // The declared "On realtime bar tick" is read from a zero-bar run.
-  const realtime = chart.realtime === true && bars.length > 0;
+  const realtime = chart.realtime === true && chart.lastBarConfirmed !== true && bars.length > 0;
   const everyTick = opts.properties?.calcOnEveryTick ?? (realtime ? (declaredProperties(body, opts, chart, symbol)?.calc_on_every_tick ?? false) : true);
   const skipLast = realtime && !everyTick;
   const pass = {} as StrategyPass;
@@ -621,6 +670,7 @@ type LiveStrategy = {
   symbols: OtherSymbolData | undefined;
   barsOf: NonNullable<ChartContext['bars']>;
   infoOf: NonNullable<ChartContext['symbolInfo']>;
+  eventsOf: NonNullable<ChartContext['events']>;
 };
 
 /**
@@ -643,6 +693,7 @@ export function createStrategyRun(body: () => void, options: { verify?: number }
       symbols: opts.symbols,
       barsOf: (s, tf) => live.symbols?.bars[`${s}|${tf}`],
       infoOf: (s) => live.symbols?.info[s],
+      eventsOf: (s) => live.symbols?.events?.[s],
     };
     const declared = declaredProperties(body, opts, strategyChart(chartWithSymbols(opts.chart, opts.symbols), symbol), symbol);
     if (!declared) {
@@ -667,8 +718,8 @@ export function createStrategyRun(body: () => void, options: { verify?: number }
       const live = current;
       if (!live.run) return { ...runOakScriptStrategy(body, bars, opts), fullRunReason: live.reason };
       live.symbols = opts.symbols;
-      const chart = strategyChart(opts.symbols ? { ...opts.chart, bars: live.barsOf, symbolInfo: live.infoOf, seedSymbol } : { ...opts.chart, seedSymbol }, symbol);
-      const skipLast = chart.realtime === true && bars.length > 0 && !live.everyTick;
+      const chart = strategyChart(opts.symbols ? { ...opts.chart, bars: live.barsOf, symbolInfo: live.infoOf, events: live.eventsOf, seedSymbol } : { ...opts.chart, seedSymbol }, symbol);
+      const skipLast = chart.realtime === true && chart.lastBarConfirmed !== true && bars.length > 0 && !live.everyTick;
       const runChart = setPass(live.pass, bars, opts, chart, skipLast);
       const script = live.run.update(live.pass.seen, runChart);
       return { ...strategyResult(live.pass, script, skipLast, t0, true), fullRunReason: live.run.fullRunReason, from: script.from };

@@ -3,7 +3,9 @@
  * rules: .tmp/app-update/doc).
  *
  *  - Check at startup, then every hour (the reference app's appinstaller HoursBetweenUpdateChecks
- *    = 1), and again when Settings > About opens. Not on Linux (the reference app skips it too).
+ *    = 1), and again when Settings > About opens. On Linux, only a copy installed from
+ *    one of our packages (AppImage, .deb, .rpm): the reference app skips Linux, where its store
+ *    updates it, but ours comes from the releases page and would never hear of a new version.
  *  - A found update is downloaded silently (signature checked by the updater
  *    plugin). The user is told only when it is ready to install. The download
  *    is also kept on disk, so a later launch does not download it again (its
@@ -16,6 +18,20 @@
  *  - The installer runs silently (`installMode: quiet`, per-user install: no
  *    window, no elevation). User data lives outside the install folder
  *    (%APPDATA%\<identifier>), so the installer never touches it.
+ *  - A copy installed from the MSI package is installed for every user of the
+ *    computer: its update needs admin rights, which a silent install cannot ask
+ *    for (msiexec fails, the app has already closed, #443). Its installer shows
+ *    its progress and the admin prompt (`configure`), and it installs only when
+ *    the user asks: not on quit nor when idle, where the prompt would wait with
+ *    the app gone.
+ *  - A .deb or .rpm copy is installed for the whole computer too: its update runs
+ *    `rpm -U` / `dpkg -i` behind the system's password prompt (pkexec), so it
+ *    also installs only when the user asks (`install_package`). An AppImage
+ *    replaces its own file, with no prompt, like the Windows per-user install.
+ *  - The version being installed is written down before the installer runs; a
+ *    next launch still on an older version tells the user the install did not
+ *    take (`installFailed`). An install that fails with the app still open says
+ *    so at once.
  *  - Not in the reference app, for an app left open for days: a ready update
  *    installs by itself (and the app starts again) once nobody has used the
  *    app for `IDLE_BEFORE_INSTALL` and the update has waited
@@ -68,6 +84,10 @@ pub struct AppUpdateStatus {
     pub disabled: Option<String>,
     /// Why the last check or download failed (state `error`).
     pub error: Option<UpdateError>,
+    /// The version the last install was to put in place, when this launch is
+    /// still an older one: the install did not take. Until the user dismisses
+    /// it or installs again.
+    pub install_failed: Option<String>,
 }
 
 /// What stopped the update, told apart for the user (Settings > About) with the
@@ -138,6 +158,8 @@ pub struct BuildInfo {
     pub version: String,
     /// `YYYY-MM-DD` (UTC).
     pub build_date: String,
+    /// This copy updates itself (Settings > About shows the update status).
+    pub updates: bool,
 }
 
 pub struct AppUpdate {
@@ -155,12 +177,16 @@ pub struct AppUpdate {
     required: AtomicBool,
     /// The code of this copy once the gateway disabled it.
     disabled: Mutex<Option<String>>,
+    /// See `AppUpdateStatus::install_failed`.
+    install_failed: Mutex<Option<String>>,
+    /// An AppImage was replaced: start it once this process has quit (`relaunch_appimage`).
+    relaunch: AtomicBool,
 }
 
 impl Default for AppUpdate {
     fn default() -> Self {
         Self {
-            status: Mutex::new(AppUpdateStatus { state: UpdateState::UpToDate, version: None, update_required: false, disabled: None, error: None }),
+            status: Mutex::new(AppUpdateStatus { state: UpdateState::UpToDate, version: None, update_required: false, disabled: None, error: None, install_failed: None }),
             ready: Mutex::new(None),
             flushed: Mutex::new(HashSet::new()),
             flushed_notify: tokio::sync::Notify::new(),
@@ -169,6 +195,8 @@ impl Default for AppUpdate {
             alerts_active: AtomicBool::new(false),
             required: AtomicBool::new(false),
             disabled: Mutex::new(None),
+            install_failed: Mutex::new(None),
+            relaunch: AtomicBool::new(false),
         }
     }
 }
@@ -182,16 +210,96 @@ const READY_BEFORE_IDLE_INSTALL: Duration = Duration::from_secs(3 * 24 * 60 * 60
 const IDLE_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Longest wait for the windows to write their settings before installing.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
+/// Longest wait for the connection to the update server.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest wait for the next bytes of an answer or a download: a stalled connection fails instead of holding every
+/// later check. Not a limit on the whole download, which can take as long as a slow line needs.
+const STALL_TIMEOUT: Duration = Duration::from_secs(90);
 /// The settings store file (src/data/kv.ts STORE_FILE).
 const STORE_FILE: &str = "opentrader.json";
 
-/// Release builds on Windows / macOS. A dev build checks only with
-/// `OPENTRADER_DEV_UPDATE=1` (the reference app's forceDevUpdate).
+/// Release builds. A dev build checks only with `OPENTRADER_DEV_UPDATE=1`
+/// (the reference app's forceDevUpdate).
 fn enabled() -> bool {
-    if cfg!(target_os = "linux") {
-        return false;
+    updates_itself() && (!cfg!(debug_assertions) || std::env::var_os("OPENTRADER_DEV_UPDATE").is_some())
+}
+
+/// Windows and macOS; on Linux a copy from one of our packages. Any other Linux
+/// binary (built from source, copied out) is left alone: the updater would
+/// write the AppImage over it.
+fn updates_itself() -> bool {
+    use tauri::utils::config::BundleType;
+    !cfg!(target_os = "linux")
+        || matches!(tauri::utils::platform::bundle_type(), Some(BundleType::AppImage | BundleType::Deb | BundleType::Rpm))
+}
+
+/// This copy was installed from the MSI package (the bundler marks the binary).
+fn msi_copy() -> bool {
+    matches!(tauri::utils::platform::bundle_type(), Some(tauri::utils::config::BundleType::Msi))
+}
+
+/// The update asks for admin rights (MSI, .deb, .rpm): it installs only when the
+/// user asks, not on quit nor when idle, where the prompt would wait with the app gone.
+fn asks_admin() -> bool {
+    use tauri::utils::config::BundleType;
+    matches!(tauri::utils::platform::bundle_type(), Some(BundleType::Msi | BundleType::Deb | BundleType::Rpm))
+}
+
+/// Before the app is built: an MSI copy's installer shows its progress and asks
+/// for admin rights (`passive`) instead of failing silently (#443).
+pub fn configure<R: tauri::Runtime>(context: &mut tauri::Context<R>) {
+    if !msi_copy() {
+        return;
     }
-    !cfg!(debug_assertions) || std::env::var_os("OPENTRADER_DEV_UPDATE").is_some()
+    if let Some(updater) = context.config_mut().plugins.0.get_mut("updater") {
+        show_installer(updater);
+    }
+}
+
+/// The updater config's Windows installer shows its progress and the admin prompt.
+fn show_installer(updater: &mut serde_json::Value) {
+    let windows = updater.as_object_mut().map(|u| u.entry("windows").or_insert_with(|| serde_json::json!({})));
+    if let Some(serde_json::Value::Object(windows)) = windows {
+        windows.insert("installMode".into(), "passive".into());
+    }
+}
+
+/// The version an install is putting in place, written right before the
+/// installer runs and read back at the next launch.
+fn install_marker(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_local_data_dir().ok().map(|d| d.join("update-installing"))
+}
+
+fn mark_installing(app: &AppHandle, version: &str) {
+    if let Some(path) = install_marker(app) {
+        if let Err(e) = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|_| std::fs::write(&path, version)) {
+            eprintln!("[app-update] write install marker: {e}");
+        }
+    }
+}
+
+fn unmark_installing(app: &AppHandle) {
+    if let Some(path) = install_marker(app) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The version the last install was to put in place, when this launch is still older (the marker goes).
+fn take_failed_install(app: &AppHandle) -> Option<String> {
+    let path = install_marker(app)?;
+    let marked = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    install_did_not_take(marked.trim(), &app.package_info().version).then(|| marked.trim().to_string())
+}
+
+/// An install of `marked` left the app on `running`: an older version (a newer one installed by hand is fine).
+fn install_did_not_take(marked: &str, running: &semver::Version) -> bool {
+    semver::Version::parse(marked).is_ok_and(|v| v > *running)
+}
+
+/// The updater's HTTP client, for the check and the download: it gives up on a connection that says nothing for `stall`.
+fn without_stalls(client: reqwest_updater::ClientBuilder, stall: Duration) -> reqwest_updater::ClientBuilder {
+    client.connect_timeout(CONNECT_TIMEOUT).read_timeout(stall)
 }
 
 fn updater(app: &AppHandle) -> Result<Updater, UpdateError> {
@@ -206,6 +314,7 @@ fn updater(app: &AppHandle) -> Result<Updater, UpdateError> {
     if let Some(proxy) = opentrader_core::net::proxy_url() {
         builder = builder.proxy(proxy);
     }
+    builder = builder.configure_client(|client| without_stalls(client, STALL_TIMEOUT));
     builder.build().map_err(|e| UpdateError::other(e.to_string()))
 }
 
@@ -215,14 +324,27 @@ fn set_status(app: &AppHandle, state: UpdateState, version: Option<String>) {
 
 fn set_status_with(app: &AppHandle, state: UpdateState, version: Option<String>, error: Option<UpdateError>) {
     let update = app.state::<AppUpdate>();
-    let status = AppUpdateStatus { state, version, update_required: update.required.load(Ordering::Relaxed), disabled: update.disabled.locked().clone(), error };
+    let status = AppUpdateStatus {
+        state,
+        version,
+        update_required: update.required.load(Ordering::Relaxed),
+        disabled: update.disabled.locked().clone(),
+        error,
+        install_failed: update.install_failed.locked().clone(),
+    };
     *update.status.locked() = status.clone();
     let _ = status.emit(app);
 }
 
 /// Start the check loop and the idle install (setup).
 pub fn init(app: &AppHandle) {
-    app.manage(AppUpdate::default());
+    let update = AppUpdate::default();
+    if let Some(version) = take_failed_install(app) {
+        eprintln!("[app-update] the install of {version} did not take");
+        *update.install_failed.locked() = Some(version.clone());
+        update.status.locked().install_failed = Some(version);
+    }
+    app.manage(update);
     // The gateway disabling this copy (or serving it again): every window says so.
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -272,6 +394,9 @@ pub fn init(app: &AppHandle) {
             check(&handle);
         }
     });
+    if asks_admin() {
+        return;
+    }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(IDLE_CHECK_EVERY);
@@ -317,14 +442,25 @@ fn check(app: &AppHandle) {
         st.state = UpdateState::Checking;
         prev
     };
-    let _ = AppUpdateStatus { state: UpdateState::Checking, version: prev.version, update_required: prev.update_required, disabled: prev.disabled, error: None }.emit(app);
+    let _ = AppUpdateStatus { state: UpdateState::Checking, error: None, ..prev }.emit(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = check_and_download(&app).await {
             eprintln!("[app-update] {:?}: {}", e.reason, e.detail);
-            set_status_with(&app, UpdateState::Error, None, Some(e));
+            let ready = app.state::<AppUpdate>().ready.locked().as_ref().map(|(u, _)| u.version.clone());
+            let (state, version, error) = after_failure(ready, e);
+            set_status_with(&app, state, version, error);
         }
     });
+}
+
+/// The state after a failed check or download: an update downloaded before (`ready`: its version) can still be
+/// installed, on request, on quit or when idle; the next check tries again.
+fn after_failure(ready: Option<String>, error: UpdateError) -> (UpdateState, Option<String>, Option<UpdateError>) {
+    match ready {
+        Some(version) => (UpdateState::ReadyToInstall, Some(version), None),
+        None => (UpdateState::Error, None, Some(error)),
+    }
 }
 
 async fn check_and_download(app: &AppHandle) -> Result<(), UpdateError> {
@@ -416,12 +552,6 @@ fn load_saved(app: &AppHandle, update: &Update) -> Option<Vec<u8>> {
 /// release's latest.json) with the updater public key of tauri.conf.json.
 /// Plugin packages are signed with the same key (plugins).
 pub(crate) fn verify(app: &AppHandle, bytes: &[u8], signature: &str) -> Result<(), String> {
-    let b64 = |s: &str| {
-        base64::engine::general_purpose::STANDARD
-            .decode(s.trim())
-            .map_err(|e| e.to_string())
-            .and_then(|v| String::from_utf8(v).map_err(|e| e.to_string()))
-    };
     let pubkey = app
         .config()
         .plugins
@@ -430,6 +560,17 @@ pub(crate) fn verify(app: &AppHandle, bytes: &[u8], signature: &str) -> Result<(
         .and_then(|u| u.get("pubkey"))
         .and_then(|k| k.as_str())
         .ok_or("no updater public key")?;
+    verify_with(pubkey, bytes, signature)
+}
+
+/// `verify` with the public key given (base64, as tauri.conf.json has it).
+fn verify_with(pubkey: &str, bytes: &[u8], signature: &str) -> Result<(), String> {
+    let b64 = |s: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(s.trim())
+            .map_err(|e| e.to_string())
+            .and_then(|v| String::from_utf8(v).map_err(|e| e.to_string()))
+    };
     let key = minisign_verify::PublicKey::decode(&b64(pubkey)?).map_err(|e| e.to_string())?;
     let signature = minisign_verify::Signature::decode(&b64(signature)?).map_err(|e| e.to_string())?;
     key.verify(bytes, &signature, true).map_err(|e| e.to_string())
@@ -439,6 +580,10 @@ pub(crate) fn verify(app: &AppHandle, bytes: &[u8], signature: &str) -> Result<(
 /// without starting the app again. Windows: the installer runs and this
 /// process exits.
 pub fn on_exit(app: &AppHandle) {
+    // An install that asks for admin rights: not after the app is gone.
+    if asks_admin() {
+        return;
+    }
     let Some(state) = app.try_state::<AppUpdate>() else {
         return;
     };
@@ -462,8 +607,10 @@ pub fn on_exit(app: &AppHandle) {
         }
     }
     let version = update.version.clone();
+    mark_installing(app, &version);
     if let Err(e) = update.restart_after_install(false).install(&bytes) {
         eprintln!("[app-update] install {version} on quit: {e}");
+        unmark_installing(app);
     }
 }
 
@@ -495,6 +642,20 @@ pub fn app_user_active(state: State<'_, AppUpdate>) {
 #[specta::specta]
 pub fn app_set_alerts_active(active: bool, state: State<'_, AppUpdate>) {
     state.alerts_active.store(active, Ordering::Relaxed);
+}
+
+/// The user closed the "could not be installed" notice.
+#[tauri::command]
+#[specta::specta]
+pub fn app_update_dismiss_install_failure(app: AppHandle) {
+    let update = app.state::<AppUpdate>();
+    *update.install_failed.locked() = None;
+    let status = {
+        let mut st = update.status.locked();
+        st.install_failed = None;
+        st.clone()
+    };
+    let _ = status.emit(&app);
 }
 
 /// A window has written its pending settings (answer to BeforeExit).
@@ -556,21 +717,161 @@ async fn install_now(app: &AppHandle) -> Result<(), String> {
         ready
     };
     let version = update.version.clone();
+    // Installing again: the notice of the last attempt goes.
+    *state.install_failed.locked() = None;
     let required = state.required.load(Ordering::Relaxed);
     let disabled = state.disabled.locked().clone();
-    let _ = AppUpdateStatus { state: UpdateState::Installing, version: Some(version.clone()), update_required: required, disabled, error: None }.emit(&app);
+    let _ = AppUpdateStatus { state: UpdateState::Installing, version: Some(version.clone()), update_required: required, disabled, error: None, install_failed: None }.emit(&app);
 
     // 1-2. Every window's pending settings, the settings store and the window session to disk.
     save_before_exit(&app, Some(version.clone())).await;
 
     // 3. Install. Windows: runs the installer and exits. macOS: replaces the app bundle.
-    if let Err(e) = update.install(&bytes) {
-        eprintln!("[app-update] install {version}: {e}");
+    // Linux: replaces the AppImage, or waits for the password prompt of `rpm -U` / `dpkg -i`
+    // (off the async threads).
+    mark_installing(&app, &version);
+    let (update, bytes, installed) = tauri::async_runtime::spawn_blocking(move || {
+        let installed = install(&update, &bytes);
+        (update, bytes, installed)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Err(e) = installed {
+        unmark_installing(&app);
         *state.ready.locked() = Some((update, bytes));
+        let failed = match e {
+            // The user closed the password prompt: the update stays ready, nothing to report.
+            InstallError::Dismissed => None,
+            InstallError::Failed(e) => {
+                eprintln!("[app-update] install {version}: {e}");
+                *state.install_failed.locked() = Some(version.clone());
+                Some(e)
+            }
+        };
         set_status(&app, UpdateState::ReadyToInstall, Some(version));
-        return Err(e.to_string());
+        return failed.map_or(Ok(()), Err);
+    }
+    if std::env::var_os("APPIMAGE").is_some() {
+        state.relaunch.store(true, Ordering::Relaxed);
+        app.exit(0);
+        return Ok(());
     }
     app.restart();
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InstallError {
+    /// The user closed the password prompt.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Dismissed,
+    Failed(String),
+}
+
+fn install(update: &Update, bytes: &[u8]) -> Result<(), InstallError> {
+    #[cfg(target_os = "linux")]
+    if let Some(package) = tauri::utils::platform::bundle_type().as_ref().and_then(package_install) {
+        return install_package(package, bytes);
+    }
+    update.install(bytes).map_err(|e| InstallError::Failed(e.to_string()))
+}
+
+/// The file extension of a system package and the command that installs it.
+///
+/// `--nosignature`: rpm 6 (Fedora) refuses a package without an OpenPGP signature of a key the
+/// computer knows, which ours has not. The download was checked against the app's own key (`verify`).
+#[cfg(target_os = "linux")]
+fn package_install(bundle: &tauri::utils::config::BundleType) -> Option<(&'static str, &'static [&'static str])> {
+    use tauri::utils::config::BundleType;
+    match bundle {
+        BundleType::Rpm => Some(("rpm", &["rpm", "-U", "--nosignature"])),
+        BundleType::Deb => Some(("deb", &["dpkg", "-i"])),
+        _ => None,
+    }
+}
+
+/// Install a .deb or .rpm behind the system's password prompt. Not the updater plugin's install: when
+/// the package manager fails or the user closes the prompt, it asks for the password again in a box of its own.
+#[cfg(target_os = "linux")]
+fn install_package((extension, command): (&str, &[&str]), bytes: &[u8]) -> Result<(), InstallError> {
+    let failed = |e: std::io::Error| InstallError::Failed(e.to_string());
+    let dir = tempfile::Builder::new().prefix("opentrader-update-").tempdir().map_err(failed)?;
+    let package = dir.path().join(format!("OpenTrader.{extension}"));
+    std::fs::write(&package, bytes).map_err(failed)?;
+    let output = std::process::Command::new("pkexec")
+        .args(command)
+        .arg(&package)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| InstallError::Failed(format!("pkexec: {e}")))?;
+    pkexec_result(output.status.code(), &String::from_utf8_lossy(&output.stderr))
+}
+
+/// pkexec ends with the command's own exit code, or 126 when the user closed the prompt.
+#[cfg(target_os = "linux")]
+fn pkexec_result(code: Option<i32>, stderr: &str) -> Result<(), InstallError> {
+    match code {
+        Some(0) => Ok(()),
+        Some(126) => Err(InstallError::Dismissed),
+        Some(code) => Err(InstallError::Failed(format!("exit code {code}: {}", stderr.trim()))),
+        None => Err(InstallError::Failed(format!("stopped: {}", stderr.trim()))),
+    }
+}
+
+/// Last thing before the process ends: the replaced AppImage starts (after "Relaunch to update").
+/// Not the framework's restart: it would hand the new version this one's environment, where the
+/// AppImage's start script put the paths of this version's mount (libraries, data, plugins). The
+/// new version then read files from the old mount and kept it, and the paths piled up at each update.
+pub fn relaunch_if_asked(app: &AppHandle) {
+    let asked = app.try_state::<AppUpdate>().is_some_and(|s| s.relaunch.load(Ordering::Relaxed));
+    let Some(appimage) = std::env::var_os("APPIMAGE").filter(|_| asked) else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(&appimage);
+    cmd.args(std::env::args_os().skip(1));
+    if let Some(dir) = std::env::var_os("APPDIR") {
+        for (key, value) in std::env::vars_os() {
+            let kept = without_dir(value.as_encoded_bytes(), dir.as_encoded_bytes());
+            if kept.len() != value.len() {
+                match kept.is_empty() {
+                    true => cmd.env_remove(&key),
+                    // SAFETY: parts of a value from this process's environment.
+                    false => cmd.env(&key, unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(kept) }),
+                };
+            }
+        }
+    }
+    // The folder the user started the app from (the start script moves into the mount).
+    if let Some(owd) = std::env::var_os("OWD") {
+        cmd.current_dir(&owd).env("PWD", &owd);
+    }
+    for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+        cmd.env_remove(key);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: one system call between fork and exec. The AppImage runtime hands its program a
+        // handle on its mount; passed on, it kept the old mount alive until the new version quit.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
+                Ok(())
+            });
+        }
+    }
+    if let Err(e) = cmd.spawn() {
+        eprintln!("[app-update] start {}: {e}", appimage.to_string_lossy());
+    }
+}
+
+/// A `:`-separated value without its parts under `dir` (all of it when it is one such path).
+fn without_dir(value: &[u8], dir: &[u8]) -> Vec<u8> {
+    let under = |part: &[u8]| part.starts_with(dir) && matches!(part.get(dir.len()), None | Some(b'/'));
+    let parts: Vec<&[u8]> = value.split(|b| *b == b':').filter(|p| !under(p)).collect();
+    if parts.len() == value.split(|b| *b == b':').count() {
+        return value.to_vec();
+    }
+    parts.join(&b':')
 }
 
 #[tauri::command]
@@ -579,6 +880,7 @@ pub fn app_build_info(app: AppHandle) -> BuildInfo {
     BuildInfo {
         version: app.package_info().version.to_string(),
         build_date: env!("OPENTRADER_BUILD_DATE").to_string(),
+        updates: updates_itself(),
     }
 }
 
@@ -633,6 +935,22 @@ pub async fn app_system_info() -> SystemInfo {
 mod tests {
     use super::*;
 
+    /// REQ-UPS-010.A4: a package signed with upstream's key (its ibkr 0.5.0 signature) does not check against the
+    /// fork's release key, so the catalog install refuses it; one signed with the key it names checks.
+    #[test]
+    fn a_package_signed_with_upstreams_key_is_refused() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let fork_key = conf["plugins"]["updater"]["pubkey"].as_str().unwrap();
+        let upstream_sig = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRdGx6RUJ3cGVSM3ArZjdSYzNWMm00eGs3MlBMaFNrK0tSZGVzemZaaHEvdUVaM0dwK0RoeXpWcW0vL3ZLRkR5bmcweUxuS0hXR255VkI0MDlRMTJjSE1YaGNJWHVpb2c4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NDMxMDEwCWZpbGU6aWJrci0wLjUuMC56aXAKd1NGcmJKUDVWMXBGYWpFR0E4RnVFMlBpTW1uTGowV1JTa1hpcmxTSVU4TEJVVGF3U1hYMGZFVURXWE0zUkZra00xdHN3QXJheExYeE1yZlR2d1ZyREE9PQo=";
+        assert!(verify_with(fork_key, b"any package", upstream_sig).is_err());
+
+        // A throwaway key and a package `tauri signer sign` signed with it.
+        let test_key = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ3NUI0Q0UzQzNCNzBEOUMKUldTY0RiZkQ0MHhiMTNTbnQwZGYzZUg4ZTd0b2N0L3kvb0FnL3BEQ0txTndYSFl3cXplcHZNTHMK";
+        let test_sig = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTY0RiZkQ0MHhiMTk0Nk4rTVJlMFlTM2UxVTJoOUtBdWhRTyt2QzZBVnNydnUvNDh6eGxnVk9pMmU3L2UySlpYY1FSRUgyNVY4cWVHNVFDT0krelNzcE1tblQrbnMwYVFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Mjg3OTg4CWZpbGU6ZGVtby0xLjAuMC56aXAKOTcyL2VuL2lvWmh4akdZc2g2T2g1VFVmT29aRjgzZHRBMVhlUzFnMkVzTm9TYTRVV3ZDU3BrY0FqZXJiTTJSbnJXbHVvUHF1cWQrLzFNMTFnSUtoRFE9PQo=";
+        assert_eq!(verify_with(test_key, b"fixture plugin package\n", test_sig), Ok(()));
+        assert!(verify_with(fork_key, b"fixture plugin package\n", test_sig).is_err());
+    }
+
     const H: Duration = Duration::from_secs(60 * 60);
 
     fn due(waited: Duration, idle: Duration, alerts: bool, required: bool) -> bool {
@@ -681,6 +999,97 @@ mod tests {
         conn.read_exact(&mut first).await.unwrap();
         request.abort();
         assert_eq!(first[0], 5, "the updater's HTTP client did not greet the proxy in SOCKS5");
+    }
+
+    /// An HTTP server sending `chunks` parts, one every `every`, then nothing more on the open connection; its URL.
+    async fn slow_server(chunks: usize, total: usize, every: Duration) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/app.bin", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let _ = conn.read(&mut [0u8; 4096]).await;
+            if total > 0 {
+                conn.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n").as_bytes()).await.unwrap();
+            }
+            for _ in 0..chunks {
+                tokio::time::sleep(every).await;
+                conn.write_all(b"x").await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        url
+    }
+
+    /// A check or a download on a stalled connection ends with a timeout; one that is only slow goes on.
+    #[tokio::test]
+    async fn the_updater_client_gives_up_on_a_stall_not_on_a_slow_download() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let stall = Duration::from_millis(500);
+        let get = |url: String| async move {
+            let client = without_stalls(reqwest_updater::Client::builder().no_proxy(), stall).build().unwrap();
+            let read = async { client.get(url).send().await?.bytes().await };
+            tokio::time::timeout(Duration::from_secs(10), read).await.expect("the request never ended")
+        };
+        let ms = Duration::from_millis;
+        assert!(get(slow_server(0, 0, ms(0)).await).await.unwrap_err().is_timeout(), "no answer at all");
+        assert!(get(slow_server(3, 10, ms(10)).await).await.unwrap_err().is_timeout(), "stopped part way");
+        assert_eq!(get(slow_server(10, 10, ms(150)).await).await.unwrap().len(), 10, "1.5 s in all, never 0.5 s without a byte");
+    }
+
+    #[test]
+    fn an_install_did_not_take_when_the_app_is_still_older() {
+        let running = semver::Version::parse("0.5.5").unwrap();
+        assert!(install_did_not_take("0.5.6", &running));
+        assert!(!install_did_not_take("0.5.5", &running), "installed");
+        assert!(!install_did_not_take("0.5.4", &running), "a newer copy installed by hand");
+        assert!(!install_did_not_take("", &running));
+    }
+
+    /// The updater reads the changed config as a shown msiexec install (#443), from the app's own config.
+    #[test]
+    fn an_msi_copy_shows_its_installer() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut updater = conf["plugins"]["updater"].clone();
+        let mode = |u: &serde_json::Value| {
+            let c: tauri_plugin_updater::Config = serde_json::from_value(u.clone()).unwrap();
+            c.windows.unwrap_or_default().install_mode.msiexec_args()
+        };
+        assert_eq!(mode(&updater), ["/quiet"]);
+        show_installer(&mut updater);
+        assert_eq!(mode(&updater), ["/passive"]);
+    }
+
+    /// rpm 6 refuses our packages without `--nosignature`, and closing the password prompt is no failure.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_system_package_installs_behind_one_prompt() {
+        use tauri::utils::config::BundleType;
+        assert_eq!(package_install(&BundleType::Rpm), Some(("rpm", &["rpm", "-U", "--nosignature"][..])));
+        assert_eq!(package_install(&BundleType::Deb), Some(("deb", &["dpkg", "-i"][..])));
+        assert_eq!(package_install(&BundleType::AppImage), None);
+        assert_eq!(pkexec_result(Some(0), ""), Ok(()));
+        assert_eq!(pkexec_result(Some(126), "Request dismissed"), Err(InstallError::Dismissed));
+        assert_eq!(pkexec_result(Some(1), "no signature\n"), Err(InstallError::Failed("exit code 1: no signature".into())));
+    }
+
+    #[test]
+    fn the_relaunch_drops_the_old_mount_paths() {
+        let dir = b"/tmp/.mount_OpenTrAbc";
+        assert_eq!(without_dir(b"/tmp/.mount_OpenTrAbc/usr/bin/:/usr/bin:/bin", dir), b"/usr/bin:/bin");
+        assert_eq!(without_dir(b"/tmp/.mount_OpenTrAbc/usr/share/glib-2.0/schemas", dir), b"");
+        assert_eq!(without_dir(b"/usr/share::/home/me/.local/share", dir), b"/usr/share::/home/me/.local/share");
+        // Another mount whose name starts the same stays.
+        assert_eq!(without_dir(b"/tmp/.mount_OpenTrAbcd/usr/lib:/usr/lib", dir), b"/tmp/.mount_OpenTrAbcd/usr/lib:/usr/lib");
+        // Trailing separators are kept as written.
+        assert_eq!(without_dir(b"/tmp/.mount_OpenTrAbc/usr/share/perl5/:/opt/perl:", dir), b"/opt/perl:");
+    }
+
+    #[test]
+    fn a_failed_check_keeps_an_update_that_is_ready() {
+        let error = UpdateError { reason: UpdateFailure::Connection, detail: "offline".into() };
+        assert_eq!(after_failure(Some("9.9.9".into()), error.clone()), (UpdateState::ReadyToInstall, Some("9.9.9".into()), None));
+        assert_eq!(after_failure(None, error.clone()), (UpdateState::Error, None, Some(error)));
     }
 
     #[test]

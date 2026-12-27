@@ -6,19 +6,18 @@
  * this device as it is written.
  */
 import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
-import { GENERAL, api, tickerCommunityId, type Direction, type PostType } from "../data/community/api";
+import { ANNOUNCEMENTS, GENERAL, api, tickerCommunityId, type Direction, type PostType } from "../data/community/api";
 import { me } from "../data/community/session";
-import { withPostingCheck } from "../data/community/posting-check";
 import * as kv from "../data/kv";
-import { ErrorBanner, PostingCheckPrompt, errorText } from "../community-shared/parts";
+import { ErrorBanner, errorText } from "../community-shared/parts";
 import { ComposeBar } from "./TopBar";
 import { SNAPSHOT_HOWTO, SnapshotPicker } from "./SnapshotPicker";
-import { go, navigate } from "./router";
-import { DirTag, Pills, TYPE_LABEL, TYPES, TypeTag, day, price, signInPath } from "./ui";
+import { go, siteHref, navigate } from "./router";
+import { DirTag, Pills, TYPE_LABEL, TYPES, TypeTag, day, postHref, price, signInPath } from "./ui";
 
 const DRAFT_KEY = "ot:community:draft";
 
-const TYPE_HINT: Record<Exclude<PostType, "suggestion">, string> = {
+const TYPE_HINT: Record<Exclude<PostType, "suggestion" | "backtest" | "announcement">, string> = {
   idea: "A trade with levels. Tracked to outcome.",
   analysis: "Data or a market read. No levels required.",
   question: "Ask the community. Can be marked answered.",
@@ -92,11 +91,13 @@ export function Compose(props: { to: string | null; type: string | null }) {
   };
 
   const community = () => {
+    // An administrator's announcement (REQ-COMC-016): the section itself; the hub refuses anyone else.
+    if (props.to === ANNOUNCEMENTS) return ANNOUNCEMENTS;
     const t = d().ticker.trim().replace(/^\$/, "");
     if (!t || t.toLowerCase() === "general") return d().type === "idea" ? null : GENERAL;
     return tickerCommunityId(t);
   };
-  const tickerLabel = () => (community() === GENERAL ? "General" : community()?.slice(2) ?? "");
+  const tickerLabel = () => (community() === ANNOUNCEMENTS ? "Announcements" : community() === GENERAL ? "General" : community()?.slice(2) ?? "");
   const lv = createMemo(() => {
     const x = d();
     const entry = num(x.entry), stop = num(x.stop), target = num(x.target);
@@ -138,19 +139,17 @@ export function Compose(props: { to: string | null; type: string | null }) {
     setError(null);
     try {
       const x = d();
-      const r = await withPostingCheck(() =>
-        api.createPost(to, {
+      const r = await (api.createPost(to, {
           type: x.type,
           title: x.title,
           body: x.body,
           idea: isIdea() ? { direction: x.direction, entry: lv().entry, stop: lv().stop, target: lv().target, expires: x.expires, entry_rule: x.rule } : undefined,
           linked_id: x.type === "postmortem" ? x.linked || null : null,
           attach: x.snapshot ? { snapshotId: x.snapshot } : null,
-        }),
-      );
+        }));
       if (timer) clearTimeout(timer);
       kv.removeItem(DRAFT_KEY);
-      navigate(`/p/${r.post.id}`, { replace: true });
+      navigate(postHref(r.post), { replace: true });
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -174,7 +173,7 @@ export function Compose(props: { to: string | null; type: string | null }) {
         fallback={
           <div class="cs-page-msg">
             <p>Sign in to write a post.</p>
-            <a class="cs-btn is-primary" href={signInPath()} onClick={go(signInPath())}>Sign in</a>
+            <a class="cs-btn is-primary" href={siteHref(signInPath())} onClick={go(signInPath())}>Sign in</a>
           </div>
         }
       >
@@ -285,7 +284,6 @@ export function Compose(props: { to: string | null; type: string | null }) {
                 This idea will be tracked against {tickerLabel() || "its ticker's"} price and added to your public record whatever the outcome. You can add updates, but not move levels.
               </p>
             </Show>
-            <PostingCheckPrompt />
             <ErrorBanner text={error()} />
             <div class="cs-col">
               <button type="button" class="cs-btn is-primary is-big" disabled={busy() || !ready()} onClick={post}>

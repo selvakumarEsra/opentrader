@@ -21,15 +21,16 @@
  * editor (reference legend status for a script open in its editor).
  */
 import { Icon } from "../../components/Icon";
-import { For, Show, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { createPopover } from "../../components/popover";
+import { iconNode } from "./inline-icon";
 import type { IndicatorLegendRow } from "./indicators/indicator-controller";
 import type { StudyError } from "./indicators/indicator-layer";
 import { formatStudyValue } from "../../data/study-format";
 import { localNumber } from "../../i18n/format";
 import { applyOpacity, parseColor } from "lightweight-charts-drawing/core/color";
-import { legendButtonsMode, legendTitleParts } from "./legend-widths";
+import { legendButtonsMode, legendTitleParts, shownStudyRows } from "./legend-widths";
 
 type Props = {
   rows: IndicatorLegendRow[];
@@ -75,6 +76,9 @@ type Props = {
   /** Width the legend may take (px): a narrow chart shows fewer buttons and
    *  no exchange after a compared symbol's name. */
   width?: number;
+  /** Height of the legend's pane (px): a short pane shows the first studies
+   *  and a "+K" row for the others (shownStudyRows). */
+  paneHeight?: number;
 };
 
 /** Split a study title into its name and trailing "(inputs)" portion. */
@@ -83,68 +87,40 @@ export function splitTitle(title: string): { name: string; inputs: string } {
   return m ? { name: m[1], inputs: m[2] } : { name: title, inputs: "" };
 }
 
+/** A study's title with its inputs, as its legend row writes it. */
+function fullTitle(row: IndicatorLegendRow): string {
+  const t = splitTitle(row.title);
+  const inputs = t.inputs || row.inputs;
+  return inputs ? `${t.name} ${inputs}` : t.name;
+}
+
 /** The chart background (hex or rgb/rgba) at `opacity` percent, its own alpha replaced. */
 function bgAt(color: string | undefined, opacity: number | undefined): string | undefined {
   if (!color || !opacity) return undefined;
   return applyOpacity(parseColor(color).hex, Math.max(0, Math.min(100, opacity)));
 }
 
-// Action-button icons of the study legend, 18-viewBox. Factories: a JSX
-// constant is ONE DOM node, which every row would take from the previous one.
-const ICON_EYE = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18">
-    <path fill="currentColor" fill-rule="evenodd" d="M12 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm-1 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z" />
-    <path fill="currentColor" d="M16.91 8.8C15.31 4.99 12.18 3 9 3 5.82 3 2.7 4.98 1.08 8.8L1 9l.08.2C2.7 13.02 5.82 15 9 15c3.18 0 6.3-1.97 7.91-5.8L17 9l-.09-.2ZM9 14c-2.69 0-5.42-1.63-6.91-5 1.49-3.37 4.22-5 6.9-5 2.7 0 5.43 1.63 6.92 5-1.5 3.37-4.23 5-6.91 5Z" />
-  </svg>
-);
-const ICON_EYE_CROSSED = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18">
-    <path fill="currentColor" d="M3.7 15 15 3.7l-.7-.7L3 14.3l.7.7ZM9 3c1.09 0 2.17.23 3.19.7l-.77.76C10.64 4.16 9.82 4 9 4 6.31 4 3.58 5.63 2.08 9a9.35 9.35 0 0 0 1.93 2.87l-.7.7A10.44 10.44 0 0 1 1.08 9.2L1 9l.08-.2C2.69 4.99 5.82 3 9 3Z" />
-    <path fill="currentColor" d="M9 6a3 3 0 0 1 .78.1l-.9.9A2 2 0 0 0 7 8.87l-.9.9A3 3 0 0 1 9 6ZM11.9 8.22l-.9.9A2 2 0 0 1 9.13 11l-.9.9a3 3 0 0 0 3.67-3.68Z" />
-    <path fill="currentColor" d="M9 14c-.82 0-1.64-.15-2.43-.45l-.76.76c1.02.46 2.1.7 3.19.7 3.18 0 6.31-1.98 7.92-5.81L17 9l-.08-.2a10.44 10.44 0 0 0-2.23-3.37l-.7.7c.75.76 1.41 1.71 1.93 2.87-1.5 3.37-4.23 5-6.92 5Z" />
-  </svg>
-);
-// Loading eye: the outline of the eye with a turning arc in place of the pupil.
+// Action-button icons of the study legend, 18 px. Factories: a constant
+// is ONE DOM node, which every row would take from the previous one.
+const ICON_EYE = () => iconNode("glyph-eye-18");
+const ICON_EYE_CROSSED = () => iconNode("glyph-eye-slash-18");
+// Loading eye: the outline of the eye with a turning arc in place of the pupil
+// (the arc is turned by CSS, so the drawing stays here).
 const ICON_EYE_LOADING = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18">
-    <path fill="none" stroke="currentColor" d="M1.6 9C3.4 5.4 6 3.5 9 3.5s5.6 1.9 7.4 5.5c-1.8 3.6-4.4 5.5-7.4 5.5S3.4 12.6 1.6 9Z" />
-    <path class="ot-eye-loading-arc" fill="none" stroke="currentColor" d="M11.5 9A2.5 2.5 0 1 0 9 11.5" />
+  <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1.6 9a8 8 0 0 1 14.8 0a8 8 0 0 1-14.8 0Z" />
+    <path class="ot-eye-loading-arc" d="M9 6.5a2.5 2.5 0 1 1-2.5 2.5" />
   </svg>
 );
-const ICON_SETTINGS = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18">
-    <path fill="currentColor" fill-rule="evenodd" d="m3.1 9 2.28-5h7.24l2.28 5-2.28 5H5.38L3.1 9Zm1.63-6h8.54L16 9l-2.73 6H4.73L2 9l2.73-6Zm5.77 6a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm1 0a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z" />
-  </svg>
-);
-const ICON_DELETE = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18">
-    <path fill="currentColor" d="M7.5 4a.5.5 0 0 0-.5.5V5h4v-.5a.5.5 0 0 0-.5-.5h-3ZM12 5h3v1h-1.05l-.85 7.67A1.5 1.5 0 0 1 11.6 15H6.4a1.5 1.5 0 0 1-1.5-1.33L4.05 6H3V5h3v-.5C6 3.67 6.67 3 7.5 3h3c.83 0 1.5.67 1.5 1.5V5ZM5.06 6l.84 7.56a.5.5 0 0 0 .5.44h5.2a.5.5 0 0 0 .5-.44L12.94 6H5.06Z" />
-  </svg>
-);
+const ICON_SETTINGS = () => iconNode("glyph-settings-18");
+const ICON_DELETE = () => iconNode("glyph-trash-18");
 // Source code: braces glyph.
-const ICON_SOURCE = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18">
-    <path fill="currentColor" d="M7 14H5.5A1.5 1.5 0 0 1 4 12.5v-1A2.9 2.9 0 0 0 2.66 9l.18-.13A2.9 2.9 0 0 0 4 6.5V5.5C4 4.67 4.67 4 5.5 4H7V3H5.5A2.5 2.5 0 0 0 3 5.5V6.5a1.9 1.9 0 0 1-.77 1.58c-.42.32-.84.43-.85.44C1.3 8.54 1 8.65 1 9s.3.46.38.48c0 0 .43.12.85.44.4.3.77.8.77 1.58v1A2.5 2.5 0 0 0 5.5 15H7v-1Zm4-10h1.5c.83 0 1.5.67 1.5 1.5v1A2.9 2.9 0 0 0 15.34 9l-.18.13A2.9 2.9 0 0 0 14 11.5V12.5c0 .83-.67 1.5-1.5 1.5H11v1h1.5a2.5 2.5 0 0 0 2.5-2.5V11.5c0-.79.38-1.27.77-1.58.42-.32.84-.43.85-.44.08-.02.38-.13.38-.48s-.3-.46-.38-.48c0 0-.43-.12-.85-.44-.4-.3-.77-.8-.77-1.58v-1A2.5 2.5 0 0 0 12.5 3H11v1Z" />
-  </svg>
-);
-const ICON_MORE = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18">
-    <path fill="currentColor" fill-rule="evenodd" d="M3 10a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm0 1a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm6-1a1 1 0 1 0 0-2 1 1 0 0 0 0 2Zm0 1a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm7-2a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm1 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z" />
-  </svg>
-);
+const ICON_SOURCE = () => iconNode("glyph-code-18");
+const ICON_MORE = () => iconNode("glyph-more-18");
 
-// Study error glyphs (18-viewBox): a cross for a symbol that cannot be loaded, an exclamation mark otherwise.
-const ICON_ERROR_CROSS = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
-    <path fill="none" stroke="currentColor" stroke-width="1.5" d="M5 5l8 8M13 5l-8 8" />
-  </svg>
-);
-const ICON_ERROR_MARK = () => (
-  <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
-    <path fill="currentColor" d="M8.1 4.5h1.8l-.35 6.2h-1.1z" />
-    <circle fill="currentColor" cx="9" cy="12.9" r="1" />
-  </svg>
-);
+// Study error glyphs (18 px): a cross for a symbol that cannot be loaded, an exclamation mark otherwise.
+const ICON_ERROR_CROSS = () => iconNode("glyph-x-bold-18", { "aria-hidden": "true" });
+const ICON_ERROR_MARK = () => iconNode("glyph-exclamation-18", { "aria-hidden": "true" });
 /** A legend value that is not available (reference: drawn in the legend text colour). */
 const NA = "\u2205";
 
@@ -245,14 +221,44 @@ export function IndicatorLegend(props: Props) {
     const anchor = (e.currentTarget as HTMLElement).getBoundingClientRect();
     setPanel((p) => (p?.id === id && p.kind === kind ? null : { id, kind, anchor }));
   };
+  // What sits above the studies in the legend's column (series row, Buy/Sell
+  // buttons) and a study row's height, measured whenever the column resizes.
+  const [box, setBox] = createSignal({ above: 0, row: 0 });
+  let root: HTMLDivElement | undefined;
+  const measure = () => {
+    if (!root) return;
+    const row = root.querySelector<HTMLElement>(".ot-ind-legend-row");
+    const next = { above: root.offsetTop, row: row?.offsetHeight ?? 0 };
+    const prev = box();
+    if (next.above !== prev.above || next.row !== prev.row) setBox(next);
+  };
+  const observer = new ResizeObserver(measure);
+  onCleanup(() => observer.disconnect());
+  const shownCount = createMemo(() => shownStudyRows(props.rows.length, props.paneHeight ?? 0, box().above, box().row));
+  const shownRows = () => {
+    if (props.collapsed) return [];
+    const n = shownCount();
+    return n === null ? props.rows : props.rows.slice(0, n);
+  };
+  const moreRows = () => {
+    const n = shownCount();
+    return props.collapsed || n === null ? [] : props.rows.slice(n);
+  };
   return (<>
     <Show when={props.rows.length > 0}>
       <div
+        ref={(el) => {
+          root = el;
+          observer.disconnect();
+          observer.observe(el);
+          if (el.parentElement) observer.observe(el.parentElement);
+          queueMicrotask(measure);
+        }}
         class="ot-ind-legend"
         classList={{ "is-collapsed": !!props.collapsed, "is-medium": legendButtonsMode(props.width) === "medium", "is-small": legendButtonsMode(props.width) === "small" }}
         data-name="legend-sources"
       >
-        <For each={props.collapsed ? [] : props.rows}>
+        <For each={shownRows()}>
           {(row) => (
             <div
               class={`ot-ind-legend-row${row.hidden ? " is-hidden" : ""}${row.eyeHidden ? " is-eye-hidden" : ""}${row.offInterval ? " is-off-interval" : ""}${props.selectedId === row.id ? " is-selected" : ""}${row.loading ? " is-loading" : ""}`}
@@ -366,7 +372,7 @@ export function IndicatorLegend(props: Props) {
                   </Show>
                   <ActionButton qa="legend-settings-action" title="Settings" onClick={() => props.onSettings(row.id)}>{ICON_SETTINGS()}</ActionButton>
                   <Show when={!row.compare && props.hasSource?.(row.id)}>
-                    <ActionButton qa="legend-pine-action" title="Source code" onClick={() => props.onSource?.(row.id)}>{ICON_SOURCE()}</ActionButton>
+                    <ActionButton qa="legend-source-action" title="Source code" onClick={() => props.onSource?.(row.id)}>{ICON_SOURCE()}</ActionButton>
                   </Show>
                   <ActionButton qa="legend-delete-action" title="Remove" onClick={() => props.onRemove(row.id)}>{ICON_DELETE()}</ActionButton>
                   <ActionButton qa="legend-more-action" title="More"
@@ -378,6 +384,12 @@ export function IndicatorLegend(props: Props) {
             </div>
           )}
         </For>
+        {/* The studies a short pane has no room for: their count, their titles in the tooltip. */}
+        <Show when={moreRows().length > 0}>
+          <div class="ot-ind-legend-row ot-ind-legend-more" data-qa-id="legend-collapsed-sources" style={{ "background-color": bgAt(props.bgColor, props.bgOpacity) }}>
+            <span class="ot-ind-legend-title" title={moreRows().map(fullTitle).join(", ")}>+{moreRows().length}</span>
+          </div>
+        </Show>
         <Show when={props.onToggleCollapsed && (props.rows.length > 1 || props.mainPane)}>
           <LegendToggler count={props.rows.length} collapsed={!!props.collapsed} bgColor={props.bgColor} onToggle={() => props.onToggleCollapsed?.()} />
         </Show>
@@ -424,9 +436,7 @@ function LegendToggler(p: { count: number; collapsed: boolean; bgColor?: string;
         }}
       >
         <span class="ot-ind-legend-toggler-arrow">
-          <svg viewBox="0 0 15 15" width="15" height="15" aria-hidden="true">
-            <path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" d="m4 6 3.5 3 3.5-3" />
-          </svg>
+          {iconNode("glyph-caret-down-15", { "aria-hidden": "true" })}
         </span>
         <Show when={p.collapsed && p.count > 1}>
           <span class="ot-ind-legend-toggler-count" data-qa-id="legend-collapsed-sources-counter">{p.count}</span>

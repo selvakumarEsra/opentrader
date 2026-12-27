@@ -14,9 +14,10 @@ import { translate, translateWith } from "../../i18n/translator";
 import { date } from "../../community-shared/dates";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { Icon } from "../../components/Icon";
+import { confirmDelete } from "../../components/Dialogs";
 import { AnswerText, symbolsOf } from "./AnswerText";
 import { assistantPanel, ASSISTANT_MIN_WIDTH } from "../../data/assistant/panel";
-import { activeChat, answerConfirm, chats, deleteChat, newChat, openChat, rateAnswer, renameChat, running, send, stop, type AttachedFile, type ChatMessage, type ToolStep } from "../../data/assistant/session";
+import { activeChat, answerConfirm, chats, codingAgentPrompt, HANDOFF, warmUp, deleteChat, newChat, openChat, rateAnswer, renameChat, running, send, stop, type AttachedFile, type ChatMessage, type ToolStep } from "../../data/assistant/session";
 import { attach, MAX_ATTACHMENT_BYTES } from "../../data/assistant/attachments";
 import { Popup } from "./Popup";
 import { AssistantSetup } from "./LocalModel";
@@ -24,6 +25,7 @@ import { trackPanelOpened } from "../../data/assistant/telemetry";
 import { gb, localError, localInfo, localProgress, localState, refreshLocal, removeLocal, setUpdateLater, updateBytes, updateLater, updateLocal } from "../../data/assistant/local";
 import { stepTitle } from "./steps";
 import { activeModel, BUILTIN, chooseModel, chosenModel, cliModels, fellBack, modelName, notReady, refreshModels } from "../../data/assistant/models";
+import { setAppSettingsTab } from "../shell/app-dialogs";
 import "../../styles/screener.css";
 import "../../styles/community.css";
 import "../../styles/assistant.css";
@@ -38,6 +40,14 @@ const suggestions = (ticker: string) => [
   translateWith("What does the Community say about {0}?", ticker),
 ];
 
+/** The whole conversation goes: asked first. */
+const askDeleteChat = (id: string, title: string) =>
+  confirmDelete({
+    title: "Delete chat?",
+    text: translateWith("The chat \"{0}\" will be deleted. This cannot be undone.", title),
+    onConfirm: () => deleteChat(id),
+  });
+
 export function AssistantPanel(props: { ticker: string }) {
   onMount(() => {
     void refreshLocal().then(() => trackPanelOpened(localState(localInfo())));
@@ -45,6 +55,8 @@ export function AssistantPanel(props: { ticker: string }) {
   });
   // The download screen shows only while the built-in model is the one in use and not yet downloaded.
   const needsDownload = () => activeModel() === BUILTIN && !localInfo()?.installed;
+  // The built-in model on disk (just downloaded too) starts and reads its prompt while the first question is written.
+  createEffect(() => activeModel() === BUILTIN && localInfo()?.installed && warmUp());
   const overlay = () => assistantPanel.mode() === "overlay";
   const [view, setView] = createSignal<"chat" | "chats">("chat");
 
@@ -504,6 +516,40 @@ function Step(props: { step: ToolStep }) {
       <Show when={props.step.image}>
         <img class="asst-shot" src={props.step.image} alt="Screenshot" />
       </Show>
+      <Show when={props.step.name === HANDOFF && props.step.status === "done"}>
+        <Handoff step={props.step} />
+      </Show>
+    </div>
+  );
+}
+
+/** A script request for a coding agent: the text to give it, and the way to connect one. */
+function Handoff(props: { step: ToolStep }) {
+  const prompt = createMemo(() => {
+    try {
+      const a = JSON.parse(props.step.arguments || "{}") as { request?: string; scriptId?: string };
+      return codingAgentPrompt(a.request ?? "", a.scriptId);
+    } catch {
+      return "";
+    }
+  });
+  const [copied, setCopied] = createSignal(false);
+  let timer: number | undefined;
+  onCleanup(() => window.clearTimeout(timer));
+  const copy = () =>
+    void navigator.clipboard.writeText(prompt()).then(() => {
+      setCopied(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setCopied(false), 2000);
+    });
+  return (
+    <div class="asst-handoff">
+      <div class="asst-handoff-title">For a coding agent</div>
+      <div class="asst-handoff-text" data-no-translate>{prompt()}</div>
+      <div class="asst-handoff-actions">
+        <button type="button" class="asst-btn" onClick={copy}>{copied() ? "Copied" : "Copy request"}</button>
+        <button type="button" class="asst-btn" onClick={() => setAppSettingsTab("agents")}>Connect a coding agent</button>
+      </div>
     </div>
   );
 }
@@ -561,7 +607,7 @@ function ChatList(props: { onDone: () => void }) {
                 />
               </Show>
               <button type="button" class="asst-btn" onClick={() => setEditing(c.id)}>Rename</button>
-              <button type="button" class="asst-btn" onClick={() => deleteChat(c.id)}>Delete</button>
+              <button type="button" class="asst-btn" onClick={() => askDeleteChat(c.id, c.title)}>Delete</button>
             </div>
           )}
         </For>

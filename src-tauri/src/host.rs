@@ -17,6 +17,8 @@ impl Host for DesktopHost {
 
     fn on_quote(&self, symbol: &str, last: f64, minute: Option<&Candle>) {
         crate::alerts::on_quote(&self.0, symbol, last, minute);
+        // A shown row of the hub's India screener market takes the price (REQ-INHUB-012).
+        crate::plugins::screener::on_hub_quote(symbol, last);
     }
 }
 
@@ -32,6 +34,9 @@ mod tests {
         same::<crate::data::types::SecondAggregate>();
         same::<crate::data::types::TradeTick>();
         same::<crate::data::types::MarketTier>();
+        same::<crate::data::types::LiveTicks>();
+        same::<crate::data::types::ChartQuote>();
+        same::<opentrader_core::data::market_stream::hub::HubLiveTier>();
         same::<crate::data::provider::capabilities::ProviderCapabilities>();
         same::<crate::screener::ScreenerUpdate>();
     }

@@ -6,7 +6,7 @@ vi.mock("../../../data/session/symbol-sessions", () => ({
   cachedSymbolSessions: (s: string) => (served.has(s) ? { intervals: served.get(s) } : null),
 }));
 
-import { dataBadge, servedByPlugin } from "../data-source-badge";
+import { chartFromPlugin, dataBadge, servedByPlugin } from "../data-source-badge";
 
 const base = { plugin: false, paid: false, realtimeActive: false, realtimeElsewhere: false };
 
@@ -33,5 +33,33 @@ describe("the data badge", () => {
     expect(servedByPlugin("NASDAQ:AAPL")).toBe(false);
     expect(servedByPlugin("NYSE:IBM")).toBe(false); // not resolved yet
     expect(servedByPlugin(null)).toBe(false);
+  });
+
+  // specs/hub-live-stream.md REQ-HLS-005
+  it("shows a hub symbol's tier: real-time, or polled, never delayed (REQ-HLS-005.A1, A2, A3)", () => {
+    expect(dataBadge({ ...base, hub: "realtime" })).toMatchObject({ label: "Real-time", realtime: true });
+    for (const paid of [false, true]) {
+      const polled = dataBadge({ ...base, paid, hub: "polled" });
+      expect(polled).toMatchObject({ label: "Polled (not live)", realtime: false });
+      expect(polled.label).not.toBe("Delayed 15 min");
+    }
+    // while the first real-time session is being made: no tier
+    expect(dataBadge({ ...base, hub: "connecting" }).label).toBe("");
+  });
+
+  it("keeps the app's own badge for a symbol that is not the hub's, whatever the hub tier (REQ-HLS-005.A4)", () => {
+    expect(dataBadge({ ...base, hub: null }).label).toBe("Delayed 15 min");
+    expect(dataBadge({ ...base, paid: true, realtimeActive: true, hub: null })).toMatchObject({ label: "Real-time", realtime: true });
+    // a data plugin's symbol stays the plugin's
+    expect(dataBadge({ ...base, plugin: true, hub: "realtime" }).label).toBe("Plugin data");
+  });
+
+  // specs/hub-live-stream.md REQ-HLS-005: a hub symbol's session lists its intervals, which is no plugin's.
+  it("shows the hub tier for a hub symbol whose exchange no plugin owns", () => {
+    expect(chartFromPlugin({ sessionIntervals: true, hubSymbol: true, pluginOwnsExchange: false })).toBe(false);
+    expect(chartFromPlugin({ sessionIntervals: true, hubSymbol: true, pluginOwnsExchange: true })).toBe(true);
+    expect(chartFromPlugin({ sessionIntervals: true, hubSymbol: false, pluginOwnsExchange: false })).toBe(true);
+    expect(chartFromPlugin({ sessionIntervals: false, hubSymbol: false, pluginOwnsExchange: false })).toBe(false);
+    expect(dataBadge({ ...base, hub: "polled" }).label).toBe("Polled (not live)");
   });
 });

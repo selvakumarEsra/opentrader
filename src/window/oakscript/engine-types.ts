@@ -30,7 +30,7 @@ export type OakScriptError = {
   col?: number;
   /** The run needs bars of other symbols the host did not give (`request.security` of another ticker): load
    *  them and run again with {@link OakSymbolData}. */
-  missing?: { symbol: string; timeframe: string }[];
+  missing?: { symbol: string; timeframe: string; events?: boolean }[];
 };
 
 /** Bars of other symbols for `request.security` (keyed `symbol|timeframe` as the script asks) and the calendar
@@ -75,6 +75,14 @@ export type OakCompiledMeta = {
   /** The indicator calls alert(): an alert can watch "Any alert() function call"; the run result's `alertCalls`
    *  gives the calls (bar time, message, frequency). */
   hasAlertFunction?: boolean;
+  /** The script reads the visible range of the chart: calculated again when the user scrolls or zooms. */
+  usesVisibleRange?: boolean;
+  /** The price scale the declaration gives (indicator / strategy `scale`): the study is put there unless the user
+   *  pinned it elsewhere. */
+  scale?: "left" | "right" | "none";
+  /** The declaration's `scale_margins`, in fractions of the pane's height: the margins of the study's scale when it
+   *  is on no scale over the series (a side not given: the pane's). */
+  scaleMargins?: { top?: number; bottom?: number };
 };
 
 /** A backtest failure: a script error, or a strategy runtime error (Pine
