@@ -101,7 +101,50 @@ pub struct MarketTier {
     pub reason: Option<String>,
 }
 
+/// One trade of a tick chart: when, its price and its size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Tick {
+    /// UNIX milliseconds.
+    pub time_ms: f64,
+    pub price: f64,
+    pub volume: f64,
+}
+
+/// The new trades of a symbol on a tick chart (`ticks` channel, real-time only), in order.
+#[derive(Clone, Serialize, Deserialize, specta::Type)]
+#[cfg_attr(feature = "tauri", derive(tauri_specta::Event))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTicks {
+    pub symbol: String,
+    pub ticks: Vec<Tick>,
+}
+
+/// The best bid and ask of a charted symbol (the chart's bid and ask lines) or of a level 1 symbol (a Scalping Desk's
+/// windows). From the stream's `quote` channel (the newest per 100 ms), a snapshot's last quote, or a data plugin's
+/// quote.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[cfg_attr(feature = "tauri", derive(tauri_specta::Event))]
+#[serde(rename_all = "camelCase")]
+pub struct ChartQuote {
+    pub symbol: String,
+    /// UNIX milliseconds of the quote (0 when not known): an older one does not replace a newer.
+    pub time: f64,
+    pub bid: Option<f64>,
+    pub ask: Option<f64>,
+    pub bid_size: Option<f64>,
+    pub ask_size: Option<f64>,
+    /// Short names of the exchanges holding the best bid and the best ask ("NSDQ", "ARCA"); none when not known
+    /// (a snapshot's quote, a plugin's).
+    #[serde(default)]
+    pub bid_exchange: Option<String>,
+    #[serde(default)]
+    pub ask_exchange: Option<String>,
+}
+
 event!(MarketTier, "market-tier");
+event!(ChartQuote, "chart-quote");
+event!(LiveTicks, "live-ticks");
 event!(ChartAggregate, "chart-aggregate");
 event!(SecondAggregate, "second-aggregate");
 event!(TradeTick, "trade-tick");
@@ -118,6 +161,10 @@ pub(super) struct Pending {
     app: HostRef,
     minute: HashMap<String, ChartAggregate>,
     second: HashMap<String, SecondAggregate>,
+    /// The ticks of the tick charts, in order.
+    ticks: Vec<LiveTicks>,
+    /// The newest quote of each charted symbol.
+    quotes: HashMap<String, ChartQuote>,
     trades: HashMap<String, TradeTick>,
     trades_sent: Instant,
     /// The trades of each symbol's current minute, as the bar the host's
@@ -127,14 +174,14 @@ pub(super) struct Pending {
 
 impl Pending {
     pub(super) fn new(app: &HostRef) -> Self {
-        Self { app: app.clone(), minute: HashMap::new(), second: HashMap::new(), trades: HashMap::new(), trades_sent: Instant::now(), trade_bars: HashMap::new() }
+        Self { app: app.clone(), minute: HashMap::new(), second: HashMap::new(), ticks: Vec::new(), quotes: HashMap::new(), trades: HashMap::new(), trades_sent: Instant::now(), trade_bars: HashMap::new() }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.minute.is_empty() && self.second.is_empty() && self.trades.is_empty()
+        self.minute.is_empty() && self.second.is_empty() && self.ticks.is_empty() && self.quotes.is_empty() && self.trades.is_empty()
     }
 
-    fn minute(&mut self, agg: ChartAggregate) {
+    pub(super) fn minute(&mut self, agg: ChartAggregate) {
         let time = agg.time;
         if let Some(prev) = self.minute.insert(agg.symbol.clone(), agg) {
             if prev.time != time {
@@ -154,7 +201,7 @@ impl Pending {
 
     /// The views get the newest trade per flush; the host's alert rules get
     /// every trade (#265), with what its minute traded so far.
-    fn trade(&mut self, mut tick: TradeTick) {
+    pub(super) fn trade(&mut self, mut tick: TradeTick) {
         let price = tick.price;
         let bar = tick.trade_time.map(|time| {
             let bar = self.trade_bars.entry(tick.symbol.clone()).or_insert(Candle { time, open: price, high: price, low: price, close: price, volume: 0.0 });
@@ -173,6 +220,11 @@ impl Pending {
         self.trades.insert(tick.symbol.clone(), tick);
     }
 
+    /// The newest quote of a symbol, sent at the next flush.
+    pub(super) fn quote(&mut self, quote: ChartQuote) {
+        self.quotes.insert(quote.symbol.clone(), quote);
+    }
+
     /// Send the bars, and the trades when their interval is over.
     pub(super) fn flush(&mut self) {
         for (_, agg) in self.minute.drain() {
@@ -180,6 +232,12 @@ impl Pending {
         }
         for (_, bar) in self.second.drain() {
             let _ = bar.emit(&self.app);
+        }
+        for ticks in self.ticks.drain(..) {
+            let _ = ticks.emit(&self.app);
+        }
+        for (_, quote) in self.quotes.drain() {
+            let _ = quote.emit(&self.app);
         }
         if self.trades_sent.elapsed() >= TRADE_FLUSH {
             self.flush_trades();
@@ -231,6 +289,20 @@ pub(super) fn handle_text(pending: &mut Pending, state: &SubscriptionState, txt:
                     }
                 }
             }
+            "quote" => {
+                if let Some((ticker, quote)) = parse_quote(&m) {
+                    for symbol in state.quote_symbols_for(&ticker) {
+                        pending.quotes.insert(symbol.clone(), ChartQuote { symbol: symbol.clone(), ..quote.clone() });
+                    }
+                }
+            }
+            "ticks" => {
+                if let Some((ticker, ticks)) = parse_ticks(&m) {
+                    for symbol in state.tick_symbols_for(&ticker) {
+                        pending.ticks.push(LiveTicks { symbol: symbol.clone(), ticks: ticks.clone() });
+                    }
+                }
+            }
             "subscribed" | "unsubscribed" => {}
             "error" => {
                 let channel = m.get("channel").and_then(|v| v.as_str()).unwrap_or("-");
@@ -257,17 +329,53 @@ fn bar_values(m: &serde_json::Value) -> Option<(String, f64, [f64; 4], f64)> {
     ))
 }
 
+/// A `quote` message: its ticker and its bid and ask (a quote without either is left out).
+pub(super) fn parse_quote(m: &serde_json::Value) -> Option<(String, ChartQuote)> {
+    let ticker = m.get("ticker")?.as_str()?.to_string();
+    let num = |k: &str| m.get(k).and_then(|v| v.as_f64()).filter(|v| v.is_finite());
+    let price = |k: &str| num(k).filter(|v| *v > 0.0);
+    let name = |k: &str| m.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+    let quote = ChartQuote {
+        symbol: String::new(),
+        time: num("t").unwrap_or(0.0),
+        bid: price("bid"),
+        ask: price("ask"),
+        bid_size: num("bidSize"),
+        ask_size: num("askSize"),
+        bid_exchange: name("bidExchange"),
+        ask_exchange: name("askExchange"),
+    };
+    (quote.bid.is_some() || quote.ask.is_some()).then_some((ticker, quote))
+}
+
+/// A `ticks` message: its ticker and its trades `[t, p, size]` (a row without a time or a price is left out).
+fn parse_ticks(m: &serde_json::Value) -> Option<(String, Vec<Tick>)> {
+    let ticker = m.get("ticker")?.as_str()?.to_string();
+    let ticks: Vec<Tick> = m
+        .get("ticks")?
+        .as_array()?
+        .iter()
+        .filter_map(|r| {
+            let r = r.as_array()?;
+            let n = |i: usize| r.get(i).and_then(|v| v.as_f64());
+            let tick = Tick { time_ms: n(0)?, price: n(1)?, volume: n(2).unwrap_or(0.0) };
+            (tick.price > 0.0).then_some(tick)
+        })
+        .collect();
+    (!ticks.is_empty()).then_some((ticker, ticks))
+}
+
 fn parse_second(m: &serde_json::Value) -> Option<SecondAggregate> {
     let (symbol, time, [open, high, low, close], volume) = bar_values(m)?;
     Some(SecondAggregate { symbol, time, open, high, low, close, volume })
 }
 
-fn parse_minute(m: &serde_json::Value) -> Option<ChartAggregate> {
+pub(super) fn parse_minute(m: &serde_json::Value) -> Option<ChartAggregate> {
     let (symbol, time, [open, high, low, close], volume) = bar_values(m)?;
     Some(ChartAggregate { symbol, time, open, high, low, close, volume, day: None })
 }
 
-fn parse_trade(ev: &serde_json::Value) -> Option<TradeTick> {
+pub(super) fn parse_trade(ev: &serde_json::Value) -> Option<TradeTick> {
     Some(TradeTick {
         symbol: ev.get("ticker")?.as_str()?.to_string(),
         price: ev.get("p")?.as_f64()?,
@@ -290,6 +398,26 @@ fn parse_trade(ev: &serde_json::Value) -> Option<TradeTick> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quote_message_gives_its_bid_and_ask() {
+        let m: serde_json::Value =
+            serde_json::from_str(r#"{"type":"quote","ticker":"AAPL","t":1000,"bid":10.5,"bidSize":3,"ask":10.6,"askSize":null,"bidExchange":"NSDQ","askExchange":null}"#).unwrap();
+        let (ticker, q) = super::parse_quote(&m).unwrap();
+        assert_eq!(ticker, "AAPL");
+        assert_eq!((q.time, q.bid, q.ask, q.bid_size, q.ask_size), (1000.0, Some(10.5), Some(10.6), Some(3.0), None));
+        assert_eq!((q.bid_exchange.as_deref(), q.ask_exchange.as_deref()), (Some("NSDQ"), None));
+        assert!(super::parse_quote(&serde_json::json!({"type":"quote","ticker":"AAPL","bid":0,"ask":null})).is_none());
+    }
+
+    #[test]
+    fn a_ticks_message_gives_its_trades() {
+        let m: serde_json::Value = serde_json::from_str(r#"{"type":"ticks","ticker":"AAPL","ticks":[[1000,10.5,100],[1001,0,5],[1002,10.6]]}"#).unwrap();
+        let (ticker, ticks) = super::parse_ticks(&m).unwrap();
+        assert_eq!(ticker, "AAPL");
+        assert_eq!(ticks, vec![super::Tick { time_ms: 1000.0, price: 10.5, volume: 100.0 }, super::Tick { time_ms: 1002.0, price: 10.6, volume: 0.0 }]);
+        assert!(super::parse_ticks(&serde_json::json!({"type":"ticks","ticker":"AAPL","ticks":[]})).is_none());
+    }
+
     use super::*;
     use crate::sync::LockExt;
 

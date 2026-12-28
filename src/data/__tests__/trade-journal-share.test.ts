@@ -71,6 +71,11 @@ describe("tradeSummary", () => {
   it("adds the net P&L with the amounts", () => {
     expect(tradeSummary(list, true)).toMatch(/ · net P&L \+95\.50$/);
   });
+  it("gives the net P&L in its currency, one total per currency", () => {
+    const usd = list.map((t) => ({ ...t, currency: "USD" }));
+    expect(tradeSummary(usd, true)).toMatch(/ · net P&L \+95\.50 USD$/);
+    expect(tradeSummary([...usd, trade({ id: "e", currency: "EUR" })], true)).toMatch(/ · net P&L \+95\.50 USD, \+\d[\d.,]* EUR$/);
+  });
   it("has no profit factor without a losing trade", () => {
     expect(tradeSummary([trade()], false)).toBe("**1 trade** · 100.0% winners · profit factor — · average +5.00%");
   });
@@ -78,8 +83,10 @@ describe("tradeSummary", () => {
 
 describe("share seeds", () => {
   it("opens one trade as a post-mortem in its ticker, with the chart, and nothing written", () => {
+    // The hub's ticker communities are EXCHANGE:SYMBOL (specs/hub-community.md REQ-COMC-005); a bare symbol goes to General.
+    expect(shareTradeSeed(trade({ symbol: "NSE:RELIANCE" }), NY)).toMatchObject({ to: "t:NSE:RELIANCE" });
     const s = shareTradeSeed(trade(), NY);
-    expect(s).toMatchObject({ type: "postmortem", to: "t:AAPL", attach: true, title: "AAPL long, 03/11/2026 to 05/11/2026" });
+    expect(s).toMatchObject({ type: "postmortem", to: "c:general", attach: true, title: "AAPL long, 03/11/2026 to 05/11/2026" });
     expect(s.body).toBeUndefined();
     expect(s.journal!.table).not.toContain("Qty");
     expect(s.journal!.withAmounts).toContain("Qty");

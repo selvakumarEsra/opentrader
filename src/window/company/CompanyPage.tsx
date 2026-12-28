@@ -8,7 +8,7 @@
  * the hub's raw values by src/data/company-fundamentals.ts.
  */
 import { createEffect, createMemo, createResource, createSignal, For, Match, on, Show, Switch, type JSX } from "solid-js";
-import { commands, type HubFailure, type HubFundamentals } from "../../bindings";
+import type { HubFailure, HubFundamentals } from "../../bindings";
 import {
   annualResults,
   balanceSheet,
@@ -32,15 +32,18 @@ import { numberText } from "../../i18n/format";
 import { translate, translateWith } from "../../i18n/translator";
 import { settings } from "../header/app-settings/store";
 import { setAppSettingsTab } from "../shell/app-dialogs";
+import { companyFundamentals } from "../../data/hub/fundamentals";
+import { sessionAccount, signIn } from "./sign-in";
 import { ExchangeBadges } from "./ExchangeBadges";
 import { PriceHistoryChart } from "./PriceHistoryChart";
 import { StatementTable } from "./StatementTable";
 
 type Loaded = { ok: true; data: HubFundamentals } | { ok: false; failure: HubFailure };
 
-async function load(key: { listing: string; address: string }): Promise<Loaded> {
-  const r = await commands.hubCompanyFundamentals(key.address, key.listing);
-  return r.status === "ok" ? { ok: true, data: r.data as HubFundamentals } : { ok: false, failure: r.error };
+/** Read through the hub sign-in (REQ-FUND-VIEW-014); again when the address or the signed-in account changes. */
+async function load(key: { listing: string; address: string; account: string }): Promise<Loaded> {
+  const r = await companyFundamentals(key.listing);
+  return r.ok ? { ok: true, data: r.data } : { ok: false, failure: r.failure };
 }
 
 const SECTIONS = [
@@ -54,7 +57,7 @@ const SECTIONS = [
 ] as const;
 
 export function CompanyPage(props: { company: OpenCompany; onOpenChart: (listing: string) => void }) {
-  const [res] = createResource(() => ({ listing: props.company.listing, address: settings.hubAddress }), load);
+  const [res] = createResource(() => ({ listing: props.company.listing, address: settings.hubAddress, account: sessionAccount() }), load);
   const data = () => {
     const r = res();
     return r?.ok ? r.data : null;
@@ -275,6 +278,11 @@ function FailureNote(props: { failure: HubFailure }) {
     <section class="ot-company-card ot-company-note" data-name={`company-failure-${props.failure.code}`}>
       <p>{translate(note().text)}</p>
       <Show when={note().reference}>{(d) => <p class="ot-company-muted" data-no-translate>{d()}</p>}</Show>
+      <Show when={note().signIn}>
+        <button type="button" class="ot-company-btn is-primary" data-name="company-sign-in" onClick={signIn}>
+          {translate("Sign in")}
+        </button>
+      </Show>
       <Show when={note().settings}>
         {(kind) => (
           <button

@@ -37,7 +37,7 @@ describe("plugin screener markets", () => {
     m.pluginMarkets();
     await tick();
     expect([m.USA, ...m.pluginMarkets().map(m.viewOf)].map((v) => v.title)).toEqual(["USA", "India", "USA (moomoo)"]);
-    expect(m.activeView({ market: "zerodha:IN" })).toMatchObject({ title: "India", flag: "scr-flag-in" });
+    expect(m.activeView({ market: "zerodha:IN" })).toMatchObject({ title: "India", flag: "in" });
   });
 
   /** REQ-SCREEN-MKT-001.A3: a saved market whose plugin is off shows USA, with the reason. */
@@ -56,12 +56,24 @@ describe("plugin screener markets", () => {
 
   /** REQ-SCREEN-MKT-003.A1: Primary listing keeps one row per company in a plugin market. */
   it("scans a plugin market's stocks, and its second listings with Primary listing off", () => {
-    expect(q.universeClause({ market: "zerodha:IN" }).right).toEqual(["stock"]);
-    expect(q.universeClause({ market: "zerodha:IN", primaryListing: false }).right).toEqual(["stock", "secondary"]);
-    expect(q.universeClause({}).right).toEqual(q.PRIMARY_UNIVERSE_CLAUSE.right);
+    const has = () => true;
+    expect(q.universeClauses({ market: "zerodha:IN" }, has)).toEqual([q.PLUGIN_PRIMARY_UNIVERSE_CLAUSE]);
+    expect(q.universeClauses({ market: "zerodha:IN", primaryListing: false }, has)).toEqual([q.PLUGIN_UNIVERSE_CLAUSE]);
+    expect(q.universeClauses({}, has)[0].right).toEqual(q.PRIMARY_UNIVERSE_CLAUSE.right);
   });
 
   it("writes the rows' time as dd/mm/yyyy", () => {
     expect(m.formatDateTime(new Date(2025, 10, 13, 15, 29, 59).getTime())).toBe("13/11/2025 15:29:59");
+  });
+
+  /** specs/india-hub-market.md REQ-INHUB-012: without the plugin, the hub's India market shows a screen saved on India. */
+  it("shows India from the hub when no plugin serves it", async () => {
+    served = [{ key: "hub:IN", plugin: "hub", pluginName: "Market data hub", market: "IN" }];
+    listeners.forEach((l) => l());
+    await tick();
+    expect(m.activeMarket({ market: "zerodha:IN" })).toBe("hub:IN");
+    expect(m.activeView({ market: "zerodha:IN" })).toMatchObject({ title: "India", flag: "in", currency: "INR" });
+    expect(m.missingMarketNotice({ market: "zerodha:IN" })).toBeNull();
+    expect(m.activeMarket({ market: "moomoo:US" })).toBeNull();
   });
 });

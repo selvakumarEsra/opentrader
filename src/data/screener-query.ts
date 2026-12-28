@@ -31,6 +31,7 @@ import {
   type Screen,
 } from "./screener-catalog";
 import { valueText } from "./screener-format";
+import { serverNow } from "./server-clock";
 
 // ── Filter state ──────────────────────────────────────────────────────────
 
@@ -69,9 +70,12 @@ export function unitOf(col: ColumnRef, market: FilterMarket = "US"): string {
 }
 
 const OFFSET_LABEL: Record<OffsetRangeId, string> = {
+  offset_range_0_5: "0% to 5%",
   offset_range_0_10: "0% to 10%",
+  offset_range_0_20: "0% to 20%",
   offset_range_10: "10% or more",
   offset_range_20: "20% or more",
+  offset_range_100: "100% or more",
 };
 
 /** Texts of a filter pill: primary (column title), the active value, and
@@ -208,7 +212,7 @@ const DAY_SEC = 86400;
 
 /** UNIX seconds of the first and last second of a relative date range (RELATIVE_DATES) around `now`'s day in New
  *  York; null for an unknown range. Days are UTC midnights, as the column holds them. */
-export function relativeDateRange(value: string, now = new Date()): [number, number] | null {
+export function relativeDateRange(value: string, now = new Date(serverNow())): [number, number] | null {
   const r = RELATIVE_DATES[value];
   if (!r) return null;
   const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" })
@@ -223,6 +227,9 @@ export function relativeDateRange(value: string, now = new Date()): [number, num
     const monday = today - ((new Date(today * 1000).getUTCDay() + 6) % 7) * DAY_SEC;
     lo = monday + r.from * 7 * DAY_SEC;
     hi = monday + (r.to * 7 + 6) * DAY_SEC;
+  } else if (r.unit === "year") {
+    lo = Date.UTC(y + r.from, 0, 1) / 1000;
+    hi = Date.UTC(y + r.to + 1, 0, 1) / 1000 - DAY_SEC;
   } else {
     lo = Date.UTC(y, m - 1 + r.from, 1) / 1000;
     hi = Date.UTC(y, m + r.to, 1) / 1000 - DAY_SEC;
@@ -250,6 +257,7 @@ export function filterClauses(f: Filter, market: FilterMarket = "US"): Clause[] 
 function clausesOn(f: Filter, left: string, market: FilterMarket = "US"): Clause[] | null {
   const def = COLUMN_BY_ID[f.left.id];
   const cfg = def && filterConfig(def, market);
+  if (f.type === "CheckboxGroup" && cfg?.type === "CheckboxGroup" && cfg.clauses) return cfg.clauses(f.values);
   if (f.type === "CheckboxGroup" && cfg?.type === "CheckboxGroup" && cfg.relativeDate) {
     const range = relativeDateRange(f.values[0]);
     return range ? [{ left, operation: "in_range", right: range }] : [];
@@ -273,18 +281,15 @@ function clausesOn(f: Filter, left: string, market: FilterMarket = "US"): Clause
     return [];
   }
   if (f.operation === "abovePercent" || f.operation === "belowPercent") {
-    // Left deviates from the right field by a % band (the reference app offset ranges).
+    // Left deviates from the right field by a % band (the reference app offset ranges): "offset_range_0_10" = 0% to
+    // 10%, "offset_range_10" = 10% or more.
     const up = f.operation === "abovePercent";
-    switch (f.offsetRangeId) {
-      case "offset_range_0_10":
-        return [{ left, operation: "in_range%", right: up ? [right, 1, 1.1] : [right, 0.9, 1] }];
-      case "offset_range_10":
-        return [{ left, operation: up ? "above%" : "below%", right: [right, 10] }];
-      case "offset_range_20":
-        return [{ left, operation: up ? "above%" : "below%", right: [right, 20] }];
-      default:
-        return [];
-    }
+    const m = /^offset_range_(\d+)(?:_(\d+))?$/.exec(f.offsetRangeId ?? "");
+    if (!m) return [];
+    const lo = Number(m[1]);
+    if (m[2] === undefined) return [{ left, operation: up ? "above%" : "below%", right: [right, lo] }];
+    const hi = Number(m[2]);
+    return [{ left, operation: "in_range%", right: up ? [right, 1 + lo / 100, 1 + hi / 100] : [right, 1 - hi / 100, 1 - lo / 100] }];
   }
   if (f.operation === "between" || f.operation === "outside") return [];
   return [{ left, operation: OP[f.operation], right }];
@@ -306,11 +311,15 @@ export const UNIVERSE_CLAUSE: Clause = {
   right: ["stock", "preferred", "structured", "adr", "fund", "unit"],
 };
 
-/** "Primary listing" on (the market pill, on by default): one listing per company. The data has no primary-listing
- *  flag: the other securities of a company (preferred shares, units, structured products) are left out, its
- *  common shares, depositary receipts and closed-end funds stay. Measured on 03/11/2026: 6,015 symbols on, 6,889 off;
- *  the reference counts 5,534 exchange-listed symbols on, 6,663 off (it adds the OTC market, not served here). */
+/** "Primary listing" on (the market pill, on by default): one listing per company. Exchange listings have no
+ *  primary-listing flag: the other securities of a company (preferred shares, units, structured products) are left
+ *  out, its common shares, depositary receipts and closed-end funds stay. Measured on 03/11/2026: 6,015 symbols on,
+ *  6,889 off; the reference counted 5,534 exchange-listed symbols on, 6,663 off. */
 export const PRIMARY_UNIVERSE_CLAUSE: Clause = { left: "type", operation: "in_range", right: ["stock", "adr", "fund"] };
+
+/** "Primary listing" on, the OTC market: only the OTC listings that are their company's primary one (the reference
+ *  lists 2,559 of its 7,786 OTC symbols so on 26/11/2026; the rule follows the security type, see the gateway). */
+export const PRIMARY_LISTING_CLAUSE: Clause = { left: "listing", operation: "in_range", right: ["primary"] };
 
 /** The ETF Screener's universe (the reference: ETFs and structured products): exchange-traded funds, notes and
  *  commodity trusts, plus the structured notes with "Primary listing" off (5,941 and 5,787 symbols on 03/11/2026;
@@ -323,12 +332,16 @@ export const ETF_PRIMARY_UNIVERSE_CLAUSE: Clause = { left: "type", operation: "i
 export const PLUGIN_UNIVERSE_CLAUSE: Clause = { left: "type", operation: "in_range", right: ["stock", "secondary"] };
 export const PLUGIN_PRIMARY_UNIVERSE_CLAUSE: Clause = { left: "type", operation: "in_range", right: ["stock"] };
 
-/** The securities a screen scans (`market`: the plugin market it shows, already resolved). */
-export const universeClause = (s: Pick<Screen, "primaryListing" | "type" | "market">): Clause =>
-  s.market ? (s.primaryListing === false ? PLUGIN_UNIVERSE_CLAUSE : PLUGIN_PRIMARY_UNIVERSE_CLAUSE) :
-  screenType(s) === "etf"
-    ? s.primaryListing === false ? ETF_UNIVERSE_CLAUSE : ETF_PRIMARY_UNIVERSE_CLAUSE
-    : s.primaryListing === false ? UNIVERSE_CLAUSE : PRIMARY_UNIVERSE_CLAUSE;
+/** The securities a screen scans (`market`: the plugin market it shows, already resolved), by type and, with "Primary
+ *  listing" on, by listing (`has`: the field exists; the US gateway's listing rule, REQ-UPS-019). */
+export function universeClauses(s: Pick<Screen, "primaryListing" | "type" | "market">, has: (field: string) => boolean): Clause[] {
+  const primary = s.primaryListing !== false;
+  if (s.market) return [primary ? PLUGIN_PRIMARY_UNIVERSE_CLAUSE : PLUGIN_UNIVERSE_CLAUSE];
+  const byType = screenType(s) === "etf"
+    ? primary ? ETF_PRIMARY_UNIVERSE_CLAUSE : ETF_UNIVERSE_CLAUSE
+    : primary ? PRIMARY_UNIVERSE_CLAUSE : UNIVERSE_CLAUSE;
+  return primary && has(PRIMARY_LISTING_CLAUSE.left) ? [byType, PRIMARY_LISTING_CLAUSE] : [byType];
+}
 
 /** Extra hidden columns requested for every row (tooltip, currency unit). */
 export const EXTRA_FIELDS = ["description", "currency"] as const;
@@ -357,7 +370,7 @@ export function planScreen(s: Screen, known: (field: string) => boolean, tickers
   });
   const fields = columns.map((c) => fieldOf(c) as string);
   for (const x of EXTRA_FIELDS) if (has(x)) fields.push(x);
-  const filter: Clause[] = has(UNIVERSE_CLAUSE.left) ? [universeClause(s)] : [];
+  const filter: Clause[] = has(UNIVERSE_CLAUSE.left) ? universeClauses(s, has) : [];
   const unheld: string[] = [];
   for (const f of s.filters) {
     if (!isActive(f)) continue;

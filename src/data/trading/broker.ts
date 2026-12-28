@@ -7,7 +7,7 @@ import { isPaneInReplay, replayActivePane, replayEnabled, setReplayActivePane } 
 import { strategyTester } from "../strategy-tester-store";
 import { pluginBroker } from "./plugin-broker";
 import { replayBroker } from "./replay-broker";
-import type { ExitLevel, OrderRequest, TradingEvent } from "./types";
+import type { ExitLevel, OrderRequest, Side, TradingEvent } from "./types";
 
 /** The broker of a chart (none given: of the focused one). */
 export function brokerOf(paneId?: number | null) {
@@ -53,16 +53,33 @@ export const broker = {
   /** The focused chart's broker previews the order before it is sent (capability `orderPreview`). */
   preview: (req: OrderRequest) => pluginBroker.preview(req),
   position: (paneId: number) => brokerOf(paneId).position(paneId),
+  /** The positions a chart draws, each on its own line: a hedging account's several positions of its ticker (#446),
+   *  else its one position. */
+  positions: (paneId: number) => brokerOf(paneId).positions(paneId),
+  /** The chart's position may be reversed (not in a hedging account). */
+  canReverse: (paneId?: number) => brokerOf(paneId).canReverse(),
   orders: (paneId: number) => brokerOf(paneId).orders(paneId),
   executions: (paneId: number) => brokerOf(paneId).executions(paneId),
   place: (req: OrderRequest) => brokerOf().place(req),
   modify: (id: string, req: OrderRequest, paneId?: number) => brokerOf(paneId).modify(id, req, paneId),
   cancel: (id: string, paneId?: number) => brokerOf(paneId).cancel(id, paneId),
-  closePosition: (qty: number | null = null, paneId?: number) => brokerOf(paneId).closePosition(qty, paneId),
+  /** Cancel the orders and exits of a chart, of one side or all (the DOM's "CXL"). */
+  cancelAll: (side: Side | null, paneId: number) => {
+    if (brokerOf(paneId) === pluginBroker) return pluginBroker.cancelAll(side, paneId);
+    // The replay account changes at once; cancelling an order takes its brackets along: skip the ones gone.
+    for (const o of replayBroker.orders(paneId)) {
+      if ((!side || o.side === side) && replayBroker.orders(paneId).some((x) => x.id === o.id)) replayBroker.cancel(o.id, paneId);
+    }
+  },
+  /** `positionId`: one of the positions the chart draws (#446); none, the chart's position. */
+  closePosition: (qty: number | null = null, paneId?: number, positionId: string | null = null) =>
+    brokerOf(paneId) === pluginBroker ? pluginBroker.closePosition(qty, paneId, positionId) : replayBroker.closePosition(qty, paneId),
   reverse: (paneId?: number) => brokerOf(paneId).reverse(paneId),
-  setPositionBrackets: (tp: number | null, sl: number | null, paneId?: number) => brokerOf(paneId).setPositionBrackets(tp, sl, paneId),
+  setPositionBrackets: (tp: number | null, sl: number | null, paneId?: number, positionId: string | null = null) =>
+    brokerOf(paneId) === pluginBroker ? pluginBroker.setPositionBrackets(tp, sl, paneId, positionId) : replayBroker.setPositionBrackets(tp, sl, paneId),
   /** The position's exit levels (#330), in place of its take profit / stop loss. */
-  setPositionExitLevels: (levels: ExitLevel[], paneId?: number) => brokerOf(paneId).setPositionExitLevels(levels, paneId),
+  setPositionExitLevels: (levels: ExitLevel[], paneId?: number, positionId: string | null = null) =>
+    brokerOf(paneId) === pluginBroker ? pluginBroker.setPositionExitLevels(levels, paneId, positionId) : replayBroker.setPositionExitLevels(levels, paneId),
   onEvent(fn: (e: TradingEvent) => void): () => void {
     const offReplay = replayBroker.onEvent(fn);
     const offPlugin = pluginBroker.onEvent(fn);

@@ -18,6 +18,7 @@
 import { formatted, translate } from "../i18n/translator";
 import { listText } from "../i18n/format";
 import { CANDLE_PATTERNS } from "./candle-patterns";
+import type { Clause } from "../bindings";
 
 export type ColumnRef = { id: string; params: Record<string, string> };
 
@@ -48,7 +49,7 @@ export type Operation = "above" | "aboveOrEqual" | "below" | "belowOrEqual" | "e
 export type FilterOp = Operation | "crosses" | "crossesUp" | "crossesDown" | "true" | "trueWithin";
 /** Operations only used by presets (EMA/SMA deviation from price). */
 export type OffsetOperation = "abovePercent" | "belowPercent";
-export type OffsetRangeId = "offset_range_0_10" | "offset_range_10" | "offset_range_20";
+export type OffsetRangeId = "offset_range_0_5" | "offset_range_0_10" | "offset_range_0_20" | "offset_range_10" | "offset_range_20" | "offset_range_100";
 
 export type ParamOption = { value: string; label: string; short: string; field: string };
 /** `custom`: any length from 1 to MAX_CUSTOM_LENGTH can be typed ("Custom…"); its field is the prefix and the
@@ -126,7 +127,10 @@ export type ColumnDef = {
         single?: boolean;
         /** The values are day ranges relative to today (the reference app Date filter, see RELATIVE_DATES): the
          *  column holds days as UNIX seconds. */
-        relativeDate?: boolean };
+        relativeDate?: boolean;
+        /** The clauses of the values picked when they are not "the field is one of them" (the reference's New high:
+         *  the period's high is today's). */
+        clauses?: (values: string[]) => Clause[] };
   /** Text shown for a raw cell value (a list of codes shown as names). */
   cellText?: (raw: string) => string;
   /** Kept out of the Column setup list (the reference app `isExcludedFromColumnsList`). */
@@ -205,7 +209,8 @@ const BANDS: Preset[] = [
 const EMA50 = { id: "Ema", params: { length: "50", resolution: "TimeResolution1D" } };
 const EMA200 = { id: "Ema", params: { length: "200", resolution: "TimeResolution1D" } };
 const PRICE = { id: "Price", params: {} };
-const MA_PRESETS = (id: "Ema" | "Ma"): Preset[] => [
+/** The reference presets of a moving average (the Hull MA takes the first eight). */
+const MA_PRESETS = (id: string): Preset[] => [
   { operation: "below", target: "Price", right: { column: PRICE }, ...d("Bullish bias") },
   { operation: "belowPercent", offsetRangeId: "offset_range_0_10", target: "Price", right: { column: PRICE }, ...d("Bullish deviation") },
   { operation: "belowPercent", offsetRangeId: "offset_range_10", target: "Price", right: { column: PRICE }, ...d("Large bullish deviation") },
@@ -247,16 +252,31 @@ const rating = (id: string, title: string, short: string, field: string, bucketF
   id, title, short, category: "technicals", align: "left", fmt: "rating", width: 110, field, filterField: bucketField,
   filter: { type: "CheckboxGroup", options: [["StrongBuy", "Strong buy"], ["Buy", "Buy"], ["Neutral", "Neutral"], ["Sell", "Sell"], ["StrongSell", "Strong sell"]] },
 });
-/** An oscillator column (the reference filter: any comparison with a value or the same column). */
-const oscillator = (id: string, title: string, short: string, params: ParamDef[]): ColumnDef => ({
+/** An oscillator column (the reference filter: any comparison with a value or the same column; `targets`: the other
+ *  columns it compares with too). */
+const oscillator = (id: string, title: string, short: string, params: ParamDef[], presets?: Preset[], targets: string[] = [id]): ColumnDef => ({
   id, title, short, category: "technicals", align: "right", fmt: "number", width: 86, params,
-  filter: { type: "Condition", operations: ALL_OPS, defaultOperation: "aboveOrEqual", targets: [["value", id]] },
+  filter: { type: "Condition", operations: ALL_OPS, defaultOperation: "aboveOrEqual", targets: [["value", ...targets]], presets },
+});
+/** A technical drawn over the price (moving average, band, stop, pivot level): a price compared with the prices and
+ *  the other such lines. */
+const priceLine = (id: string, title: string, short: string, params: ParamDef[], targets: string[][], presets?: Preset[]): ColumnDef => ({
+  id, title, short, category: "technicals", align: "right", fmt: "price", width: 99, params,
+  filter: { type: "Condition", operations: ALL_OPS, defaultOperation: "aboveOrEqual", targets, presets },
 });
 
-// Price-like right-hand targets (the reference app groups: Value | Open High Low Price | EMA SMA | the extended-hours
-// prices).
+// Price-like right-hand targets (the reference app groups: Value | Open High Low Price | the moving averages and bands
+// | the pivot points | the extended-hours prices).
 const EXT_PRICES = ["PostMarketHigh", "PostMarketLow", "PostMarketOpen", "PostMarketClose", "PreMarketHigh", "PreMarketLow", "PreMarketOpen", "PreMarketClose"];
-const PRICE_TARGETS = (self: string) => [["value"], ["Open", "High", "Low", "Price"].filter((x) => x !== self), ["Ema", "Ma"], EXT_PRICES.filter((x) => x !== self)];
+const OHLP = ["Open", "High", "Low", "Price"];
+const PRICE_LINES = ["BollingerBands", "DonchianChannels", "Ema", "HullMovingAverage", "IchimokuCloud", "KeltnerChannels", "Ma", "Psar",
+  "VolumeWeightedAveragePrice", "VolumeWeightedMovingAverage"];
+const PIVOTS = ["PivotCamarilla", "PivotClassic", "PivotDemark", "PivotFibonacci", "PivotWoodie"];
+const PRICE_TARGETS = (self: string) => [["value"], OHLP.filter((x) => x !== self), PRICE_LINES, PIVOTS, EXT_PRICES.filter((x) => x !== self)];
+/** The targets of the bands and lines (Bollinger Bands and Hull MA also take the pivot points) and of a pivot level. */
+const LINE_TARGETS = [["value"], OHLP, PRICE_LINES];
+const LINE_PIVOT_TARGETS = [...LINE_TARGETS, PIVOTS];
+const PIVOT_TARGETS = [["value"], OHLP, ["BollingerBands", "Ema", "HullMovingAverage", "Ma"]];
 /** The right-hand targets of the percent changes (the reference Change filter's list). */
 const CHANGE_TARGETS = [["value", "ChangeFromOpen", "Gap", "PostMarketChange", "PreMarketChange", "PreMarketChangeFromOpen", "PreMarketGap", "Change"]];
 const ALL_OPS: Operation[] = ["above", "aboveOrEqual", "below", "belowOrEqual", "between", "outside", "equal"];
@@ -298,6 +318,27 @@ const INDEX_NAME: Record<string, string> = Object.fromEntries([...INDEXES, ...IN
 /** "SPX,NDX" → "S&P 500, NASDAQ 100" (the Index cell). */
 const indexNames = (raw: string) => raw.split(",").map((c) => INDEX_NAME[c] ?? c).join(", ");
 
+/** The reference's New high / New low filter (a filter only): the period's high (low) is today's. Its All Time
+ *  option has no data source (the history holds 5 years). */
+const NEW_EXTREME_FIELDS: Record<"High" | "Low", Record<string, string>> = {
+  High: { month_1: "High.1M", month_3: "High.3M", month_6: "High.6M", weeks_52: "price_52_week_high" },
+  Low: { month_1: "Low.1M", month_3: "Low.3M", month_6: "Low.6M", weeks_52: "price_52_week_low" },
+};
+function newExtreme(id: string, title: string, kind: "High" | "Low"): ColumnDef {
+  const fields = NEW_EXTREME_FIELDS[kind];
+  return {
+    id, title, short: title, category: "marketData", align: "left", fmt: "text", width: 90, field: fields.month_1, noColumn: true,
+    filter: { type: "CheckboxGroup", single: true, options: [["month_1", "1 month"], ["month_3", "3 months"], ["month_6", "6 months"], ["weeks_52", "52 weeks"]],
+      clauses: ([v]) => (fields[v] ? [{ left: fields[v], operation: kind === "High" ? "eless" : "egreater", right: kind === "High" ? "high" : "low" }] : []) },
+  };
+}
+/** The reference's symbol types as the reference list's security types (structured products are its preferreds:
+ *  55 of 62 on 26/11/2026). */
+const SYMBOL_TYPES: Record<string, string[]> = { CommonStock: ["stock"], PreferredStock: ["preferred", "structured"], DepositaryReceipt: ["adr"] };
+/** One listing per company: the rule of the market pill's "Primary listing" (screener-query's universe), with the
+ *  funds of the ETF Screener. */
+const PRIMARY_TYPES = ["stock", "adr", "fund", "etf", "etn", "etv"];
+
 // ── Fundamentals (state keys `f.*`, see the backend's fields.rs) ─────────────
 const FP_LABEL = { ttm: ["Trailing 12 months", "TTM"], fy: ["Annual", "FY"], fq: ["Quarterly", "FQ"], current: ["Current", "Current"] } as const;
 /** A fiscal period param: each option one field. */
@@ -325,13 +366,27 @@ const fund = (id: string, title: string, short: string, category: Category, fmt:
 });
 /** The reference app Date filter of the recent earnings date: day ranges relative to today in New York, calendar
  *  days, weeks from Monday (its scanner's in_day_range / in_week_range / in_month_range, measured 23/11/2026). */
-export const RELATIVE_DATES: Record<string, { unit: "day" | "week" | "month"; from: number; to: number }> = {
+export const RELATIVE_DATES: Record<string, { unit: "day" | "week" | "month" | "year"; from: number; to: number }> = {
   Today: { unit: "day", from: 0, to: 0 },
   Yesterday: { unit: "day", from: -1, to: -1 },
   Previous5Days: { unit: "day", from: -5, to: -1 },
   ThisWeek: { unit: "week", from: 0, to: 0 },
   PreviousWeek: { unit: "week", from: -1, to: -1 },
   ThisMonth: { unit: "month", from: 0, to: 0 },
+  // The IPO offer date's ranges (the reference's day counts; "More than 5 years ago" counts 3,652 days as it does).
+  ThisYear: { unit: "year", from: 0, to: 0 },
+  Past3Months: { unit: "day", from: -91, to: -1 },
+  Past6Months: { unit: "day", from: -183, to: -1 },
+  Past12Months: { unit: "day", from: -366, to: -1 },
+  Past2Years: { unit: "day", from: -731, to: -1 },
+  Past3Years: { unit: "day", from: -1096, to: -1 },
+  Past5Years: { unit: "day", from: -1827, to: -1 },
+  Below1YearAgo: { unit: "day", from: -9999999, to: -366 },
+  Below5YearsAgo: { unit: "day", from: -9999999, to: -3652 },
+  Below10YearsAgo: { unit: "day", from: -9999999, to: -3653 },
+  Below15YearsAgo: { unit: "day", from: -9999999, to: -5479 },
+  Below20YearsAgo: { unit: "day", from: -9999999, to: -7306 },
+  Below25YearsAgo: { unit: "day", from: -9999999, to: -9132 },
 };
 const FUNDAMENTALS: ColumnDef[] = [
   // Security info
@@ -414,6 +469,179 @@ const FUNDAMENTALS: ColumnDef[] = [
   fund("ContinuousDivGrowth", "Continuous dividend growth", "Cont div growth", "dividends", "integer", "f.cont_div_growth"),
 ];
 
+// ── More fundamentals (#415): the reference columns, params and filter configs (its screener's column and filter
+// configs, 26/11/2026). Options its scanner leaves empty (the TTM of the turnover and return-on-capital ratios) and
+// half-year ones are left out. ─────────────────────────────────────────────────────────────────────────────────────
+/** A fiscal period param with its default (the options in the reference order). */
+const FPD = (def: keyof typeof FP_LABEL, ...opts: [period: keyof typeof FP_LABEL, field: string][]): ParamDef[] => [
+  { ...FP(...opts)[0], default: def },
+];
+const GROWTH_LABEL = { YoYTTM: "TTM YoY", YoYAnnual: "Annual YoY", YoYQuaterly: "Quarterly YoY", QoQQuaterly: "Quarterly QoQ", FiveYCAGR: "5 year CAGR" } as const;
+/** A growth period param: each option one field, the first the default. */
+const GROWTH = (...opts: [period: keyof typeof GROWTH_LABEL, field: string][]): ParamDef[] => [
+  { key: "period", title: "Period", default: opts[0][0], options: opts.map(([v, field]) => ({ value: v, label: GROWTH_LABEL[v], short: GROWTH_LABEL[v], field })) },
+];
+/** The reference filter configs: compared with a value or the column itself (other params), a value only, or a range
+ *  only. */
+const selfFilter = (id: string, ...more: string[]): ColumnDef["filter"] => ({ ...NUM_FILTER, targets: [["value", ...more, id]] } as ColumnDef["filter"]);
+const RANGE_FILTER: ColumnDef["filter"] = { type: "Condition", operations: ["between"], defaultOperation: "between", targets: [["value"]] };
+const more = (filter: ColumnDef["filter"] | "self", id: string, title: string, short: string, category: Category, fmt: Fmt,
+  source: string | ParamDef[], financial?: boolean): ColumnDef => ({
+  ...fund(id, title, short, category, fmt, source, financial),
+  filter: filter === "self" ? selfFilter(id) : filter,
+});
+/** Growth options: TTM, annual, quarterly YoY, quarterly QoQ (`f.<key>_growth_<period>`). */
+const growthOf = (key: string, ttm = true): [keyof typeof GROWTH_LABEL, string][] => [
+  ...(ttm ? [["YoYTTM", `f.${key}_growth_ttm_yoy`] as [keyof typeof GROWTH_LABEL, string]] : []),
+  ["YoYAnnual", `f.${key}_growth_fy_yoy`],
+  ["YoYQuaterly", `f.${key}_growth_fq_yoy`],
+  ["QoQQuaterly", `f.${key}_growth_fq_qoq`],
+];
+/** The quarter and year options of a balance (`f.<key>_fq`, `f.<key>_fy`). */
+const fqfy = (key: string, def: "fq" | "fy") => FPD(def, ["fq", `f.${key}_fq`], ["fy", `f.${key}_fy`]);
+/** The year and trailing twelve months options of a ratio (`f.<key>_fy`, `f.<key>_ttm`). */
+const fyttm = (key: string, def: "fy" | "ttm") => FPD(def, ["fy", `f.${key}_fy`], ["ttm", `f.${key}_ttm`]);
+/** The quarter, year and trailing twelve months options of an amount. */
+const fqfyttm = (key: string) => FPD("fy", ["fq", `f.${key}_fq`], ["fy", `f.${key}_fy`], ["ttm", `f.${key}_ttm`]);
+const MORE_FUNDAMENTALS: ColumnDef[] = [
+  // Financials
+  more("self", "CashNEquivalents", "Cash and equivalents", "Cash and equivalents", "financials", "money", fqfy("cash_eq", "fy"), true),
+  more("self", "Goodwill", "Goodwill (net)", "Goodwill", "financials", "money", fqfy("goodwill", "fq"), true),
+  more("self", "LTDebt", "Long-term debt", "LT debt", "financials", "money", fqfy("lt_debt", "fy"), true),
+  more("self", "STDebt", "Short-term debt", "ST debt", "financials", "money", fqfy("st_debt", "fy"), true),
+  more("self", "ResearchNDevelopment", "Research and development", "R&D", "financials", "money", fqfyttm("rnd"), true),
+  more("self", "TotalCurrentLiabilities", "Total current liabilities", "Current liabilities", "financials", "money", fqfy("current_liabilities", "fq"), true),
+  more("self", "NetIncomeFromContinuingOperations", "Net income from continuing operations", "Net income cont. ops", "financials", "money", fqfyttm("income_cont"), true),
+  more("self", "NetRevenue", "Net revenue", "Net revenue", "financials", "money", fqfyttm("net_revenue"), true),
+  more("self", "NetRevenueAfterProvision", "Net revenue after provision", "Net revenue after provision", "financials", "money", fqfyttm("net_revenue_ap"), true),
+  // Valuation (with the live price)
+  more(NUM_FILTER, "EvToFreeCashFlow", "Enterprise value to free cash flow", "EV/FCF", "valuation", "number", FP(["ttm", "f.ev_fcf"])),
+  more(NUM_FILTER, "EvToGrossProfit", "Enterprise value to gross profit ratio", "EV / gross profit", "valuation", "number", FP(["ttm", "f.ev_gross_profit"])),
+  more(RANGE_FILTER, "PriceToNetWorkingCapital", "Price to net working capital", "P/NWC", "valuation", "number", "f.price_wc"),
+  more(RANGE_FILTER, "EarningsYield", "Earnings yield %", "Earnings yield %", "valuation", "percent", FP(["ttm", "f.earnings_yield"])),
+  // Growth
+  more("self", "FreeCashFlowGrowth", "Free cash flow growth %", "FCF growth", "growth", "change", GROWTH(...growthOf("fcf"), ["FiveYCAGR", "f.fcf_cagr_5y"])),
+  more("self", "GrossProfitGrowth", "Gross profit growth %", "Gross profit growth", "growth", "change", GROWTH(...growthOf("gross_profit"))),
+  more("self", "NetIncomeGrowth", "Net income growth %", "Net income growth %", "growth", "change", GROWTH(...growthOf("net_income"), ["FiveYCAGR", "f.net_income_cagr_5y"])),
+  more("self", "TotalAssetsGrowth", "Total assets growth %", "Total assets growth", "growth", "change", GROWTH(...growthOf("total_assets", false))),
+  more("self", "CapexGrowth", "Capital expenditures growth %", "CapEx growth", "growth", "change", GROWTH(...growthOf("capex"))),
+  // Margins & ratios
+  more("self", "AltmanZScore", "Altman Z-score", "Alt Z-score", "margins", "number", fyttm("altman", "fy")),
+  more("self", "CashRatio", "Cash ratio", "Cash ratio", "margins", "number", fqfy("cash_ratio", "fy")),
+  more("self", "DebtToEbitda", "Debt to EBITDA ratio", "Debt/EBITDA", "margins", "number", fqfy("debt_ebitda", "fy")),
+  more("self", "DebtToRevenueRatio", "Debt to revenue ratio", "Debt to revenue ratio", "margins", "number", fyttm("debt_revenue", "fy")),
+  more("self", "EquityToAsset", "Equity to assets ratio", "Equity/assets", "margins", "number", fqfy("equity_assets", "fy")),
+  more("self", "EBITDAMargin", "EBITDA margin %", "EBITDA margin %", "margins", "percent", fyttm("ebitda_margin", "fy")),
+  more("self", "EffectiveInterestRateOnDebt", "Effective interest rate on debt %", "Effective int rate on debt %", "margins", "percent", fyttm("eff_interest_rate", "fy")),
+  more("self", "FixedAssetsTurnover", "Fixed assets turnover", "Fixed assets turn", "margins", "number", FP(["fy", "f.fixed_assets_turnover_fy"])),
+  more("self", "FScore", "Piotroski F-score", "F-score", "margins", "integer", fyttm("fscore", "fy")),
+  more(selfFilter("GrahamsNumber", "Price"), "GrahamsNumber", "Graham's number", "Graham's number", "margins", "price", fyttm("graham", "fy"), true),
+  more(RANGE_FILTER, "EbitdaPerEmployee", "EBITDA per employee", "EBITDA/employees", "margins", "money", FP(["fy", "f.ebitda_per_employee_fy"]), true),
+  more(RANGE_FILTER, "FreeCashFlowPerEmployee", "Free cash flow per employee", "FCF/employees", "margins", "money", FP(["fy", "f.fcf_per_employee_fy"]), true),
+  more(RANGE_FILTER, "NetIncomePerEmployee", "Net income per employee", "Net income / employees", "margins", "money", FP(["fy", "f.net_income_per_employee_fy"]), true),
+  more(RANGE_FILTER, "OperatingIncomePerEmployee", "Operating income per employee", "Op income / employees", "margins", "money", FP(["fy", "f.operating_income_per_employee_fy"]), true),
+  more(RANGE_FILTER, "ResearchNDevelopmentPerEmployee", "Research and development per employee", "R&D/employees", "margins", "money", FP(["fy", "f.rnd_per_employee_fy"]), true),
+  more(RANGE_FILTER, "TotalAssetsPerEmployee", "Total assets per employee", "Total assets / employees", "margins", "money", FP(["fy", "f.total_assets_per_employee_fy"]), true),
+  more(RANGE_FILTER, "TotalDebtPerEmployee", "Total debt per employee", "Total debt / employees", "margins", "money", FP(["fy", "f.total_debt_per_employee_fy"]), true),
+  more("self", "ReturnOnCapitalEmployed", "Return on capital employed %", "ROCE", "margins", "percent", FP(["fy", "f.roce_fy"])),
+  more("self", "DebtToAssets", "Debt to assets ratio", "Debt/assets", "margins", "number", fqfy("debt_assets", "fy")),
+  more("self", "ReturnOnTangibleEquity", "Return on tangible equity %", "ROTE", "margins", "percent", FP(["fy", "f.rote_fy"])),
+  more("self", "ReturnOnTangibleAssets", "Return on tangible assets %", "ROTA", "margins", "percent", FP(["fy", "f.rota_fy"])),
+  more("self", "ReturnOnTotalCapital", "Return on total capital %", "ROTC", "margins", "percent", FP(["fy", "f.rotc_fy"])),
+  more("self", "AssetsTurnover", "Asset turnover", "Asset turnover", "margins", "number", FP(["fy", "f.asset_turnover_fy"])),
+  more("self", "InventoryTurnover", "Inventory turnover", "Inventory turn", "margins", "number", FP(["fy", "f.inventory_turnover_fy"])),
+  more("self", "ReceivablesTurnover", "Total receivables turnover", "Receivables turn", "margins", "number", FP(["fy", "f.receivables_turnover_fy"])),
+  more("self", "CashDividendCoverageRatio", "Cash dividend coverage ratio", "Cash DCR", "margins", "number", fyttm("cash_div_coverage", "ttm")),
+  more("self", "InterestCoverage", "Interest coverage", "Int coverage", "margins", "number", fyttm("interest_coverage", "ttm")),
+  more("self", "NetDebtToEbitda", "Net debt to EBITDA ratio", "Net debt / EBITDA", "margins", "number", FP(["fy", "f.net_debt_ebitda_fy"])),
+  more("self", "EbitdaInterestCoverage", "EBITDA interest coverage", "EBITDA interest coverage", "margins", "number", fyttm("ebitda_interest_coverage", "ttm")),
+  more("self", "EbitdaLessCapexInterestCoverage", "EBITDA less CapEx interest coverage", "EBITDA less CapEx int cov", "margins", "number",
+    fyttm("ebitda_capex_interest_coverage", "ttm")),
+  more("self", "TotalDebtToCapital", "Total debt to capital", "Debt/capital", "margins", "number", fqfy("debt_capital", "fy")),
+  more(NUM_FILTER, "BuybackYield", "Buyback yield %", "Buyback yield %", "margins", "percent", "f.buyback_yield"),
+  more("self", "SloanRatio", "Sloan ratio %", "Sloan ratio %", "margins", "percent", fyttm("sloan", "fy")),
+  more("self", "SharesBuyback", "Shares buyback ratio %", "Shares buyback ratio %", "margins", "percent", fqfy("buyback_ratio", "fy")),
+  // The reference's TTM sustainable growth rate and ROE adjusted to book are its fiscal year values.
+  more("self", "SustainableGrowthRate", "Sustainable growth rate", "Sustainable growth rate", "margins", "percent", FPD("fy", ["fy", "f.sgr_fy"], ["ttm", "f.sgr_fy"])),
+  more("self", "ReturnOnCommonEquity", "Return on common equity %", "ROE (common)", "margins", "percent", fyttm("return_common_equity", "fy")),
+  more("self", "ROEAdjustedToBook", "Return on equity adjusted to book value %", "ROE adjusted to book", "margins", "percent",
+    FPD("fy", ["fy", "f.roe_adj_book_fy"], ["ttm", "f.roe_adj_book_fy"])),
+  more("self", "TobinsQ", "Tobin's Q (approximate)", "Tobin's Q", "margins", "number", fqfy("tobin_q", "fy")),
+  more("self", "NCAVPS", "Net current asset value per share", "NCAVPS", "margins", "price", fqfy("ncavps", "fq"), true),
+  more("self", "TangibleBookPerShare", "Tangible book value per share", "Tangible book per share", "margins", "price", fqfy("tangible_book_ps", "fq"), true),
+  more("self", "WorkingCapitalPerShare", "Working capital per share", "Working capital per share", "margins", "price", fqfy("wc_ps", "fq"), true),
+  more("self", "CapExPerShare", "Capital expenditures per share", "CapEx per share", "margins", "price",
+    FPD("ttm", ["fq", "f.capex_ps_fq"], ["fy", "f.capex_ps_fy"], ["ttm", "f.capex_ps_ttm"]), true),
+  more("self", "ZmijewskiScore", "Zmijewski score", "Zmijewski score", "margins", "number", fyttm("zmijewski", "fy")),
+  // Dividends
+  more("self", "DividendsPaid", "Total cash dividends paid", "Div paid", "dividends", "money", fqfyttm("dividends_paid"), true),
+];
+
+// ── Technicals: params and presets of the indicator columns ─────────────────
+const R1D_PARAM = { resolution: "TimeResolution1D" };
+/** A length param, each length with its field ("" when the field comes from the column's other params). */
+const LENGTHS = (opts: [length: string, field: string][], def = opts[0][0]): ParamDef => ({
+  key: "length", title: "Length", default: def, options: opts.map(([v, field]) => ({ value: v, label: v, short: v, field })),
+});
+/** The reference's one set of inputs ("Macd:12_26", shown "12,26"). */
+const INPUTS = (id: string, inputs: string, field = ""): ParamDef => {
+  const label = inputs.split("_").join(",");
+  return { key: "inputsGroup", title: "Inputs", default: `${id}:${inputs}`, options: [{ value: `${id}:${inputs}`, label, short: label, field }] };
+};
+/** Which line of the indicator a column shows (the field comes from `fieldOfParams`). */
+const PLOT = (id: string, opts: { plot: string; label: string }[]): ParamDef => ({
+  key: "plot", title: "Plot", default: `${id}:${opts[0].plot}`,
+  options: opts.map((o) => ({ value: `${id}:${o.plot}`, label: o.label, short: o.label, field: "" })),
+});
+const BANDS_PLOT = (id: string) => PLOT(id, [{ plot: "Upper", label: "Upper" }, { plot: "Basis", label: "Basis" }, { plot: "Lower", label: "Lower" }]);
+/** The scanner's name of a band plot ("BollingerBands:Lower" → "lower"). */
+const bandKey = (plot: string) => (plot.endsWith(":Lower") ? "lower" : plot.endsWith(":Basis") ? "basis" : "upper");
+const resOnly = (field: string): ParamDef[] => [{ ...RES_1D_ONLY, options: [{ ...RES_1D_ONLY.options[0], field }] }];
+const DMI = (plot: string): ColumnRef => ({ id: "DirectionalMovementIndex", params: { ...R1D_PARAM, plot: `DirectionalMovementIndex:${plot}`, length: "14" } });
+const AROON = (plot: string): ColumnRef => ({ id: "Aroon", params: { ...R1D_PARAM, plot: `Aroon:${plot}`, length: "14" } });
+const BB_LOWER: ColumnRef = { id: "BollingerBands", params: { ...R1D_PARAM, plot: "BollingerBands:Lower", length: "20" } };
+const SPAN_B: ColumnRef = { id: "IchimokuCloud", params: { ...R1D_PARAM, plot: "IchimokuCloud:SpanB", inputsGroup: "IchimokuCloud:9_26_52_26" } };
+const SIGN_PRESETS: Preset[] = [
+  { operation: "above", target: "value", right: { value: 0 }, ...d("Positive") },
+  { operation: "below", target: "value", right: { value: 0 }, ...d("Negative") },
+];
+const TREND_PRESETS: Preset[] = [
+  { operation: "below", target: "Price", right: { column: PRICE }, ...d("Uptrend") },
+  { operation: "above", target: "Price", right: { column: PRICE }, ...d("Downtrend") },
+];
+/** Overbought / oversold %K and %D of a stochastic (80 / 20). */
+const ZONE_PRESETS = (id: string, inputs: string, k: string, dd: string): Preset[] => {
+  const left = (plot: string) => ({ plot: `${id}:${plot}`, inputsGroup: inputs });
+  return [
+    { operation: "above", target: "value", leftParams: left(k), right: { value: 80 }, ...d("Overbought (%K)") },
+    { operation: "above", target: "value", leftParams: left(dd), right: { value: 80 }, ...d("Overbought (%D)") },
+    { operation: "below", target: "value", leftParams: left(k), right: { value: 20 }, ...d("Oversold (%K)") },
+    { operation: "below", target: "value", leftParams: left(dd), right: { value: 20 }, ...d("Oversold (%D)") },
+  ];
+};
+/** The price above / below a pivot level (the reference presets, top level first). */
+const PIVOT_ABOVE_TEXT: Record<string, string> = { R3: "Exit above R3", R2: "Above R2", R1: "Above R1", Middle: "Above pivot", S1: "Above S1", S2: "Above S2",
+  S3: "Above S3" };
+const PIVOT_BELOW_TEXT: Record<string, string> = { R3: "Below R3", R2: "Below R2", R1: "Below R1", Middle: "Below pivot", S1: "Below S1", S2: "Below S2",
+  S3: "Exit below S3" };
+const PIVOT_LEVELS: { level: string; label: string }[] = [
+  { level: "Middle", label: "P" }, { level: "R1", label: "R1" }, { level: "R2", label: "R2" }, { level: "R3", label: "R3" },
+  { level: "S1", label: "S1" }, { level: "S2", label: "S2" }, { level: "S3", label: "S3" },
+];
+/** A monthly pivot points column: its levels (DeMark: P, R1, S1), each a field `Pivot.M.<kind>.<level>`. */
+const pivot = (id: string, title: string, short: string, kind: string): ColumnDef => {
+  const levels = PIVOT_LEVELS.filter((l) => kind !== "Demark" || ["Middle", "R1", "S1"].includes(l.level));
+  const order = ["R3", "R2", "R1", "Middle", "S1", "S2", "S3"].filter((l) => levels.some((x) => x.level === l));
+  return priceLine(id, title, short, [
+    { key: "level", title: "Level", default: "Middle",
+      options: levels.map((l) => ({ value: l.level, label: l.label, short: l.label, field: `Pivot.M.${kind}.${l.level}` })) },
+    RES_1D_ONLY,
+  ], PIVOT_TARGETS, order.flatMap((lv): Preset[] => [
+    { operation: "below", target: "Price", leftParams: { level: lv }, right: { column: PRICE }, description: PIVOT_ABOVE_TEXT[lv] },
+    { operation: "above", target: "Price", leftParams: { level: lv }, right: { column: PRICE }, description: PIVOT_BELOW_TEXT[lv] },
+  ]));
+};
+
 // ── Column catalog ────────────────────────────────────────────────────────
 /** The Trend counts the filter offers. */
 const TREND_OPS: Operation[] = ["above", "aboveOrEqual", "below", "belowOrEqual", "equal", "between"];
@@ -446,6 +674,40 @@ export const COLUMNS: ColumnDef[] = [
   { id: "Sector", title: "Sector", short: "Sector", category: "securityInfo", align: "left", fmt: "text", width: 175, field: "sector", filter: { type: "CheckboxGroup", options: "data" } },
   { id: "Industry", title: "Industry", short: "Industry", category: "securityInfo", align: "left", fmt: "text", width: 200, field: "industry", filter: { type: "CheckboxGroup", options: "data" } },
   { id: "Exchange", title: "Exchange", short: "Exchange", category: "securityInfo", align: "left", fmt: "text", width: 99, field: "exchange" },
+  // Filters only, on the reference list's security type.
+  { id: "SymbolType", title: "Symbol type", short: "Symbol type", category: "securityInfo", align: "left", fmt: "text", width: 120, field: "type", noColumn: true,
+    filter: { type: "CheckboxGroup", adaptive: true, options: [["CommonStock", "Common stock"], ["PreferredStock", "Preferred stock"], ["DepositaryReceipt", "Depositary receipt"]],
+      clauses: (values) => [{ left: "type", operation: "in_range", right: values.flatMap((v) => SYMBOL_TYPES[v] ?? []) }] } },
+  // Share counts, free float, country, IPO (the gateway's security info, state keys `f.*`).
+  { id: "TotalSharesOutstanding", title: "Total common shares outstanding", short: "Shares outstanding", category: "securityInfo", align: "right", fmt: "volume",
+    width: 110, field: "f.shares_outstanding", filter: { type: "Condition", operations: ["between"], defaultOperation: "between", targets: [["value"]] } },
+  { id: "SharesFloat", title: "Free float", short: "Float", category: "securityInfo", align: "right", fmt: "volume", width: 99, field: "f.float_shares",
+    filter: { type: "Condition", operations: ["between"], defaultOperation: "between", targets: [["value"]], presets: [
+      { operation: "between", target: "value", right: { left: 1e9, right: null } },
+      { operation: "between", target: "value", right: { left: 1e8, right: 1e9 } },
+      { operation: "between", target: "value", right: { left: 1e7, right: 1e8 } },
+      { operation: "between", target: "value", right: { left: 1e6, right: 1e7 } },
+      { operation: "between", target: "value", right: { left: null, right: 1e6 } },
+    ] } },
+  { id: "FloatShares", title: "Free float %", short: "Float %", category: "securityInfo", align: "right", fmt: "percent", width: 86, field: "f.float_percent",
+    filter: { type: "Condition", operations: ["between"], defaultOperation: "between", targets: [["value"]] } },
+  { id: "Country", title: "Country or region of registration", short: "Registration", category: "securityInfo", align: "left", fmt: "text", width: 150,
+    field: "f.country", filter: { type: "CheckboxGroup", options: "data" } },
+  { id: "IPOOfferDate", title: "IPO offer date", short: "IPO offer date", category: "securityInfo", align: "right", fmt: "date", width: 99, field: "f.ipo_date",
+    filter: { type: "CheckboxGroup", single: true, relativeDate: true, options: [
+      ["Today", "Current trading day"], ["Yesterday", "Previous day"], ["ThisWeek", "This week"], ["ThisMonth", "This month"], ["ThisYear", "This year"],
+      ["Past3Months", "Past 3 months"], ["Past6Months", "Past 6 months"], ["Past12Months", "Past 12 months"], ["Past2Years", "Past 2 years"],
+      ["Past3Years", "Past 3 years"], ["Past5Years", "Past 5 years"], ["Below1YearAgo", "More than 1 year ago"], ["Below5YearsAgo", "More than 5 years ago"],
+      ["Below10YearsAgo", "More than 10 years ago"], ["Below15YearsAgo", "More than 15 years ago"], ["Below20YearsAgo", "More than 20 years ago"],
+      ["Below25YearsAgo", "More than 25 years ago"]] } },
+  { id: "IPODealAmount", title: "IPO deal amount", short: "IPO deal amount", category: "securityInfo", align: "right", fmt: "money", width: 110, field: "f.ipo_deal_amount",
+    filter: { type: "Condition", operations: ["between"], defaultOperation: "between", targets: [["value"]] } },
+  { id: "IPOOfferPrice", title: "IPO offer price", short: "IPO offer price", category: "securityInfo", align: "right", fmt: "price", width: 99, field: "f.ipo_price",
+    filter: { type: "Condition", operations: ALL_OPS, defaultOperation: "aboveOrEqual", targets: [["value", "High", "Low", "Open", "Price"]] } },
+  { id: "IPOOfferPricePerformance", title: "Offer price performance %", short: "Offer price perf %", category: "securityInfo", align: "right", fmt: "change", width: 90,
+    field: "f.ipo_price_perf", filter: { type: "Condition", operations: ["between"], defaultOperation: "between", targets: [["value"]] } },
+  { id: "Listing", title: "Primary listing", short: "Primary listing", category: "securityInfo", align: "left", fmt: "text", width: 120, field: "type", noColumn: true,
+    filter: { type: "CheckboxGroup", single: true, options: [["true", "Yes"]], clauses: () => [{ left: "type", operation: "in_range", right: PRIMARY_TYPES }] } },
   // Market data (regular hours)
   { id: "AverageVolume", title: "Average volume", short: "Avg vol", category: "marketData", align: "right", fmt: "volume", width: 90,
     params: [{ key: "interval", title: "Date Range", default: "Interval10D", options: [
@@ -487,6 +749,14 @@ export const COLUMNS: ColumnDef[] = [
     ] } },
   { id: "ChangeFromOpen", title: "Change from open %", short: "Chg from open %", category: "marketData", align: "right", fmt: "change", width: 90, params: RES_1D("change_from_open"),
     filter: { type: "Condition", operations: CHANGE_OPS, defaultOperation: "above", targets: [["value"]], presets: BANDS } },
+  { id: "ChangeFromOpenAbs", title: "Change from open", short: "Chg from open", category: "marketData", align: "right", fmt: "signedPrice", width: 90,
+    params: RES_1D("change_from_open_abs"), filter: { type: "Condition", operations: CHANGE_OPS, defaultOperation: "above",
+      targets: [["value", "ChangeAbs", "PostMarketChangeAbs", "PreMarketChangeAbs", "PreMarketChangeFromOpenAbs", "ChangeFromOpenAbs"]], presets: [
+        { operation: "below", target: "value", right: { value: 1 } },
+        { operation: "between", target: "value", right: { left: 1, right: 10 } },
+        { operation: "between", target: "value", right: { left: 10, right: 100 } },
+        { operation: "above", target: "value", right: { value: 100 } },
+      ] } },
   { id: "Gap", title: "Gap %", short: "Gap %", category: "marketData", align: "right", fmt: "change", width: 74, params: RES_1D("gap"),
     filter: { type: "Condition", operations: CHANGE_OPS, defaultOperation: "above", targets: [["value"]], presets: BANDS } },
   { id: "High", title: "High", short: "High", category: "marketData", align: "right", fmt: "price", width: 99,
@@ -495,6 +765,12 @@ export const COLUMNS: ColumnDef[] = [
   { id: "Low", title: "Low", short: "Low", category: "marketData", align: "right", fmt: "price", width: 99,
     params: TIMEBASED({ "1D": "low", "1M": "Low.1M", "3M": "Low.3M", "6M": "Low.6M", "52W": "price_52_week_low" }),
     filter: { type: "Condition", operations: ALL_OPS, defaultOperation: "aboveOrEqual", targets: PRICE_TARGETS("Low") } },
+  newExtreme("NewHighSimplified", "New high", "High"),
+  newExtreme("NewLowSimplified", "New low", "Low"),
+  // A filter only: did the ticker trade in the latest session that opened.
+  { id: "LastTradeTime", title: "Last trade time", short: "Last trade time", category: "marketData", align: "left", fmt: "text", width: 90, field: "active_symbol",
+    noColumn: true, filter: { type: "CheckboxGroup", single: true, options: [["true", "Yes"], ["false", "No"]],
+      clauses: ([v]) => [{ left: "active_symbol", operation: "equal", right: v === "true" ? 1 : 0 }] } },
   { id: "Open", title: "Open", short: "Open", category: "marketData", align: "right", fmt: "price", width: 99, params: RES_1D("open"),
     filter: { type: "Condition", operations: ALL_OPS, defaultOperation: "aboveOrEqual", targets: PRICE_TARGETS("Open"), presets: [
       { operation: "below", target: "value", right: { value: 10 } },
@@ -536,6 +812,16 @@ export const COLUMNS: ColumnDef[] = [
       { operation: "above", target: "value", right: { value: 1e7 } },
       { operation: "below", target: "value", right: { value: 1e6 } },
     ] } },
+  // The mean of each day's close × volume over the range, today included (the reference's value, though its title
+  // says the price times the average volume).
+  { id: "PriceAvgVolume", title: "Price × average volume", short: "Price × avg vol", category: "marketData", align: "right", fmt: "money", width: 99,
+    params: [{ key: "interval", title: "Date Range", default: "Interval10D", options: [
+      { value: "Interval10D", label: "10 days", short: "10D", field: "AvgValue.Traded_10d" },
+      { value: "Interval30D", label: "30 days", short: "30D", field: "AvgValue.Traded_30d" },
+      { value: "Interval60D", label: "60 days", short: "60D", field: "AvgValue.Traded_60d" },
+      { value: "Interval90D", label: "90 days", short: "90D", field: "AvgValue.Traded_90d" },
+    ] }],
+    filter: { type: "Condition", operations: ["above", "below", "between", "outside", "equal"], defaultOperation: "above", targets: [["value", "PriceAvgVolume"]] } },
   { id: "Volatility", title: "Volatility", short: "Volatility", category: "marketData", align: "right", fmt: "percent", width: 86,
     params: [{ key: "interval", title: "Date Range", default: "Interval1D", options: [
       { value: "Interval1D", label: "1 day", short: "1D", field: "Volatility.D" },
@@ -625,11 +911,14 @@ export const COLUMNS: ColumnDef[] = [
       { value: "14", label: "14", short: "14", field: "Mom_14" },
     ] },
     RES_1D_ONLY,
-  ]),
-  oscillator("AwesomeOscillator", "Awesome oscillator", "AO", [{ ...RES_1D_ONLY, options: [{ ...RES_1D_ONLY.options[0], field: "AO" }] }]),
+  ], SIGN_PRESETS),
+  oscillator("AwesomeOscillator", "Awesome oscillator", "AO", resOnly("AO"), SIGN_PRESETS),
   oscillator("CommodityChannelIndex", "Commodity channel index", "CCI", [
     { key: "length", title: "Length", default: "20", options: [{ value: "20", label: "20", short: "20", field: "CCI20" }] },
     RES_1D_ONLY,
+  ], [
+    { operation: "above", target: "value", right: { value: 100 }, ...d("Overbought") },
+    { operation: "below", target: "value", right: { value: -100 }, ...d("Oversold") },
   ]),
   {
     ...oscillator("Stochastic", "Stochastic", "Stoch", [
@@ -637,15 +926,169 @@ export const COLUMNS: ColumnDef[] = [
         { value: "Stochastic:14_1_3", label: "14,1,3", short: "14,1,3", field: "" },
         { value: "Stochastic:14_3_3", label: "14,3,3", short: "14,3,3", field: "" },
       ] },
-      { key: "plot", title: "Plot", default: "Stochastic:K", options: [
-        { value: "Stochastic:K", label: "%K", short: "%K", field: "" },
-        { value: "Stochastic:D", label: "%D", short: "%D", field: "" },
-      ] },
+      PLOT("Stochastic", [{ plot: "K", label: "%K" }, { plot: "D", label: "%D" }]),
       RES_1D_ONLY,
-    ]),
+    ], ZONE_PRESETS("Stochastic", "Stochastic:14_3_3", "K", "D")),
     // The reference scanner names: Stoch.K / Stoch.D for 14, 3, 3, with the inputs as a suffix otherwise.
     fieldOfParams: (p) => `Stoch.${p.plot === "Stochastic:D" ? "D" : "K"}${p.inputsGroup === "Stochastic:14_3_3" ? "" : "_14_1_3"}`,
   },
+  // The indicators of the reference Technicals filters, on the daily bars (deepentropy/gateway#57; the state's values
+  // at the close checked against the reference scanner's on 25/11/2026, every US symbol).
+  {
+    ...oscillator("Macd", "Moving average convergence divergence", "MACD", [INPUTS("Macd", "12_26"), PLOT("Macd", [{ plot: "Level", label: "Level" }, { plot: "Signal", label: "Signal" }]), RES_1D_ONLY], [
+      { operation: "above", target: "value", leftParams: { plot: "Macd:Level" }, right: { value: 0 }, ...d("Bullish momentum") },
+      { operation: "below", target: "value", leftParams: { plot: "Macd:Level" }, right: { value: 0 }, ...d("Bearish momentum") },
+    ]),
+    fieldOfParams: (p) => (p.plot === "Macd:Signal" ? "MACD.signal" : "MACD.macd"),
+  },
+  oscillator("AverageDirectionalIndex", "Average directional index", "ADX",
+    [LENGTHS([["9", "ADX_9"], ["14", "ADX"], ["20", "ADX_20"], ["50", "ADX_50"], ["100", "ADX_100"]], "14"), RES_1D_ONLY], [
+      { operation: "above", target: "value", right: { value: 60 }, ...d("Extremely strong trend") },
+      { operation: "above", target: "value", right: { value: 50 }, ...d("Very strong trend") },
+      { operation: "above", target: "value", right: { value: 40 }, ...d("Strong trend") },
+      { operation: "below", target: "value", right: { value: 20 }, ...d("Weak or no trend") },
+      { operation: "above", target: "DirectionalMovementIndex", leftParams: { length: "14" }, right: { column: DMI("Positive") }, ...d("Uptrend bias") },
+      { operation: "above", target: "DirectionalMovementIndex", leftParams: { length: "14" }, right: { column: DMI("Negative") }, ...d("Downtrend bias") },
+    ], ["DirectionalMovementIndex", "AverageDirectionalIndex"]),
+  {
+    ...oscillator("DirectionalMovementIndex", "Directional movement index", "DMI",
+      [LENGTHS([["14", ""]]), PLOT("DirectionalMovementIndex", [{ plot: "Positive", label: "Positive" }, { plot: "Negative", label: "Negative" }]), RES_1D_ONLY], [
+        { operation: "above", target: "DirectionalMovementIndex", leftParams: { plot: "DirectionalMovementIndex:Positive" }, right: { column: DMI("Negative") },
+          ...d("Bullish directional bias") },
+        { operation: "below", target: "DirectionalMovementIndex", leftParams: { plot: "DirectionalMovementIndex:Positive" }, right: { column: DMI("Negative") },
+          ...d("Bearish directional bias") },
+      ], ["AverageDirectionalIndex", "DirectionalMovementIndex"]),
+    fieldOfParams: (p) => (p.plot === "DirectionalMovementIndex:Negative" ? "ADX-DI" : "ADX+DI"),
+  },
+  {
+    ...oscillator("Aroon", "Aroon", "Aroon", [LENGTHS([["14", ""]]), PLOT("Aroon", [{ plot: "Up", label: "Up" }, { plot: "Down", label: "Down" }]), RES_1D_ONLY], [
+      ...(["Up", "Down"] as const).flatMap((side): Preset[] => {
+        const up = side === "Up";
+        const left = { plot: `Aroon:${side}` };
+        return [
+          { operation: "above", target: "Aroon", leftParams: left, right: { column: AROON(up ? "Down" : "Up") }, ...d(up ? "Bullish bias" : "Bearish bias") },
+          { operation: "equal", target: "value", leftParams: left, right: { value: 100 }, ...d(up ? "Local high" : "Local low") },
+          { operation: "above", target: "value", leftParams: left, right: { value: 50 }, ...d(up ? "Strong bullish momentum" : "Strong bearish momentum") },
+          { operation: "below", target: "value", leftParams: left, right: { value: 50 }, ...d(up ? "Weak bullish momentum" : "Weak bearish momentum") },
+          { operation: "below", target: "value", leftParams: left, right: { value: 10 }, ...d(up ? "Minimal bullish momentum" : "Minimal bearish momentum") },
+        ];
+      }),
+    ]),
+    fieldOfParams: (p) => (p.plot === "Aroon:Down" ? "Aroon.Down" : "Aroon.Up"),
+  },
+  {
+    ...priceLine("BollingerBands", "Bollinger Bands", "BB", [LENGTHS([["20", ""], ["50", ""]]), BANDS_PLOT("BollingerBands"), RES_1D_ONLY], LINE_PIVOT_TARGETS, [
+      { operation: "below", target: "Price", leftParams: { plot: "BollingerBands:Upper" }, right: { column: PRICE }, ...d("Upper band proximity") },
+      { operation: "belowPercent", offsetRangeId: "offset_range_0_5", target: "Price", leftParams: { plot: "BollingerBands:Upper" }, right: { column: PRICE },
+        ...d("Mild upper band proximity") },
+      { operation: "below", target: "Price", leftParams: { plot: "BollingerBands:Basis" }, right: { column: PRICE }, ...d("Bullish bias") },
+      { operation: "above", target: "Price", leftParams: { plot: "BollingerBands:Basis" }, right: { column: PRICE }, ...d("Bearish bias") },
+      { operation: "abovePercent", offsetRangeId: "offset_range_0_5", target: "Price", leftParams: { plot: "BollingerBands:Lower" }, right: { column: PRICE },
+        ...d("Lower band proximity") },
+      { operation: "above", target: "Price", leftParams: { plot: "BollingerBands:Lower" }, right: { column: PRICE }, ...d("Lower band overextension") },
+      { operation: "abovePercent", offsetRangeId: "offset_range_100", target: "BollingerBands", leftParams: { plot: "BollingerBands:Upper", length: "20" },
+        right: { column: BB_LOWER }, ...d("High volatility") },
+      { operation: "abovePercent", offsetRangeId: "offset_range_0_20", target: "BollingerBands", leftParams: { plot: "BollingerBands:Upper", length: "20" },
+        right: { column: BB_LOWER }, ...d("Low volatility") },
+    ]),
+    // The reference scanner names: BB.upper / BB.basis / BB.lower for 20 closes, "_50" after them for 50.
+    fieldOfParams: (p) => `BB.${bandKey(p.plot)}${p.length === "50" ? "_50" : ""}`,
+  },
+  oscillator("BBPower", "Bull bear power", "Bull/bear", [LENGTHS([["13", "BBPower"]]), RES_1D_ONLY], SIGN_PRESETS),
+  oscillator("ChaikinMoneyFlow", "Chaikin money flow", "CMF", [LENGTHS([["20", "ChaikinMoneyFlow"]]), RES_1D_ONLY], [
+    { operation: "above", target: "value", right: { value: 0.05 }, ...d("Strong bullish bias") },
+    { operation: "above", target: "value", right: { value: 0 }, ...d("Bullish bias") },
+    { operation: "below", target: "value", right: { value: 0 }, ...d("Bearish bias") },
+    { operation: "below", target: "value", right: { value: -0.05 }, ...d("Strong bearish bias") },
+  ]),
+  {
+    ...priceLine("DonchianChannels", "Donchian channels", "DC", [LENGTHS([["20", ""]]), BANDS_PLOT("DonchianChannels"), RES_1D_ONLY], LINE_TARGETS, [
+      { operation: "below", target: "High", leftParams: { plot: "DonchianChannels:Upper" }, right: { column: { id: "High", params: { timebased: "TimeResolution1D" } } },
+        ...d("Channel top proximity") },
+      { operation: "abovePercent", offsetRangeId: "offset_range_0_5", target: "Price", leftParams: { plot: "DonchianChannels:Upper" }, right: { column: PRICE },
+        ...d("Upper channel deviation") },
+      { operation: "belowPercent", offsetRangeId: "offset_range_0_5", target: "Price", leftParams: { plot: "DonchianChannels:Lower" }, right: { column: PRICE },
+        ...d("Lower band proximity") },
+      { operation: "above", target: "Low", leftParams: { plot: "DonchianChannels:Lower" }, right: { column: { id: "Low", params: { timebased: "TimeResolution1D" } } },
+        ...d("Channel bottom proximity") },
+    ]),
+    fieldOfParams: (p) => `DonchCh20.${{ "DonchianChannels:Basis": "Middle", "DonchianChannels:Lower": "Lower" }[p.plot] ?? "Upper"}`,
+  },
+  priceLine("HullMovingAverage", "Hull moving average", "Hull MA", [LENGTHS([["9", "HullMA9"], ["20", "HullMA20"], ["200", "HullMA200"]]), RES_1D_ONLY],
+    LINE_PIVOT_TARGETS, MA_PRESETS("HullMovingAverage").slice(0, 8)),
+  {
+    ...priceLine("IchimokuCloud", "Ichimoku cloud", "Ichimoku", [
+      { ...INPUTS("IchimokuCloud", "9_26_52_26"), options: [...INPUTS("IchimokuCloud", "9_26_52_26").options, ...INPUTS("IchimokuCloud", "20_60_120_30").options] },
+      PLOT("IchimokuCloud", [{ plot: "Base", label: "Base line" }, { plot: "Conversion", label: "Conversion line" }, { plot: "SpanA", label: "Leading span A" }, { plot: "SpanB", label: "Leading span B" }]),
+      RES_1D_ONLY,
+    ], LINE_TARGETS, [
+      { operation: "above", target: "IchimokuCloud", leftParams: { plot: "IchimokuCloud:SpanA" }, right: { column: SPAN_B }, ...d("Bullish cloud") },
+      { operation: "below", target: "Price", leftParams: { plot: "IchimokuCloud:SpanB" }, right: { column: PRICE }, ...d("Price above cloud") },
+      { operation: "below", target: "Price", leftParams: { plot: "IchimokuCloud:SpanA" }, right: { column: PRICE }, ...d("Price above lower cloud boundary") },
+      { operation: "above", target: "Price", leftParams: { plot: "IchimokuCloud:SpanA" }, right: { column: PRICE }, ...d("Price below upper cloud boundary") },
+      { operation: "above", target: "Price", leftParams: { plot: "IchimokuCloud:SpanB" }, right: { column: PRICE }, ...d("Price below cloud") },
+      { operation: "below", target: "IchimokuCloud", leftParams: { plot: "IchimokuCloud:SpanA" }, right: { column: SPAN_B }, ...d("Bearish cloud") },
+    ]),
+    // The reference scanner names: Ichimoku.BLine / CLine / Lead1 / Lead2, the inputs after them for 20, 60, 120, 30.
+    fieldOfParams: (p) =>
+      `Ichimoku.${{ "IchimokuCloud:Conversion": "CLine", "IchimokuCloud:SpanA": "Lead1", "IchimokuCloud:SpanB": "Lead2" }[p.plot] ?? "BLine"}${
+        p.inputsGroup === "IchimokuCloud:20_60_120_30" ? "_20_60_120_30" : ""}`,
+  },
+  {
+    ...priceLine("KeltnerChannels", "Keltner channels", "KC", [LENGTHS([["20", ""]]), BANDS_PLOT("KeltnerChannels"), RES_1D_ONLY], LINE_TARGETS, [
+      { operation: "below", target: "Price", leftParams: { plot: "KeltnerChannels:Upper" }, right: { column: PRICE }, ...d("Upper band proximity") },
+      { operation: "belowPercent", offsetRangeId: "offset_range_0_5", target: "Price", leftParams: { plot: "KeltnerChannels:Upper" }, right: { column: PRICE },
+        ...d("Mild upper band proximity") },
+      { operation: "abovePercent", offsetRangeId: "offset_range_0_5", target: "Price", leftParams: { plot: "KeltnerChannels:Upper" }, right: { column: PRICE },
+        ...d("Upper band deviation") },
+      { operation: "below", target: "Price", leftParams: { plot: "KeltnerChannels:Basis" }, right: { column: PRICE }, ...d("Bullish bias") },
+      { operation: "above", target: "Price", leftParams: { plot: "KeltnerChannels:Basis" }, right: { column: PRICE }, ...d("Bearish bias") },
+      { operation: "belowPercent", offsetRangeId: "offset_range_0_5", target: "Price", leftParams: { plot: "KeltnerChannels:Lower" }, right: { column: PRICE },
+        ...d("Lower band proximity") },
+      { operation: "abovePercent", offsetRangeId: "offset_range_0_5", target: "Price", leftParams: { plot: "KeltnerChannels:Lower" }, right: { column: PRICE },
+        ...d("Mild lower band overextension") },
+      { operation: "above", target: "Price", leftParams: { plot: "KeltnerChannels:Lower" }, right: { column: PRICE }, ...d("Lower band overextension") },
+    ]),
+    fieldOfParams: (p) => `KltChnl.${bandKey(p.plot)}`,
+  },
+  oscillator("MoneyFlow", "Money flow index", "MFI", [LENGTHS([["14", "MoneyFlow"]]), RES_1D_ONLY], [
+    { operation: "above", target: "value", right: { value: 90 }, ...d("Extremely overbought") },
+    { operation: "above", target: "value", right: { value: 80 }, ...d("Overbought") },
+    { operation: "above", target: "value", right: { value: 70 }, ...d("Slightly overbought") },
+    { operation: "below", target: "value", right: { value: 30 }, ...d("Slightly oversold") },
+    { operation: "below", target: "value", right: { value: 20 }, ...d("Oversold") },
+    { operation: "below", target: "value", right: { value: 10 }, ...d("Extremely oversold") },
+  ]),
+  pivot("PivotClassic", "Pivot points Classic", "Classic", "Classic"),
+  pivot("PivotFibonacci", "Pivot points Fibonacci", "Fibonacci", "Fibonacci"),
+  pivot("PivotWoodie", "Pivot points Woodie", "Woodie", "Woodie"),
+  pivot("PivotCamarilla", "Pivot points Camarilla", "Camarilla", "Camarilla"),
+  pivot("PivotDemark", "Pivot points DeMark", "DeM", "Demark"),
+  priceLine("Psar", "Parabolic SAR", "SAR", resOnly("P.SAR"), LINE_TARGETS, [
+    { operation: "below", target: "Price", right: { column: PRICE }, ...d("Uptrend") },
+    { operation: "belowPercent", offsetRangeId: "offset_range_0_5", target: "Price", right: { column: PRICE }, ...d("Strengthening uptrend") },
+    { operation: "above", target: "Price", right: { column: PRICE }, ...d("Downtrend") },
+    { operation: "abovePercent", offsetRangeId: "offset_range_0_5", target: "Price", right: { column: PRICE }, ...d("Strengthening downtrend") },
+  ]),
+  oscillator("RateOfChange", "Rate of change", "ROC", [LENGTHS([["9", "ROC"]]), RES_1D_ONLY], SIGN_PRESETS),
+  {
+    ...oscillator("StochasticRsi", "Stochastic RSI", "Stoch RSI", [INPUTS("StochasticRsi", "3_3_14_14"), PLOT("StochasticRsi", [{ plot: "Fast", label: "K" }, { plot: "Slow", label: "D" }]), RES_1D_ONLY],
+      ZONE_PRESETS("StochasticRsi", "StochasticRsi:3_3_14_14", "Fast", "Slow")),
+    fieldOfParams: (p) => (p.plot === "StochasticRsi:Slow" ? "Stoch.RSI.D" : "Stoch.RSI.K"),
+  },
+  oscillator("UltimateOscillator", "Ultimate oscillator", "UO", [INPUTS("UltimateOscillator", "7_14_28", "UO"), RES_1D_ONLY], [
+    { operation: "above", target: "value", right: { value: 80 }, ...d("Strong overbought") },
+    { operation: "above", target: "value", right: { value: 70 }, ...d("Overbought") },
+    { operation: "below", target: "value", right: { value: 30 }, ...d("Oversold") },
+    { operation: "below", target: "value", right: { value: 20 }, ...d("Strong oversold") },
+  ]),
+  priceLine("VolumeWeightedAveragePrice", "Volume-weighted average price", "VWAP", resOnly("VWAP"),
+    LINE_TARGETS, TREND_PRESETS),
+  priceLine("VolumeWeightedMovingAverage", "Volume-weighted moving average", "VWMA", [LENGTHS([["20", "VWMA"]]), RES_1D_ONLY], LINE_TARGETS, TREND_PRESETS),
+  oscillator("WilliamsPercentRange", "Williams percent range", "Williams %R", [LENGTHS([["14", "W.R"]]), RES_1D_ONLY], [
+    { operation: "above", target: "value", right: { value: -20 }, ...d("Overbought") },
+    { operation: "below", target: "value", right: { value: -80 }, ...d("Oversold") },
+  ]),
   // Valuation
   { id: "MarketCap", title: "Market capitalization", short: "Mkt cap", category: "valuation", align: "right", fmt: "money", width: 110, field: "market_cap_basic", financial: true,
     filter: { type: "Condition", operations: ["between"], defaultOperation: "between", targets: [["value"]], presets: [
@@ -673,6 +1116,7 @@ export const COLUMNS: ColumnDef[] = [
       { operation: "equal", target: "value", right: { value: 0 }, ...d("No dividend") },
     ] } },
   ...FUNDAMENTALS,
+  ...MORE_FUNDAMENTALS,
   // ETF: assets under management (shares outstanding x price).
   { id: "AssetsUnderManagement", title: "Assets under management", short: "AUM", category: "valuation", align: "right", fmt: "money", width: 110, field: "market_cap_basic", financial: true,
     filter: { type: "Condition", operations: ["between"], defaultOperation: "between", targets: [["value"]] } },
@@ -735,6 +1179,32 @@ export function columnForType(def: ColumnDef, type: ScreenerType): boolean {
   if (def.id === "Index" || def.id === "Sector" || def.id === "Industry" || def.id === "MarketCap") return false;
   return def.category === "marketData" || def.category === "technicals" || ETF_EXTRA.has(def.id);
 }
+
+/** The fields upstream computes from the US gateway's table alone (#415, #218): their filters are the USA market's,
+ *  not India's nor a plugin's (their tables have none of them), and a USA screen gets no empty filter of them
+ *  (REQ-UPS-019). The columns follow the data, as every column does. */
+const US_TABLE_ONLY = new Set([
+  "SymbolType", "TotalSharesOutstanding", "SharesFloat", "FloatShares", "Country", "IPOOfferDate", "IPODealAmount",
+  "IPOOfferPrice", "IPOOfferPricePerformance", "Listing", "ChangeFromOpenAbs", "NewHighSimplified",
+  "NewLowSimplified", "LastTradeTime", "PriceAvgVolume", "Macd", "AverageDirectionalIndex",
+  "DirectionalMovementIndex", "Aroon", "BollingerBands", "BBPower", "ChaikinMoneyFlow", "DonchianChannels",
+  "HullMovingAverage", "IchimokuCloud", "KeltnerChannels", "MoneyFlow", "PivotClassic", "PivotFibonacci",
+  "PivotWoodie", "PivotCamarilla", "PivotDemark", "Psar", "RateOfChange", "StochasticRsi", "UltimateOscillator",
+  "VolumeWeightedAveragePrice", "VolumeWeightedMovingAverage", "WilliamsPercentRange", "CashNEquivalents", "Goodwill",
+  "LTDebt", "STDebt", "ResearchNDevelopment", "TotalCurrentLiabilities", "NetIncomeFromContinuingOperations",
+  "NetRevenue", "NetRevenueAfterProvision", "EvToFreeCashFlow", "EvToGrossProfit", "PriceToNetWorkingCapital",
+  "EarningsYield", "FreeCashFlowGrowth", "GrossProfitGrowth", "NetIncomeGrowth", "TotalAssetsGrowth", "CapexGrowth",
+  "AltmanZScore", "CashRatio", "DebtToEbitda", "DebtToRevenueRatio", "EquityToAsset", "EBITDAMargin",
+  "EffectiveInterestRateOnDebt", "FixedAssetsTurnover", "FScore", "GrahamsNumber", "EbitdaPerEmployee",
+  "FreeCashFlowPerEmployee", "NetIncomePerEmployee", "OperatingIncomePerEmployee", "ResearchNDevelopmentPerEmployee",
+  "TotalAssetsPerEmployee", "TotalDebtPerEmployee", "ReturnOnCapitalEmployed", "DebtToAssets",
+  "ReturnOnTangibleEquity", "ReturnOnTangibleAssets", "ReturnOnTotalCapital", "AssetsTurnover", "InventoryTurnover",
+  "ReceivablesTurnover", "CashDividendCoverageRatio", "InterestCoverage", "NetDebtToEbitda", "EbitdaInterestCoverage",
+  "EbitdaLessCapexInterestCoverage", "TotalDebtToCapital", "BuybackYield", "SloanRatio", "SharesBuyback",
+  "SustainableGrowthRate", "ReturnOnCommonEquity", "ROEAdjustedToBook", "TobinsQ", "NCAVPS", "TangibleBookPerShare",
+  "WorkingCapitalPerShare", "CapExPerShare", "ZmijewskiScore", "DividendsPaid",
+]);
+for (const d of COLUMNS) if (US_TABLE_ONLY.has(d.id)) d.markets ??= ["US"];
 
 export const COLUMN_BY_ID: Record<string, ColumnDef> = Object.fromEntries(COLUMNS.map((c) => [c.id, c]));
 
@@ -838,9 +1308,9 @@ export function filterOptions(def: ColumnDef, market: FilterMarket): [value: str
 }
 
 /** The filter belongs to a market's own list of filters: shown there before its rows carry the field (the hub's
- *  India reference, REQ-SCREEN-MKT-007 to 010). */
+ *  India reference, REQ-SCREEN-MKT-007 to 010). The USA's US-only fields follow its table instead (REQ-UPS-019). */
 export function marketOwnFilter(def: ColumnDef, market: FilterMarket): boolean {
-  return !!def.marketFilter?.[market] || (def.markets?.length === 1 && def.markets[0] === market);
+  return !!def.marketFilter?.[market] || (market !== "US" && def.markets?.length === 1 && def.markets[0] === market);
 }
 
 /** A filter's value holds in a market: the market offers the filter with the same kind of choice, and each checked
@@ -857,7 +1327,8 @@ export function filterHolds(f: Filter, market: FilterMarket): boolean {
 
 /** A screen's filters fitted to a market: a filter whose value the market does not have is emptied (its kind of
  *  choice becomes the market's); `cleared` lists the ids of those that held a value. The filters only this market has
- *  (India's Segment and Instrument) are added, empty, after Index, when the screen lacks them (REQ-SCREEN-MKT-006). */
+ *  (India's Segment and Instrument) are added, empty, after Index, when the screen lacks them (REQ-SCREEN-MKT-006); the
+ *  USA's own fields are not (REQ-UPS-019: a USA screen would gain a hundred empty filters). */
 export function marketFilters(filters: Filter[], market: FilterMarket): { filters: Filter[]; cleared: string[] } {
   const cleared: string[] = [];
   const out = filters.map((f) => {
@@ -868,7 +1339,7 @@ export function marketFilters(filters: Filter[], market: FilterMarket): { filter
     return { ...e, id: f.id };
   });
   const have = new Set(out.map((f) => f.left.id));
-  const own = COLUMNS.filter((d) => d.markets?.length === 1 && d.markets[0] === market && !have.has(d.id))
+  const own = COLUMNS.filter((d) => market !== "US" && d.markets?.length === 1 && d.markets[0] === market && !have.has(d.id))
     .map((d) => emptyFilter({ id: d.id, params: {} }, market))
     .filter((f): f is Filter => f !== null);
   if (own.length) {

@@ -2,11 +2,16 @@
 # signs the zip with the release key (the catalog's packages must be signed) and prints the catalog entry.
 #
 #   ./build.ps1 [-MetaEditor "C:\Program Files\MetaTrader 5\MetaEditor64.exe"] [-Key ~/.tauri/opentrader-updater.key]
+#               [-Include "C:\Program Files\MetaTrader 5\MQL5"] [-NoSign]
 #
-# Out: plugins/mt5/dist/mt5-<version>.zip, .zip.sig and catalog-entry.json. MetaEditor runs on Windows only, so this runs locally, not in CI.
+# Out: plugins/mt5/dist/mt5-<version>.zip, .zip.sig and catalog-entry.json. MetaEditor runs on Windows only: the
+# Plugin MT5 workflow (.github/workflows/plugin-mt5.yml) runs this on a Windows runner with -Include (the MQL5 folder of
+# a portable terminal) and -NoSign (the workflow signs the zip and writes the catalog entry itself).
 param(
   [string]$MetaEditor = "C:\Program Files\MetaTrader 5\MetaEditor64.exe",
-  [string]$Key = "$HOME\.tauri\opentrader-updater.key"
+  [string]$Key = "$HOME\.tauri\opentrader-updater.key",
+  [string]$Include = "",
+  [switch]$NoSign
 )
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
@@ -18,10 +23,14 @@ Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 
 # MetaEditor finds <Trade/Trade.mqh> in a terminal's MQL5 folder.
-$terminal = Get-ChildItem "$env:APPDATA\MetaQuotes\Terminal" -Directory | Where-Object { Test-Path "$($_.FullName)\MQL5\Include\Trade\Trade.mqh" } | Select-Object -First 1
-if (-not $terminal) { throw "No MetaTrader 5 data folder with MQL5\Include found" }
+if (-not $Include) {
+  $terminal = Get-ChildItem "$env:APPDATA\MetaQuotes\Terminal" -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path "$($_.FullName)\MQL5\Include\Trade\Trade.mqh" } | Select-Object -First 1
+  if (-not $terminal) { throw "No MetaTrader 5 data folder with MQL5\Include found" }
+  $Include = "$($terminal.FullName)\MQL5"
+}
+if (-not (Test-Path "$Include\Include\Trade\Trade.mqh")) { throw "$Include has no Include\Trade\Trade.mqh" }
 $log = "$dist\compile.log"
-& $MetaEditor "/compile:$here\OpenTraderBridge.mq5" "/inc:$($terminal.FullName)\MQL5" "/log:$log" | Out-Null
+& $MetaEditor "/compile:$here\OpenTraderBridge.mq5" "/inc:$Include" "/log:$log" | Out-Null
 Start-Sleep -Seconds 1
 $result = (Get-Content $log -Encoding Unicode | Select-String "Result:").Line
 Write-Host $result
@@ -33,6 +42,10 @@ $zip = "$dist\mt5-$version.zip"
 Remove-Item -Force $zip, "$zip.sig" -ErrorAction SilentlyContinue
 Compress-Archive -Path "$stage\*" -DestinationPath $zip
 Remove-Item -Recurse -Force $stage
+if ($NoSign) {
+  Write-Host "Package: $zip"
+  exit 0
+}
 
 # The release key's password comes from the environment, as in the app's release workflow.
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -and (Test-Path "$Key.password")) {
@@ -47,7 +60,7 @@ $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 $entry = [ordered]@{
   id = $manifest.id; name = $manifest.name; version = $version; publisher = $manifest.publisher; description = $manifest.description
   provides = $manifest.provides; api = $manifest.api; platforms = $manifest.platforms; homepage = $manifest.homepage
-  url = "https://github.com/deepentropy/opentrader/releases/download/plugin-mt5-v$version/mt5-$version.zip"
+  url = "https://github.com/selvakumarEsra/opentrader/releases/download/plugin-mt5-v$version/mt5-$version.zip"
   sha256 = $sha; signature = (Get-Content "$zip.sig" -Raw).Trim()
 }
 $entry | ConvertTo-Json -Depth 4 | Out-File -Encoding utf8 "$dist\catalog-entry.json"

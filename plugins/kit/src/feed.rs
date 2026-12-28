@@ -3,6 +3,7 @@
  * stream of ticks; this answers the app (plugins/PROTOCOL.md, data plugins):
  *   data.search, data.symbolInfo   the instrument list (catalog.rs), kept on disk and loaded again daily
  *   data.bars                      the bar store, the broker asked only for the missing trading time (history.rs)
+ *   data.symbolInfoChanged         {} each time the instrument list is loaded: the app asks its symbols again
  *   data.subscribe                 the stream of the wanted symbols and the "Always record" ones; each tick a
  *                                  data.quote, each whole minute written to the store (live.rs)
  *   plugin.configure               the broker's credentials, the store (ClickHouse or the embedded SQLite file)
@@ -187,11 +188,16 @@ struct SubscribeParams {
 }
 
 impl<P: Provider> Feed<P> {
-    /// The instrument list, loaded now when there is none (first run) or it is a day old.
+    /// The instrument list, loaded now when there is none (first run) or it is a day old. Once loaded, the app is told
+    /// its symbols can be read (`data.symbolInfoChanged` `{}`, plugins/PROTOCOL.md "Unknown symbols"): those it asked
+    /// while the list was missing (the broker's login pending) are asked again, and a reloaded list's changes are seen.
     async fn fresh_list(&self) {
         let p = self.provider.clone();
         match self.catalog.keep_fresh(now(), || async move { p.instruments().await }).await {
-            Ok(true) => self.resubscribe(),
+            Ok(true) => {
+                self.resubscribe();
+                self.out.notify("data.symbolInfoChanged", json!({}));
+            }
             Ok(false) => {}
             Err(e) => println!("[warn] the instrument list could not be loaded: {e}"),
         }

@@ -12,9 +12,12 @@
  * converted by {@link LEGACY_PIL70I} instead of being discarded.
  */
 import {
+  FOOTPRINT_TABLE_ROWS,
+  LIGHT_FOOTPRINT_COLORS,
   LIGHT_PROJECTION_COLORS,
   PROJECTION_COLORS,
   STYLE_FORMS,
+  footprintTableRowId,
   TAB_FORMS,
   rowIdOf,
   styleTab,
@@ -23,6 +26,7 @@ import {
   type StyleGroup,
 } from '../../data/chart-properties';
 import * as kv from '../../data/kv';
+import type { FootprintStyle, FootprintTableRow, FootprintType } from '../chart/footprint';
 
 /** Editable value for one control, by kind. */
 export type CtrlValue =
@@ -109,6 +113,14 @@ function paintLight(d: Draft): void {
   setColor('canvas:Lines', 0, 'rgba(46, 46, 46, 0)');
   const proj = (c: string) =>
     c === PROJECTION_COLORS.up ? LIGHT_PROJECTION_COLORS.up : c === PROJECTION_COLORS.down ? LIGHT_PROJECTION_COLORS.down : c;
+  // Volume footprint backgrounds and point of control.
+  const fp = (id: string) => `${styleTab('volFootprint')}:${id}`;
+  const L = LIGHT_FOOTPRINT_COLORS;
+  const footprintLight: [string, string[]][] = [
+    ['Sell background gradient', L.sellGradient], ['Buy background gradient', L.buyGradient], ['Background gradient', L.totalGradient],
+    ['Sell background', [L.sell]], ['Buy background', [L.buy]], ['Background', [L.total]], ['POC', [L.poc]],
+  ];
+  for (const [id, list] of footprintLight) list.forEach((c, i) => setColor(fp(id), i, c));
   for (const [key, row] of Object.entries(d)) {
     if (!key.startsWith('style.') || !key.includes(':Projection ')) continue;
     for (const c of row.controls) {
@@ -263,14 +275,30 @@ function reviveCtrl(raw: unknown, def: CtrlValue): CtrlValue {
  *  buttons) are live with the reference factory values; earlier drafts stored
  *  them while they were inert, so they go back to the factory values. Rev 8
  *  (11/11/2026): Canvas → Watermark gained "Replay mode", on by default;
- *  earlier drafts stored the list without it. */
-export const SETTINGS_REV = 8;
+ *  earlier drafts stored the list without it. Rev 9 (16/12/2026): three rows
+ *  took a new label (Scales → weekday and left edge, Trading → draft order);
+ *  their stored values move to the new keys. */
+export const SETTINGS_REV = 9;
 /** The up colour drafts before rev 6 stored as the alert-line factory colour. */
 const UP_DEFAULT = '#089981';
 
+/** Rows that took a new label at rev 9, by the start of their former draft key. */
+const RELABELLED: [string, string][] = [
+  ['scales:Day of week', 'scales:Weekday on date labels'],
+  ['scales:Save chart left edge', 'scales:Keep the left edge of the chart when the interval changes'],
+  ['trading:Project order', 'trading:Draft order for market orders'],
+];
+
 function migrateValues(rows: Record<string, StoredRow>, rev: number): Record<string, StoredRow> {
-  if (rev >= 8) return rows;
+  if (rev >= 9) return rows;
   const out = { ...rows };
+  for (const key of Object.keys(out)) {
+    const to = RELABELLED.find(([from]) => key.startsWith(from))?.[1];
+    if (!to) continue;
+    out[to] = out[key];
+    delete out[key];
+  }
+  if (rev >= 8) return out;
   const wm = out['canvas:Watermark'];
   const wmList = wm && Array.isArray(wm.controls) ? asObj((wm.controls as unknown[])[0]) : undefined;
   if (wm && wmList && Array.isArray(wmList.on) && !wmList.on.includes('Replay mode')) {
@@ -342,9 +370,9 @@ function mergeRows(stored: Record<string, StoredRow>): Draft {
 const LEGACY_LAYOUT: Record<string, (string | null)[]> = {
   symbol: ['#', 'Color bars based on previous close', 'Body', 'Borders', 'Wick', '#', 'Adjust data for dividends', 'Precision', 'Timezone'],
   legend: ['#', 'Logo', 'Title', 'Chart values', 'Bar change values', 'Volume', 'Last day change values', '#', 'Titles', 'Inputs', 'Values', 'Background'],
-  scales: ['#', 'Currency and Unit', 'Scale modes (A and L)', 'Lock price to bar ratio', 'Scales placement', '#', 'No overlapping labels', 'Plus button', 'Countdown to bar close', 'Symbol', null, 'Previous day close', 'Indicators and financials', 'Pre/post/night market', 'High and low', 'Bid and ask', '#', 'Day of week on labels', 'Date format', 'Time hours format', 'Save chart left edge position when changing interval'],
+  scales: ['#', 'Currency and Unit', 'Scale modes (A and L)', 'Lock price to bar ratio', 'Scales placement', '#', 'No overlapping labels', 'Plus button', 'Countdown to bar close', 'Symbol', null, 'Previous day close', 'Indicators and financials', 'Pre/post/night market', 'High and low', 'Bid and ask', '#', 'Weekday on date labels', 'Date format', 'Time hours format', 'Keep the left edge of the chart when the interval changes'],
   canvas: ['#', 'Background', 'Vertical grid lines', 'Horizontal grid lines', 'Crosshair', 'Watermark', 'Symbol ticker', 'Interval', 'Symbol description', '#', 'Text', 'Lines', '#', 'Navigation', 'Pane', '#', 'Top', 'Bottom', 'Right'],
-  trading: ['#', 'Buy/sell buttons', 'One-click trading', 'Execution sound', null, 'Show only rejection notifications', '#', 'Positions and orders', 'Reverse position button', 'Project order for market orders', 'Profit and loss value', 'Positions', 'Brackets', 'Execution marks', 'Execution labels', 'Extended price lines across the entire chart width', 'Order and position alignment', 'Orders, executions, and positions in chart snapshots'],
+  trading: ['#', 'Buy/sell buttons', 'One-click trading', 'Execution sound', null, 'Show only rejection notifications', '#', 'Positions and orders', 'Reverse position button', 'Draft order for market orders', 'Profit and loss value', 'Positions', 'Brackets', 'Execution marks', 'Execution labels', 'Extended price lines across the entire chart width', 'Order and position alignment', 'Orders, executions, and positions in chart snapshots'],
   alerts: ['#', 'Alert lines', 'Only active alerts', '#', 'Automatically hide toasts'],
   events: ['#', 'Ideas', 'Dividends', 'Splits', 'Session breaks', 'Latest news', 'News notification'],
 };
@@ -569,8 +597,7 @@ export type SeriesStyles = {
     projCandles: { up: string; down: string };
     phantom: boolean;
   };
-  /** Footprint candles follow the Candles rows (no page of their own). */
-  volFootprint: CandleStyleS;
+  volFootprint: FootprintStyle;
   svp: SvpStyle;
 };
 export type SvpLine = LineSpec & { on: boolean; extend: boolean };
@@ -644,6 +671,47 @@ function seriesStylesFrom(d: Draft): SeriesStyles {
     rowsLayout: pick('svp', (r) => r.sel('Rows layout')) === 'Ticks Per Row' ? 'Ticks Per Row' : 'Number Of Rows',
     rows: pick('svp', (r) => r.num('Row size')),
   });
+  const footprintStyle = (): FootprintStyle => {
+    const g = 'volFootprint';
+    const r = R(g);
+    // A row the stored draft does not have yet (written before #426) takes its factory state.
+    const on = (id: string) => (d[keyOf(styleTab(g), id)] ? r.checked(id) : def(g).checked(id));
+    const list = (id: string, n: number) => Array.from({ length: n }, (_, i) => pick(g, (x) => x.color(id, i)));
+    const gradient = on('Apply gradient to background');
+    return {
+      ...candle(g),
+      tickData: on('Tick-based calculation'),
+      inputs: {
+        rowSize: pick(g, (x) => x.sel('Row size')) === 'Manual' ? 'Manual' : 'Auto',
+        atrLength: pick(g, (x) => x.num('ATR length')),
+        ticksPerRow: pick(g, (x) => x.num('Ticks per row')),
+        showVA: on('Value area'),
+        vaPercent: pick(g, (x) => x.num('Value area')),
+        imbalancePercent: pick(g, (x) => x.num('Imbalance')),
+        stacked: on('Stacked levels'),
+        stackedCount: pick(g, (x) => x.num('Stacked levels')),
+        ignoreZeros: on('Ignore zeros'),
+        minimalVolume: pick(g, (x) => x.num('Minimal volume')),
+        unfinishedAuction: on('Unfinished auction'),
+      },
+      display: pick(g, (x) => x.sel('Display')) === 'Profile' ? 'Profile' : 'Cluster',
+      type: (pick(g, (x) => x.sel('Type')) as FootprintType) ?? 'Buy and sell',
+      gradient,
+      sellBg: gradient ? list('Sell background gradient', 4) : list('Sell background', 1),
+      buyBg: gradient ? list('Buy background gradient', 4) : list('Buy background', 1),
+      totalBg: gradient ? list('Background gradient', 4) : list('Background', 1),
+      auctionHigh: pick(g, (x) => x.color('Unfinished auction', 0)),
+      auctionLow: pick(g, (x) => x.color('Unfinished auction', 1)),
+      poc: on('POC'),
+      pocColor: pick(g, (x) => x.color('POC')),
+      summary: on('Show summary info'),
+      summaryMode: pick(g, (x) => x.sel('Show summary info')) === 'Table' ? 'Table' : 'Info box',
+      tableRows: FOOTPRINT_TABLE_ROWS.filter((t) => on(footprintTableRowId(t.id))).map((t) => t.id as FootprintTableRow),
+      highlight: on('Highlighting'),
+      highlightBuy: pick(g, (x) => x.color('Highlighting', 0)),
+      highlightSell: pick(g, (x) => x.color('Highlighting', 1)),
+    };
+  };
   const hlc = R('hlcArea');
   const hilo = R('hilo');
   return {
@@ -700,7 +768,7 @@ function seriesStylesFrom(d: Draft): SeriesStyles {
       body: pair('range', 'Body'), border: pair('range', 'Borders'), wick: pair('range', 'Wick'), projCandles: pair('range', 'Projection candles'),
       phantom: R('range').checked('Phantom bars'),
     },
-    volFootprint: candle('candle'),
+    volFootprint: footprintStyle(),
     svp: svpStyle(),
   };
 }
@@ -825,6 +893,10 @@ export type ChartAppearance = {
   /** "" = automatic (label colour of the bar direction). */
   highLowColor?: string;
   highLowWidth?: number;
+  bidAskLabels?: boolean;
+  bidAskLines?: boolean;
+  bidColor?: string;
+  askColor?: string;
   watermarkColor?: string;
   watermarkTicker?: boolean;
   watermarkInterval?: boolean;
@@ -855,7 +927,7 @@ export type TradingAppearance = {
   /** Positions and orders on the chart. */
   positions: boolean;
   reverseButton: boolean;
-  /** Project order for market orders (a broker that projects them). */
+  /** Draft order for market orders (a broker that projects them). */
   projectMarket: boolean;
   /** P&L of the position / brackets on their chips (null = off). */
   plPositions: PlDisplay | null;
@@ -893,7 +965,7 @@ export function tradingAppearance(d: Draft | undefined): TradingAppearance {
     rejectionOnly: T.checked('Show only rejection notifications'),
     positions,
     reverseButton: positions && T.checked('Reverse position button'),
-    projectMarket: T.checked('Project order for market orders'),
+    projectMarket: T.checked('Draft order for market orders'),
     plPositions: pl && T.checked('Positions') ? PL_IDS[T.sel('Positions') ?? ''] ?? 'money' : null,
     plBrackets: pl && T.checked('Brackets') ? PL_IDS[T.sel('Brackets') ?? ''] ?? 'money' : null,
     executions: marks,
@@ -977,8 +1049,8 @@ export function appearanceFrom(d: Draft | undefined): ChartAppearance {
     legendIndBgOpacity: L.checked('Background') ? 100 - (bgTransparency ?? 50) : 0,
     dateFormat: Sc.sel('Date format'),
     timeFormat: Sc.sel('Time hours format'),
-    dayOfWeek: Sc.checked('Day of week on labels'),
-    saveLeftEdge: Sc.checked('Save chart left edge position when changing interval'),
+    dayOfWeek: Sc.checked('Weekday on date labels'),
+    saveLeftEdge: Sc.checked('Keep the left edge of the chart when the interval changes'),
     sessionBreaksVisible: E.checked('Session breaks'),
     sessionBreaksColor: sess?.color,
     sessionBreaksStyle: sess?.style,
@@ -1022,6 +1094,10 @@ export function appearanceFrom(d: Draft | undefined): ChartAppearance {
     highLowLines: Sc.member('High and low', 'Line'),
     highLowColor: hl?.color,
     highLowWidth: hl?.width,
+    bidAskLabels: Sc.member('Bid and ask', 'Value'),
+    bidAskLines: Sc.member('Bid and ask', 'Line'),
+    bidColor: Sc.color('Bid and ask', 1),
+    askColor: Sc.color('Bid and ask', 2),
     watermarkColor: C.color('Watermark', 1),
     watermarkTicker: C.member('Watermark', 'Ticker'),
     watermarkInterval: C.member('Watermark', 'Interval'),
@@ -1052,6 +1128,8 @@ export type ScaleMenuPatch = {
   prePostLine?: boolean;
   highLowLabels?: boolean;
   highLowLines?: boolean;
+  bidAskLabels?: boolean;
+  bidAskLines?: boolean;
   countdown?: boolean;
   indLastValue?: boolean;
   indNameLabel?: boolean;
@@ -1065,6 +1143,8 @@ export type ScaleMenuPatch = {
   sessionBreaks?: boolean;
   /** Alerts tab: "Alert lines". */
   alertLines?: boolean;
+  /** Volume footprint "Tick-based calculation" (the legend's footprint status switch). */
+  footprintTickData?: boolean;
 };
 
 /** Clone `d` (or the factory defaults) with the given scale-menu fields
@@ -1095,6 +1175,8 @@ export function patchDraftScales(d: Draft | undefined, p: ScaleMenuPatch): Draft
   setMember('Pre/post/night market', 'Line', p.prePostLine);
   setMember('High and low', 'Value', p.highLowLabels);
   setMember('High and low', 'Line', p.highLowLines);
+  setMember('Bid and ask', 'Value', p.bidAskLabels);
+  setMember('Bid and ask', 'Line', p.bidAskLines);
   setMember('Indicators and financials', 'Value', p.indLastValue);
   setMember('Indicators and financials', 'Name', p.indNameLabel);
   setChecked('Countdown to bar close', p.countdown);
@@ -1112,6 +1194,8 @@ export function patchDraftScales(d: Draft | undefined, p: ScaleMenuPatch): Draft
   if (sb && p.sessionBreaks !== undefined) sb.checked = p.sessionBreaks;
   const al = next[keyOf('alerts', 'Alert lines')];
   if (al && p.alertLines !== undefined) al.checked = p.alertLines;
+  const td = next[keyOf(styleTab('volFootprint'), 'Tick-based calculation')];
+  if (td && p.footprintTickData !== undefined) td.checked = p.footprintTickData;
   return next;
 }
 

@@ -24,10 +24,12 @@ import { TabContextMenu, type TabMenuAnchor } from "./TabContextMenu";
 import { linkColorHex, type LinkChannel, type LinkColor } from "./tab-linking";
 import { groupChannels } from "../../data/link-groups";
 import { activePaneOf, clampMoveIndex, companyTabLabel, isChartTab, tabTitle, tickerInitial, type TabChart } from "./tabs";
-import { tickerOf } from "../../data/symbol-name";
+import { shownTicker } from "../../data/symbol-name";
 import { DEFAULT_TAB_TITLE_PARTS, type TabTitlePartState } from "./tab-title";
 import { localNumber } from "../../i18n/format";
 import { shownScriptName } from "../oakscript/editor-state";
+import { SCREEN_META, type ScreenKind } from "../screens/screen-tab";
+import { NewTabMenu } from "./NewTabMenu";
 
 const PRICE_PARTS = new Set(["priceChangeIcon", "lastPrice", "priceChange"]);
 // In the marks of the interface language ("545,18", "+2,75%").
@@ -39,7 +41,11 @@ type Props = {
   activeId: string;
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
+  /** A new chart tab (the "+" menu's first row, Ctrl + T). */
   onNewTab: () => void;
+  /** The "+" menu's other kinds of tab. */
+  onNewLabTab: () => void;
+  onNewScreenTab: (kind: ScreenKind) => void;
   onReorder: (from: number, to: number) => void;
   onDuplicate: (id: string) => void;
   onCloseOthers: (id: string) => void;
@@ -103,6 +109,8 @@ export function TabPanel(props: Props) {
   let panel!: HTMLDivElement;
   const [drag, setDrag] = createSignal<DragState | null>(null);
   const [menu, setMenu] = createSignal<TabMenuAnchor | null>(null);
+  const [newTabMenu, setNewTabMenu] = createSignal(false);
+  let newTabButton!: HTMLButtonElement;
   const [panelWidth, setPanelWidth] = createSignal(0);
   let lastClicked = "";
 
@@ -306,6 +314,20 @@ export function TabPanel(props: Props) {
                     <Show when={tab.company}>
                       {(c) => <span class="tab-part tab-part-ticker" data-no-translate>{companyTabLabel(c())}</span>}
                     </Show>
+                    {/* A Script Lab tab (#444): its mark before the chart's title parts. */}
+                    <Show when={tab.lab}>
+                      <span class="tab-part tab-part-editor" aria-hidden="true"><Icon name="script-lab" size={18} /></span>
+                      <span class="tab-part tab-part-lab">Script Lab</span>
+                    </Show>
+                    {/* A screen tab (Scalping Desk, Themes): its mark and its name. */}
+                    <Show when={tab.screen}>
+                      {(screen) => (
+                        <>
+                          <span class="tab-part tab-part-editor" aria-hidden="true"><Icon name={SCREEN_META[screen().kind].icon} size={18} /></span>
+                          <span class="tab-part tab-part-lab">{SCREEN_META[screen().kind].title}</span>
+                        </>
+                      )}
+                    </Show>
                     <For each={!isChartTab(tab) ? [] : (props.titleParts ?? DEFAULT_TAB_TITLE_PARTS).filter((p) => p.visible)}>
                       {(part) => {
                         // Price parts come from the live quote store and stay
@@ -313,9 +335,9 @@ export function TabPanel(props: Props) {
                         // Logo / ticker / layout-name derive from the tab.
                         switch (part.id) {
                           case "symbolLogo":
-                            return <span class="empty-logo"><span class="empty-logo-symbol">{tickerInitial(tickerOf(activePaneOf(tab).symbol))}</span></span>;
+                            return <span class="empty-logo"><span class="empty-logo-symbol">{tickerInitial(shownTicker(activePaneOf(tab).symbol))}</span></span>;
                           case "ticker":
-                            return <span class="tab-part tab-part-ticker" data-no-translate>{tickerOf(activePaneOf(tab).symbol)}</span>;
+                            return <span class="tab-part tab-part-ticker" data-no-translate>{shownTicker(activePaneOf(tab).symbol)}</span>;
                           case "priceChangeIcon":
                             return (
                               <Show when={quote()}>
@@ -378,9 +400,25 @@ export function TabPanel(props: Props) {
           }}
         </For>
       </div>
-      <button class="create-new-tab-button" title="New tab" onClick={props.onNewTab}>
+      <button
+        ref={newTabButton}
+        class="create-new-tab-button"
+        classList={{ opened: newTabMenu() }}
+        title="New tab"
+        aria-haspopup="menu"
+        onClick={() => setNewTabMenu(!newTabMenu())}
+      >
         <Icon name="tab-new" size={14} />
       </button>
+      <Show when={newTabMenu()}>
+        <NewTabMenu
+          anchor={newTabButton}
+          onClose={() => setNewTabMenu(false)}
+          onNewTab={props.onNewTab}
+          onNewLabTab={props.onNewLabTab}
+          onNewScreenTab={props.onNewScreenTab}
+        />
+      </Show>
       <div class="draggable-area" data-tauri-drag-region />
 
       {/* Floating tear-off ghost while dragging below the header band. */}
@@ -395,7 +433,7 @@ export function TabPanel(props: Props) {
             }}
           >
             <span class="tab-detach-ghost-title">
-              <span class="empty-logo"><span class="empty-logo-symbol">{tickerInitial(tickerOf(activePaneOf(t()).symbol))}</span></span>
+              <span class="empty-logo"><span class="empty-logo-symbol">{tickerInitial(shownTicker(activePaneOf(t()).symbol))}</span></span>
               <span class="title">{tabTitle(t())}</span>
             </span>
           </div>

@@ -8,11 +8,13 @@
  * The pipeline calls `entry.calculate(bars, inputs, context)` synchronously, but user
  * code runs in the execution worker. The adapter closes the gap with a
  * stale-while-revalidate cache: calculate() returns the last worker result
- * immediately and, when the staleness key (bars tip + inputs) has moved,
+ * immediately and, when what the run depends on has moved (bars, inputs, chart, other symbols, other sources),
  * schedules an async worker run; a fresh result fires OAKSCRIPT_UPDATED_EVENT
  * and ChartView re-renders — now hitting the cache. Runs are serialized per
  * study instance on a chart (a newer request supersedes a queued one), so a
- * live-tick burst costs at most one in-flight run plus one queued. Each
+ * live-tick burst costs at most one in-flight run plus one queued, and a live
+ * update waits for the pause after the run before, as a library study's does
+ * (live-pace.ts, #448). Each
  * instance keeps its own result: two instances (or two charts) of a script
  * with different inputs or bars do not overwrite each other. The worker keeps
  * the run of each instance too (engine.update): a live update sends the
@@ -27,15 +29,19 @@
 import type { IndicatorRegistryEntry } from "lightweight-charts-indicators";
 import type { ChartContext, LogEntry } from "oakscriptjs/script";
 import * as scripts from "../../../data/oakscript-store";
-import { getOakEngine, OakEngineError } from "../../oakscript/engine";
+import { forgetOakRuns, getOakEngine, OakEngineError } from "../../oakscript/engine";
 import type { OakBar, OakCompiledMeta, OakSourceData, OakSymbolData } from "../../oakscript/engine-types";
 import { BUILTIN_SOURCES, externalSource } from "oakscriptjs";
 import type { StudyCalcContext } from "./indicator-layer";
-import { typeIdOf } from "./study-id";
+import { addRequests, chartContextKey, enterScope, noRequests, readRequests, seriesOf, type SymbolRequests } from "./symbol-requests";
 import { emitAppEvent, type AppEvents } from "../../../data/app-events";
 import { onPluginScriptsChanged } from "../../../data/plugin-scripts";
+import { USER_INDICATOR_PREFIX } from "./script-studies";
+import { barsSignature, resultChanged, valuesSignature } from "./study-signatures";
+import { isLiveUpdate, LivePacer, type LiveShape } from "./live-pace";
 
-export const USER_INDICATOR_PREFIX = "user:";
+export { scriptIdOfStudy, USER_INDICATOR_PREFIX } from "./script-studies";
+
 export const OAKSCRIPT_UPDATED_EVENT = "oakscript-script-updated" as const;
 
 export type OakScriptUpdatedDetail = AppEvents[typeof OAKSCRIPT_UPDATED_EVENT];
@@ -51,21 +57,12 @@ export function userIndicatorId(scriptId: string): string {
 /** Window event: open an OakScript in the editor panel ({ scriptId }). */
 export const OAKSCRIPT_OPEN_EVENT = "oakscript-open-script" as const;
 
-/** Script of a study on the chart (an OakScript indicator "user:<id>" or
- *  strategy "strategy:user:<id>", any instance), else null. */
-export function scriptIdOfStudy(studyId: string): string | null {
-  const id = typeIdOf(studyId);
-  if (id.startsWith(USER_INDICATOR_PREFIX)) return id.slice(USER_INDICATOR_PREFIX.length);
-  if (id.startsWith("strategy:" + USER_INDICATOR_PREFIX)) return id.slice(("strategy:" + USER_INDICATOR_PREFIX).length);
-  return null;
-}
-
 const EMPTY_RESULT = { metadata: { title: "", overlay: true }, plots: {} };
 /** What calculate() returns while the study waits for its first result (worker run, other symbols' bars): the chart
  *  shows the study as loading. */
 const PENDING_RESULT = { ...EMPTY_RESULT, pending: true };
 
-type QueuedRun = { bars: OakBar[]; inputs: Record<string, unknown>; chart: ChartContext | undefined; symbols: OakSymbolData | undefined; sources?: OakSourceData; key: string };
+type QueuedRun = { bars: OakBar[]; inputs: Record<string, unknown>; chart: ChartContext | undefined; symbols: OakSymbolData | undefined; sources?: OakSourceData; key: string; live: boolean };
 
 /** Run state of one study instance on one chart. */
 type Run = {
@@ -74,20 +71,25 @@ type Run = {
   result: unknown | null;
   /** The series `result` was calculated on (seriesOf). */
   resultSeries: string | null;
-  running: boolean;
-  queued: QueuedRun | null;
+  /** Runs one calculation at a time, live updates after their pause. */
+  pacer: LivePacer<QueuedRun>;
+  /** What the last calculation asked for was asked on (null: the next one is not a live update). */
+  shape: LiveShape | null;
   /** Bars of other symbols the script asked for (`request.security`): given with every run. */
-  requests: { symbol: string; timeframe: string }[];
+  requests: SymbolRequests;
   /** Message of the failed run for `key` (null = it did not fail). */
   error: string | null;
   /** Why the last run calculated every bar instead of the newest ones (null: it did not). */
   fullRunReason: string | null;
+  /** Its study or chart went while it calculated: dropped once it ends, unless the study is calculated again first
+   *  (releaseUserScriptRuns). */
+  released: boolean;
 };
 
 type Runtime = {
   entry: IndicatorRegistryEntry;
-  /** Worker generation this script was compiled in (-1 = not compiled); the
-   *  compile cache dies with the worker. */
+  /** Engine generation this script was compiled in (-1 = not compiled): the engine compiles it again on each of
+   *  its workers itself. */
   compiledGen: number;
   /** Runs by `${chartId}|${studyId}`. */
   runs: Map<string, Run>;
@@ -95,16 +97,13 @@ type Runtime = {
 
 const runtimes = new Map<string, Runtime>();
 
-/** Cheap change detector: history loads/prepends move length, live ticks move
- *  the tip's time/close, settings move the inputs. */
-function stalenessKey(bars: OakBar[], inputs: Record<string, unknown>): string {
-  const last = bars[bars.length - 1];
-  const first = bars[0];
-  return `${bars.length}:${first?.time}:${last?.time}:${last?.close}:${JSON.stringify(inputs)}`;
-}
-
 function dispatchUpdated(scriptId: string, structural: boolean): void {
   emitAppEvent(OAKSCRIPT_UPDATED_EVENT, { scriptId, structural });
+}
+
+/** The compiled meta moves the script's studies: to or from a pane of their own, or to another declared scale. */
+function movesStudy(entry: IndicatorRegistryEntry, meta: OakCompiledMeta): boolean {
+  return (entry.overlay ?? true) !== meta.overlay || (entry.metadata as { scale?: string } | undefined)?.scale !== meta.scale;
 }
 
 /** Mutate the shared entry object to the given compiled meta (or the stored
@@ -118,6 +117,8 @@ function applyMeta(entry: IndicatorRegistryEntry, name: string, meta: OakCompile
     title: meta?.title ?? name,
     shortTitle: meta?.shortTitle ?? name,
     overlay: meta?.overlay ?? true,
+    ...(meta?.scale ? { scale: meta.scale } : {}),
+    ...(meta?.scaleMargins ? { scaleMargins: meta.scaleMargins } : {}),
   };
   e.inputConfig = meta?.inputConfig ?? [];
   e.plotConfig = meta?.plotConfig ?? [];
@@ -134,26 +135,17 @@ function applyMeta(entry: IndicatorRegistryEntry, name: string, meta: OakCompile
   e.defaultInputs = meta?.defaultInputs ?? {};
   e.alertConditions = meta?.alertConditions;
   e.hasAlertFunction = meta?.hasAlertFunction;
+  e.usesVisibleRange = meta?.usesVisibleRange;
 }
 
-/** The series a script runs on: its chart's symbol, timeframe and session. */
-function seriesOf(chart: ChartContext | undefined): string {
-  return `${chart?.tickerid ?? ""}|${chart?.timeframe ?? ""}|${chart?.sessionType ?? ""}`;
-}
-
-async function runInWorker(
-  rt: Runtime,
-  run: Run,
-  runKey: string,
-  scriptId: string,
-  bars: OakBar[],
-  inputs: Record<string, unknown>,
-  chart: ChartContext | undefined,
-  symbols: OakSymbolData | undefined,
-  key: string,
-  sources?: OakSourceData,
-): Promise<void> {
+async function runInWorker(rt: Runtime, run: Run, runKey: string, scriptId: string, job: QueuedRun): Promise<void> {
+  const { bars, inputs, chart, symbols, key, sources } = job;
   const engine = getOakEngine();
+  const requests = run.requests.list;
+  // The first compile of the script may move its study to or from a pane of its own.
+  let structural = false;
+  // When the calculation started (the compile before it does not count in its pause).
+  let startedAt = performance.now();
   try {
     if (rt.compiledGen !== engine.generation) {
       const script = scripts.loadScript(scriptId);
@@ -161,13 +153,17 @@ async function runInWorker(
       const meta = await engine.compile(scriptId, script.source);
       rt.compiledGen = engine.generation;
       scripts.saveCompiledMeta(scriptId, meta);
+      structural = movesStudy(rt.entry, meta);
       applyMeta(rt.entry, script.name, meta);
     }
     // Daily and longer bars: put at the session open in the worker, as scripts read them; the result comes back on the
     // chart's times (the chart gives its own bars to user scripts).
     const restamp = /^\d*[DWM]$/i.test(chart?.timeframe ?? "");
+    startedAt = performance.now();
     const out = await engine.update(runKey, scriptId, bars, inputs, chart, symbols, sources, restamp);
     run.result = out.result;
+    // The changes may have come in place: a study reading this one sees another version.
+    resultChanged(run.result);
     run.resultSeries = seriesOf(chart);
     run.fullRunReason = out.fullRunReason;
     noteDrawingKinds(rt.entry, run.result);
@@ -177,10 +173,9 @@ async function runInWorker(
     const missing = err instanceof OakEngineError ? err.detail.missing : undefined;
     if (missing?.length) {
       // The script reads other symbols: ask the chart for them and run again once they are loaded.
-      for (const m of missing) {
-        if (!run.requests.some((r) => r.symbol === m.symbol && r.timeframe === m.timeframe)) run.requests.push(m);
-      }
+      addRequests(requests, missing);
       run.key = null;
+      run.shape = null;
       return;
     }
     // Cache the failure under this key too — otherwise every render would
@@ -190,15 +185,12 @@ async function runInWorker(
     run.error = err instanceof Error ? err.message : String(err);
     console.warn(`[oakscript] "${scriptId}" run failed:`, err instanceof Error ? err.message : err);
   } finally {
-    run.running = false;
-    const next = run.queued;
-    run.queued = null;
-    if (next && next.key !== run.key) {
-      run.running = true;
-      void runInWorker(rt, run, runKey, scriptId, next.bars, next.inputs, next.chart, next.symbols, next.key, next.sources);
-    } else {
-      dispatchUpdated(scriptId, false);
+    if (run.released && rt.runs.get(runKey) === run) {
+      rt.runs.delete(runKey);
+      forgetOakRuns([runKey]);
     }
+    // The result drawn meanwhile when the next calculation waits (or nothing waits).
+    if (!run.pacer.done(performance.now() - startedAt) || structural) dispatchUpdated(scriptId, structural);
   }
 }
 
@@ -220,52 +212,55 @@ function makeCalculate(scriptId: string): IndicatorRegistryEntry["calculate"] {
     const typedInputs = (inputs ?? {}) as Record<string, unknown>;
     // The chart context without the app's own fields and the accessors (functions do not cross to the worker: the
     // lower-timeframe bars and chart events accessors of the profile studies neither).
-    const { chartId, studyId, heikinAshi: _heikinAshi, bars: symbolBars, symbolInfo, ...withFns } = (ctx ?? {}) as Partial<StudyCalcContext>;
+    const { chartId, studyId, heikinAshi: _heikinAshi, bars: symbolBars, symbolInfo, events: symbolEvents, sourceVersion, ...withFns } = (ctx ?? {}) as Partial<StudyCalcContext>;
     const chart = Object.fromEntries(Object.entries(withFns).filter(([, v]) => typeof v !== "function")) as typeof withFns;
     const runKey = `${chartId ?? ""}|${studyId ?? ""}`;
     let run = rt.runs.get(runKey);
-    if (!run) rt.runs.set(runKey, (run = { key: null, result: null, resultSeries: null, running: false, queued: null, requests: [], error: null, fullRunReason: null }));
+    if (!run) {
+      const made: Run = { key: null, result: null, resultSeries: null, pacer: null as never, shape: null, requests: noRequests(), error: null, fullRunReason: null, released: false };
+      made.pacer = new LivePacer<QueuedRun>((job) => void runInWorker(rt, made, runKey, scriptId, job), () => made.key);
+      rt.runs.set(runKey, (run = made));
+    }
+    run.released = false;
     // The result before stays while a run calculates on the same series (a live update, more history); on another
     // series it would be drawn on bars it was not calculated on (#308): the study shows loading instead.
     const kept = run.resultSeries === seriesOf(chart) ? run.result : null;
     // Bars of the other symbols the script reads: read on every calculation (the chart loads them and keeps
     // them while a study reads them); one not loaded yet holds the run until it arrives.
-    let symbols: OakSymbolData | undefined;
-    let symbolsKey = "";
-    if (run.requests.length) {
-      symbols = { bars: {}, info: {} };
-      for (const r of run.requests) {
-        const b = symbolBars?.(r.symbol, r.timeframe);
-        if (b === undefined) return kept ?? PENDING_RESULT;
-        symbols.bars[`${r.symbol}|${r.timeframe}`] = b;
-        const info = symbolInfo?.(r.symbol);
-        if (info) symbols.info[r.symbol] = info;
-        const last = b[b.length - 1];
-        symbolsKey += `|${r.symbol}:${r.timeframe}:${b.length}:${b[0]?.time}:${last?.time}:${last?.close}:${last?.volume}`;
-      }
-    }
-    // Source inputs naming another source of the chart (study on study): its values, read now (the chart's
-    // resolver is set around this call) and sent with the run.
-    let sources: OakSourceData | undefined;
+    const inputsKey = JSON.stringify(typedInputs);
+    enterScope(run.requests, `${seriesOf(chart)}|${inputsKey}`);
+    const read = readRequests(run.requests.list, symbolBars, symbolInfo, symbolEvents);
+    if (!read) return kept ?? PENDING_RESULT;
+    const { symbols, key: symbolsKey } = read;
+    // Source inputs naming another source of the chart (study on study): another study by the version of its result,
+    // another source (a compared symbol) by its values. They are read (the chart's resolver is set around this call)
+    // only for a run.
+    const named: string[] = [];
     let sourcesKey = "";
     for (const v of Object.values(typedInputs)) {
-      if (typeof v !== "string" || BUILTIN_SOURCES.has(v)) continue;
-      const values = externalSource(v);
-      if (!values) continue;
-      const arr = Array.from(values);
-      (sources ??= {})[v] = arr;
-      sourcesKey += `|${v}:${arr.length}:${arr[arr.length - 1]}:${arr.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0)}`;
-    }
-    const key = `${stalenessKey(typedBars, typedInputs)}:${JSON.stringify(chart)}${symbolsKey}${sourcesKey}`;
-    if (run.key !== key) {
-      // Snapshot the array (ChartView mutates `raw` in place on live ticks).
-      const snapshot = typedBars.slice();
-      if (run.running) {
-        run.queued = { bars: snapshot, inputs: typedInputs, chart, symbols, sources, key };
-      } else {
-        run.running = true;
-        void runInWorker(rt, run, runKey, scriptId, snapshot, typedInputs, chart, symbols, key, sources);
+      if (typeof v !== "string" || BUILTIN_SOURCES.has(v) || named.includes(v)) continue;
+      const version = sourceVersion?.(v) ?? null;
+      if (version !== null) sourcesKey += `|${v}@${version}`;
+      else {
+        const values = externalSource(v);
+        if (!values) continue;
+        sourcesKey += `|${v}=${valuesSignature(values)}`;
       }
+      named.push(v);
+    }
+    const contextKey = chartContextKey(chart);
+    const key = `${barsSignature(typedBars)}|${inputsKey}|${contextKey}${symbolsKey}${sourcesKey}`;
+    if (run.key !== key && run.pacer.queued?.key !== key) {
+      let sources: OakSourceData | undefined;
+      for (const v of named) {
+        const values = externalSource(v);
+        if (values) (sources ??= {})[v] = Array.from(values);
+      }
+      const shape: LiveShape = { context: `${contextKey}|${inputsKey}`, n: typedBars.length, first: typedBars[0]?.time };
+      const live = isLiveUpdate(run.shape, shape);
+      run.shape = shape;
+      // Snapshot the array (ChartView mutates `raw` in place on live ticks).
+      run.pacer.request({ bars: typedBars.slice(), inputs: typedInputs, chart, symbols, sources, key, live });
     }
     // The run for these bars and inputs failed: the chart shows the error with the study.
     if (run.error !== null && run.key === key) throw new Error(run.error);
@@ -323,6 +318,28 @@ export function userScriptFullRunReason(scriptId: string): string | null {
   return null;
 }
 
+/** The chart `chartId` has only `studies` left (none: it is closed): the runs of the others are dropped with their
+ *  results. A chart in a hidden tab, or with its studies hidden, still has them. */
+export function releaseUserScriptRuns(chartId: string, studies: readonly string[] = []): void {
+  const kept = new Set(studies.map((id) => `${chartId}|${id}`));
+  const gone: string[] = [];
+  for (const rt of runtimes.values()) {
+    for (const [key, run] of rt.runs) {
+      if (!key.startsWith(`${chartId}|`) || kept.has(key)) continue;
+      run.pacer.cancel();
+      if (!run.pacer.running) {
+        rt.runs.delete(key);
+        gone.push(key);
+        continue;
+      }
+      // Kept until it ends: the study added again meanwhile waits for it (one calculation at a time per study).
+      Object.assign(run, { key: null, result: null, resultSeries: null, shape: null, error: null, fullRunReason: null, released: true });
+    }
+  }
+  // Their live-update state (the last results kept for the deltas) goes with them.
+  forgetOakRuns(gone);
+}
+
 /** Editor-side hook: a script was deleted — drop its cached runtime so the
  *  registry stops resolving `user:<scriptId>` (charts skip unknown ids). */
 export function dropUserScriptRuntime(scriptId: string): void {
@@ -333,7 +350,30 @@ export function dropUserScriptRuntime(scriptId: string): void {
 // charts showing it refresh their studies, window-events.ts).
 onPluginScriptsChanged((ids) => {
   for (const id of ids) runtimes.delete(id);
+  void compilePluginScripts(ids);
 });
+
+/** Compile the scripts a plugin sent: a stored script has the meta of its last compile, a plugin's has none yet, and
+ *  without its plots an alert or the screener cannot use a script that is on no chart. */
+async function compilePluginScripts(ids: Iterable<string>): Promise<void> {
+  for (const id of ids) {
+    const script = scripts.loadScript(id);
+    if (!script || script.meta) continue;
+    try {
+      const meta = await getOakEngine().compile(id, script.source);
+      // Sent again meanwhile: that one is compiled in its turn.
+      if (scripts.loadScript(id)?.source !== script.source) continue;
+      scripts.saveCompiledMeta(id, meta);
+      const rt = runtimes.get(id);
+      if (!rt) continue;
+      const structural = movesStudy(rt.entry, meta);
+      applyMeta(rt.entry, script.name, meta);
+      dispatchUpdated(id, structural);
+    } catch {
+      // Its run on a chart shows the error.
+    }
+  }
+}
 
 /** Editor-side hook: the panel compiled `scriptId` (after a save). Persists
  *  the fresh meta, invalidates the cached result and tells charts to redraw
@@ -342,13 +382,16 @@ export function notifyScriptCompiled(scriptId: string, meta: OakCompiledMeta): v
   scripts.saveCompiledMeta(scriptId, meta);
   const rt = runtimes.get(scriptId);
   if (!rt) return; // not on any chart — nothing to redraw
-  const structural = (rt.entry.overlay ?? true) !== meta.overlay;
+  const structural = movesStudy(rt.entry, meta);
   const script = scripts.loadScript(scriptId);
   applyMeta(rt.entry, script?.name ?? meta.title, meta);
-  rt.compiledGen = getOakEngine().generation; // same shared worker the panel compiled on
+  rt.compiledGen = getOakEngine().generation; // the engine the panel compiled on (it runs this source on every worker)
   for (const run of rt.runs.values()) {
     run.key = null; // force a fresh run on the next render
     run.result = null; // old plots may not match the new plotConfig
+    // At once, not after a live pause.
+    run.shape = null;
+    run.pacer.cancel();
   }
   dispatchUpdated(scriptId, structural);
 }

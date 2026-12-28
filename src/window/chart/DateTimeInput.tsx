@@ -25,12 +25,15 @@ import {
 } from "../bottom-bar/GoToDateDialog";
 import { TimeInput } from "../bottom-bar/TimeInput";
 import { timestamp } from "../../backtester/pine";
+import { serverNow } from "../../data/server-clock";
 
 type Props = {
   /** UNIX ms. */
   value: number;
   timeZone: string;
   onChange: (ms: number) => void;
+  /** The date field only (daily and longer bars): the time stays what it is. */
+  dateOnly?: boolean;
 };
 
 /** Wall date + minutes of a UNIX ms time in a time zone. */
@@ -100,15 +103,17 @@ export function DateTimeInput(props: Props) {
           <CalendarIcon />
         </span>
       </label>
-      <span class="ind3-time">
-        <TimeInput
-          value={hhmm(current().minutes)}
-          onChange={(v) => {
-            const [h, m] = v.split(":").map(Number);
-            if (Number.isFinite(h) && Number.isFinite(m)) commit(current().date, h * 60 + m);
-          }}
-        />
-      </span>
+      <Show when={!props.dateOnly}>
+        <span class="ind3-time">
+          <TimeInput
+            value={hhmm(current().minutes)}
+            onChange={(v) => {
+              const [h, m] = v.split(":").map(Number);
+              if (Number.isFinite(h) && Number.isFinite(m)) commit(current().date, h * 60 + m);
+            }}
+          />
+        </span>
+      </Show>
       <Show when={open()}>
         {(r) => (
           <Portal>
@@ -134,7 +139,7 @@ export function DateTimeInput(props: Props) {
                               role="cell"
                               aria-label={ariaDay(d)}
                               aria-colindex={dowMondayFirst(d) + 1}
-                              class={"goto-dialog-cal-day" + (ymd(d) === ymd(current().date) ? " is-accent" : "") + (ymd(d) === ymd(new Date()) ? " is-current" : "")}
+                              class={"goto-dialog-cal-day" + (ymd(d) === ymd(current().date) ? " is-accent" : "") + (ymd(d) === ymd(new Date(serverNow())) ? " is-current" : "")}
                               onClick={() => {
                                 commit(d, current().minutes);
                                 input.value = ymd(d);

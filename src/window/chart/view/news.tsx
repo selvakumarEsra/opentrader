@@ -3,11 +3,14 @@
  * as a lollipop on the last bar, and its card.
  */
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { iconNode } from "../inline-icon";
 import { NEWS_MAX_AGE_MS, NEWS_UPDATE_MS, formatAgo, formatNewsDate } from "../news-lollipop";
 import { getLatestNews, isSecondResolution, type NewsItem } from "../../../data/datafeed";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { type ChartCx } from "./context";
 import type { Accessor, JSX, Setter } from "solid-js";
+import { serverNow } from "../../../data/server-clock";
+import { paneSizeOf } from "../axis-width";
 
 /** What createNews adds to the chart context. */
 export interface NewsApi {
@@ -43,7 +46,7 @@ export function createNews(cx: ChartCx): NewsApi {
         .then((list) => {
           if (!alive) return;
           const it = list[0] ?? null;
-          const fresh = it && Date.now() - it.published < NEWS_MAX_AGE_MS ? it : null;
+          const fresh = it && serverNow() - it.published < NEWS_MAX_AGE_MS ? it : null;
           if (lastId !== undefined && fresh && fresh.id !== lastId) setNewsHasNew(true);
           lastId = fresh?.id ?? null;
           setNews(fresh);
@@ -84,7 +87,7 @@ export function createNews(cx: ChartCx): NewsApi {
     void cx.scaleGeom();
     void cx.mainPaneEpoch();
     const m = cx.mainPane();
-    const c = newsLollipop.center(cx.chart.paneSize(m).height);
+    const c = newsLollipop.center(paneSizeOf(cx.chart, m).height);
     if (!c) return null;
     const r = cx.paneRoot.getBoundingClientRect();
     const top = cx.paneBoxes().find((b) => b.index === m)?.top ?? 0;
@@ -108,10 +111,7 @@ export function createNews(cx: ChartCx): NewsApi {
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div class="ot-news-card-title">
-              <svg class="ot-news-card-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
-                <path fill="currentColor" d="M24.5 14A10.5 10.5 0 1 0 14 24.5V26a12 12 0 1 1 0-24 12 12 0 0 1 0 24v-1.5c5.8 0 10.5-4.7 10.5-10.5" />
-                <path fill="currentColor" d="m17.03 7.5 1.02.9-4.02 4.93h5.29l-8.35 7.17-1.02-.9 4.02-4.93H8.68z" />
-              </svg>
+              {iconNode("glyph-news-28", { class: "ot-news-card-icon", "aria-hidden": "true" })}
               <span class="ot-news-card-heading">Latest updates</span>
             </div>
             <div class="ot-news-card-main">
@@ -127,7 +127,7 @@ export function createNews(cx: ChartCx): NewsApi {
                 }}
               >
                 <div class="ot-news-item-header">
-                  <span><time title={formatNewsDate(news()!.published)}>{formatAgo(news()!.published, Date.now())}</time></span>
+                  <span><time title={formatNewsDate(news()!.published)}>{formatAgo(news()!.published, serverNow())}</time></span>
                   <span>{news()!.publisher}</span>
                 </div>
                 <div class="ot-news-item-title">{news()!.title}</div>

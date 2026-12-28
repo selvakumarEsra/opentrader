@@ -2,7 +2,7 @@
 //! and the engine that holds them.
 use crate::data::types::Candle;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Oldest time a replay goes back to.
 const REPLAY_MAX: f64 = 30.0 * 86_400.0;
@@ -369,9 +369,12 @@ pub(super) struct SeenBar {
 #[derive(Default)]
 pub struct Engine {
     pub(super) rules: HashMap<String, (EngineRule, RuleState)>,
+    /// The ids of every rule held since the start: their missed bars were
+    /// looked at.
+    pub(super) held: HashSet<String>,
     pub(super) grids: HashMap<String, EngineGrid>,
     pub(super) seen: HashMap<String, SeenBar>,
-    /// Time of each symbol's last sample, this run (saved for the next one).
+    /// Time of each symbol's last sample or replayed bar, this run.
     pub last: HashMap<String, f64>,
     /// The same map as the previous run left it; None on the very first run
     /// (nothing is replayed then).
@@ -384,16 +387,28 @@ impl Engine {
         Engine { previous, ..Engine::default() }
     }
 
+    /// Up to when each symbol's rules were evaluated, what the next run
+    /// replays from: this run's last sample or replayed bar, else what the
+    /// previous run left (a run without a quote of a symbol evaluated nothing).
+    pub fn evaluated(&self) -> HashMap<String, f64> {
+        let mut out = self.previous.clone().unwrap_or_default();
+        out.extend(self.last.iter().map(|(symbol, t)| (symbol.clone(), *t)));
+        out
+    }
+
     /// Replace the rules. A rule whose `sig` is unchanged keeps its memory.
-    /// Returns the replays to run for the rules seen for the first time.
+    /// Returns the replays to run for the rules seen for the first time; a
+    /// rule that changed (its drawing was moved) or comes back (its drawing
+    /// was deleted, then restored) starts again from its next sample: what it
+    /// reads now was not there when the past bars traded.
     pub fn set(&mut self, rules: Vec<EngineRule>, grids: Vec<EngineGrid>, now: f64) -> Vec<ReplayJob> {
         self.grids = grids.into_iter().map(|g| (g.key.clone(), g)).collect();
         let mut old = std::mem::take(&mut self.rules);
         let mut jobs: HashMap<String, ReplayJob> = HashMap::new();
         for rule in rules {
             let kept = old.remove(&rule.id).filter(|(r, _)| r.sig == rule.sig).map(|(_, st)| st);
-            let mut st = kept.clone().unwrap_or_default();
-            if kept.is_none() {
+            let mut st = kept.unwrap_or_default();
+            if self.held.insert(rule.id.clone()) {
                 if let Some(from) = self.replay_from(&rule, now) {
                     st.replaying = true;
                     let job = jobs.entry(rule.symbol.clone()).or_insert_with(|| ReplayJob { symbol: rule.symbol.clone(), from, rules: Vec::new() });
@@ -430,6 +445,13 @@ impl Engine {
             let (state, fired) = bars.map(|b| replay_rule(rule, grid.as_ref(), more, b, from)).unwrap_or_default();
             *st = state;
             fires.extend(fired);
+        }
+        // The bars read are evaluated: the next run goes on after them, even
+        // without a quote in this one.
+        let to = bars.unwrap_or_default().iter().map(|b| b.time).fold(job.from, f64::max);
+        if to > job.from {
+            let last = self.last.entry(job.symbol.clone()).or_insert(to);
+            *last = last.max(to);
         }
         fires
     }
@@ -847,11 +869,29 @@ mod tests {
                     let more: Vec<Option<EngineGrid>> = rule.and.iter().map(|c| grids.iter().find(|g| g.key == c.grid).cloned()).collect();
                     let (_, fires) = replay_rule(rule, grid, &more, &bars_of(&r["bars"]), r["from"].as_f64().unwrap());
                     check(name, i, fires, &step["fires"]);
+                } else if let Some(want) = step.get("evaluated") {
+                    let want: HashMap<String, f64> = serde_json::from_value(want.clone()).unwrap();
+                    assert_eq!(e.evaluated(), want, "{name}, step {i}");
                 } else {
                     panic!("{name}, step {i}: unknown step");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_position_closed_in_the_missed_bars_is_over() {
+        let position = rule("hits_level", "position", "only_once", &[100.0, 95.0, 110.0]);
+        let from = |bars: &[Candle]| {
+            let (st, fires) = replay_rule(&position, Some(&grid()), &[], bars, 0.0);
+            (st.done, fires.iter().map(|f| f.price).collect::<Vec<_>>())
+        };
+        // Its entry alone leaves it running, its stop ends it: the way back up fires nothing.
+        assert_eq!(from(&[bar(60.0, 102.0, 102.0, 99.0, 99.0)]), (false, vec![100.0]));
+        assert_eq!(
+            from(&[bar(60.0, 102.0, 102.0, 99.0, 99.0), bar(120.0, 99.0, 99.0, 94.0, 94.0), bar(180.0, 94.0, 111.0, 94.0, 111.0)]),
+            (true, vec![100.0, 95.0])
+        );
     }
 
     #[test]

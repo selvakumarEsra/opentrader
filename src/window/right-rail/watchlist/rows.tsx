@@ -6,11 +6,12 @@ import { For, Show } from "solid-js";
 import type { Group, Row } from "../../../data/watchlist";
 import { WL_ICONS } from "./ui";
 import { sectionId } from "../../../data/watchlist-store";
-import { flagOf } from "../../../data/symbol-flags";
-import { FlagMarker } from "./markers";
+import { FlagSpot } from "./flag-spot";
 import { NotesMark } from "../notes/SymbolNotes";
 import { emitAppEvent } from "../../../data/app-events";
 import { isUnknownSymbol } from "../../../data/unknown-symbols";
+import { closedListingOf } from "../../../data/symbol-name";
+import { ClosedBadge } from "../../../components/ClosedBadge";
 import { type WatchlistCx } from "./context";
 import type { JSX } from "solid-js";
 
@@ -62,11 +63,13 @@ export function createRows(cx: WatchlistCx): RowsApi {
       class="watchlist-group"
       classList={{
         renaming: renaming() === g.name,
+        "watchlist-group--sub": g.level === 2,
         highlighted: highlighted().has(sectionId(g.name)),
         selected: isSectionSelected(g.name) && renaming() !== g.name,
         dragging: isDragging(sectionId(g.name)),
         "drop-before": dropBefore(sectionId(g.name)),
         "drop-after": dropAfter(sectionId(g.name)),
+        "drop-into": cx.dropInto(sectionId(g.name)),
       }}
       role="row"
       data-item-id={sectionId(g.name)}
@@ -163,12 +166,14 @@ export function createRows(cx: WatchlistCx): RowsApi {
       onContextMenu={(e) => openContext(e, r, section)}
       onDragStart={(e) => onItemDragStart(e, r.ticker)}
     >
-      <Show when={flagOf(r.ticker)}>{(f) => <FlagMarker flag={f()} />}</Show>
+      <FlagSpot row={r} selectedRows={cx.selectedRows} toggleFlags={(rows) => cx.toggleFlags(rows)} />
       <div class="watchlist-cell watchlist-symbol">
         <Show when={settings().logo}>
-          <span class="ot-ticker-logo ot-ticker-logo--sm watchlist-logo" aria-hidden="true">{r.short.charAt(0)}</span>
+          <span class="ot-ticker-logo ot-ticker-logo--sm watchlist-logo" aria-hidden="true">{(r.name || r.short).charAt(0)}</span>
         </Show>
-        <span class="watchlist-ticker" data-no-translate>{primaryLabel(r)}</span>
+        {/* A named row shows its symbol (a basket's formula) on hover. */}
+        <span class="watchlist-ticker" title={r.name ? r.short : undefined} data-no-translate>{primaryLabel(r)}</span>
+        <Show when={closedListingOf(r.ticker)}>{(c) => <ClosedBadge last={c().last} class="watchlist-closed" />}</Show>
         <Show when={!isUnknownSymbol(r.ticker) && dotClass(r)}>
           {(c) => <span class={c() as string} aria-hidden="true" />}
         </Show>
@@ -224,20 +229,22 @@ export function createRows(cx: WatchlistCx): RowsApi {
         onContextMenu={(e) => openContext(e, r, section)}
         onDragStart={(e) => onItemDragStart(e, r.ticker)}
       >
-        <Show when={flagOf(r.ticker)}>{(f) => <FlagMarker flag={f()} />}</Show>
+        <FlagSpot row={r} selectedRows={cx.selectedRows} toggleFlags={(rows) => cx.toggleFlags(rows)} />
         <Show when={settings().logo}>
-          <span class="ot-ticker-logo ot-ticker-logo--md watchlist-logo" aria-hidden="true">{r.short.charAt(0)}</span>
+          <span class="ot-ticker-logo ot-ticker-logo--md watchlist-logo" aria-hidden="true">{(r.name || r.short).charAt(0)}</span>
         </Show>
         <div class="watchlist-tile-main">
           <div class="watchlist-tile-line">
-            <span class="watchlist-tile-ticker">{r.short}</span>
+            <span class="watchlist-tile-ticker" data-no-translate>{r.name || r.short}</span>
+            <Show when={closedListingOf(r.ticker)}>{(c) => <ClosedBadge last={c().last} class="watchlist-closed" />}</Show>
             <Show when={!isUnknownSymbol(r.ticker) && dotClass(r)}>
               {(c) => <span class={c() as string} aria-hidden="true" />}
             </Show>
             <span class="watchlist-tile-last">{lastForRow(r)}</span>
           </div>
           <div class="watchlist-tile-line watchlist-tile-line--sub">
-            <span class="watchlist-tile-name">{nameFor(r)}</span>
+            {/* A named row: its symbol (a basket's formula) under its name. */}
+            <span class="watchlist-tile-name" data-no-translate>{r.name ? r.short : nameFor(r)}</span>
             <span class={`watchlist-tile-change ${chg().tint ?? ""}`}>{chg().text}</span>
             <span class={`watchlist-tile-pct ${pct().tint ?? ""}`}>{pct().text}</span>
           </div>

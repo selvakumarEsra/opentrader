@@ -25,18 +25,19 @@
  * panel fills its tab or window: no resize, minimize, maximize or close, no profiler (as the reference's), the
  * status bar says whether its chart tab is still there ("Linked"), and "In-place" puts it back under the chart.
  */
-import { For, Show, Suspense, createEffect, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
+import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
 import oakPackage from "../../../node_modules/oakscriptjs/package.json";
-import { Icon } from "../../components/Icon";
-import { COMMUNITY_ENABLED } from "../../data/community/api";
-import { requestShare } from "../../data/community/share";
+import { Icon, IconSvg } from "../../components/Icon";
+import { COMMUNITY_ENABLED, api as communityApi } from "../../data/community/api";
+import { requestPostUpdate, requestShare } from "../../data/community/share";
+import { newerCode, skipUpdate, takeUpdate, type PostScriptUpdate } from "../../data/community/post-scripts";
+import { date as dayText } from "../../community-shared/dates";
 import { Tooltip } from "../../components/Tooltip";
 import * as kv from "../../data/kv";
 import * as scripts from "../../data/oakscript-store";
 import { getOakEngine, OakEngineError } from "./engine";
 import { OakScriptMenu } from "./OakScriptMenu";
 import {
-  dropUserScriptRuntime,
   notifyScriptCompiled,
   notifyScriptRenamed,
   OAKSCRIPT_OPEN_EVENT,
@@ -46,7 +47,6 @@ import {
 } from "../chart/indicators/user-scripts";
 import { saveFile } from "../../data/save-file";
 import {
-  dropUserStrategy,
   notifyUserStrategyCompiled,
   STRATEGY_UPDATED_EVENT,
   userStrategyFullRunReason,
@@ -54,22 +54,24 @@ import {
 } from "../chart/indicators/strategy-entries";
 import { typeIdOf } from "../chart/indicators/study-id";
 import { onAppEvent } from "../../data/app-events";
-import { showConfirm, showRename } from "../../components/Dialogs";
+import { confirmDelete, showConfirm, showRename } from "../../components/Dialogs";
 import { builtinName, builtinScriptId, builtinTypeOf, loadBuiltinSource } from "./builtin-sources";
 import { isPluginScriptId, isPluginStrategy, onPluginScriptsChanged, pluginScript } from "../../data/plugin-scripts";
 import { setOpenedScript, setShownScriptName } from "./editor-state";
 import type { DetachMode } from "./detached-editor";
 import { isTauri } from "../shell/window-bridge";
+import { chartsShowingScript } from "../shell/tabs";
 import { setShortcutsOpen } from "../shell/app-dialogs";
 import { releaseNotesNew } from "./help-links";
 import { BuiltinScriptDialog } from "./BuiltinScriptDialog";
+import { OpenScriptDialog } from "./OpenScriptDialog";
 import { OakScriptMoreMenu } from "./OakScriptMoreMenu";
 import { EditorSettingsDialog } from "./EditorSettingsDialog";
 import { openScriptLogs } from "./logs/script-logs";
 import type { OakProfile } from "./engine-types";
 import type { OakCalculation } from "./engine";
 import { closeWarning, isHeavy, limitSeconds, wasClosed } from "./heavy-script";
-import { translate, translateAs, translateWith } from "../../i18n/translator";
+import { translate, translateAs, translatePlural, translateWith } from "../../i18n/translator";
 
 // Monaco (and the oakscriptjs typings) stay in this lazy chunk — nothing
 // editor-sized loads until the drawer first opens.
@@ -101,8 +103,9 @@ type Props = {
   /** Add a study (a new instance) to the focused chart: "Add to chart" of a built-in. */
   onAddIndicator: (id: string) => void;
   onClose: () => void;
-  /** Where the editor is: under the chart (default), in a tab, or in a window of its own. */
-  placement?: "in-place" | DetachMode;
+  /** Where the editor is: under the chart (default), in a tab, in a window of its own, or beside the chart of a Script
+   *  Lab tab (#444: it fills its side, its chart is in this window). */
+  placement?: "in-place" | "lab" | DetachMode;
   /** Out of its chart: its chart tab is still there. */
   linked?: boolean;
   /** More menu "Open editor": New window / New tab (under the chart), In-place (out of it). */
@@ -110,15 +113,18 @@ type Props = {
   /** More menu "Logs" (default: this window's logs panel). */
   onLogs?: (scriptId: string) => void;
   /** What the script runtime of the chart window must know (an editor window of its own). */
-  onScriptChange?: (change: { kind: "compiled"; scriptId: string; source: string } | { kind: "deleted" | "renamed"; scriptId: string }) => void;
+  onScriptChange?: (change: { kind: "compiled"; scriptId: string; source: string } | { kind: "renamed"; scriptId: string }) => void;
 };
 
 export function OakScriptPanel(props: Props) {
-  const detached = () => (props.placement ?? "in-place") !== "in-place";
+  /** Out of this window's chart tab: no profiler, linked to its chart. */
+  const detached = () => props.placement === "window" || props.placement === "tab";
+  /** Not the drawer under the chart: it fills its place, no resizer, minimize, maximize or close. */
+  const fills = () => (props.placement ?? "in-place") !== "in-place";
   const [height, setHeight] = createSignal<number>(loadHeight());
   const [minimizedUnder, setMinimized] = createSignal(kv.getItem(MINIMIZED_KEY) === "1");
   // Minimized is the drawer's: out of its chart the editor is never minimized.
-  const minimized = () => !detached() && minimizedUnder();
+  const minimized = () => !fills() && minimizedUnder();
   // Maximized fills the chart-pane column; not persisted (restores docked).
   const [maximized, setMaximized] = createSignal(false);
   const [cursor, setCursor] = createSignal<{ line: number; col: number } | null>(null);
@@ -136,10 +142,11 @@ export function OakScriptPanel(props: Props) {
   let nameBtn!: HTMLButtonElement;
   const [renaming, setRenaming] = createSignal(false);
   const [builtinDialog, setBuiltinDialog] = createSignal(false);
+  const [openDialog, setOpenDialog] = createSignal(false);
   const [moreOpen, setMoreOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   let moreBtn!: HTMLButtonElement;
-  let editorApi: { commandPalette: () => void } | undefined;
+  let editorApi: { commandPalette: () => void; flush: () => void } | undefined;
   let importInputRef: HTMLInputElement | undefined;
 
   /** A stored script to hold while a built-in is current (the current id stays the built-in's); none stored: an
@@ -364,7 +371,8 @@ export function OakScriptPanel(props: Props) {
       // Persist the compiled shape and redraw the study on any chart using it.
       notifyScriptCompiled(scriptId, meta);
       notifyUserStrategyCompiled(scriptId, meta);
-      props.onScriptChange?.({ kind: "compiled", scriptId, source });
+      // Not a source overtaken by a newer one: the chart window would run it.
+      if (engine.runsSource(scriptId, source)) props.onScriptChange?.({ kind: "compiled", scriptId, source });
       if (scriptId === currentScript().id) setIsStrategy(!!meta.strategy);
       log("info", translateWith("\"{0}\" compiled.", name));
     } catch (err) {
@@ -394,9 +402,11 @@ export function OakScriptPanel(props: Props) {
   // Opening a script (including the initial one) logs + compiles it. When the
   // editor opens on a built-in, the held stored script is not "opened".
   let holding = !!startBuiltin;
+  // On the id itself: a rename or save gives the same script as a new object, which is not an opening.
+  const currentId = createMemo(() => currentScript().id);
   createEffect(
     on(
-      () => currentScript().id,
+      currentId,
       (id) => {
         if (holding) {
           holding = false;
@@ -463,14 +473,70 @@ export function OakScriptPanel(props: Props) {
     setCurrentScript(s);
   }
 
-  /** A new Community post in Technical Analysis holding the script's code (and the chart it runs on). */
+  /** What the editor shows with its latest text: the pending autosave written first (the held script object keeps
+   *  the text it was opened with). */
+  function shownNow(): { name: string; source: string } {
+    const b = builtin();
+    if (b) return b;
+    editorApi?.flush();
+    return scripts.loadScript(currentScript().id) ?? currentScript();
+  }
+
+  /** A new Community post in Technical Analysis holding the script's code (and the chart it runs on); once posted,
+   *  the script can update it ("Update post on Community"). */
   function shareScript(): void {
-    const s = builtin() ?? currentScript();
-    requestShare({ to: "c:general", attach: true, title: s.name, body: "```js\n" + s.source.trim() + "\n```\n" });
+    const s = shownNow();
+    requestShare({ to: "c:general", attach: true, title: s.name, body: "```js\n" + s.source.trim() + "\n```\n", script: builtin() ? undefined : currentScript().id });
+  }
+
+  /** The post the script was shared in (or opened from, its own post) takes its new code: the post opens in the
+   *  Community panel's editor to review and save. */
+  function updatePost(): void {
+    shownNow();
+    const s = scripts.loadScript(currentScript().id);
+    if (s?.post?.own) requestPostUpdate(s.post.id, s.id);
+  }
+  const ownPost = () => (!builtin() && scripts.loadScript(currentScript().id)?.post?.own) || false;
+
+  // A reader's script opened from a Community post: the post's newer code, when its author changed it since.
+  const [postUpdate, setPostUpdate] = createSignal<{ scriptId: string; update: PostScriptUpdate } | null>(null);
+  createEffect(
+    on(
+      () => (builtin() ? null : currentScript().id),
+      (id) => {
+        setPostUpdate(null);
+        const link = id ? scripts.loadScript(id)?.post : undefined;
+        if (!id || !link || link.own || !COMMUNITY_ENABLED) return;
+        void communityApi.post(link.id).then(
+          ({ post }) => {
+            const s = scripts.loadScript(id);
+            const update = s && !builtin() && currentScript().id === id ? newerCode(s, post) : null;
+            if (update) setPostUpdate({ scriptId: id, update });
+          },
+          () => {}, // offline, or the post is gone: the script stays as it is
+        );
+      },
+    ),
+  );
+  function takePostUpdate(): void {
+    const u = postUpdate();
+    if (!u) return;
+    setPostUpdate(null);
+    editorApi?.flush();
+    takeUpdate(u.scriptId, u.update);
+    log("info", translate("The code from the post is in the editor. Undo (Ctrl+Z) brings your version back."));
+    const s = scripts.loadScript(u.scriptId);
+    if (s) void compileScript(s.id, s.source);
+  }
+  function skipPostUpdate(): void {
+    const u = postUpdate();
+    if (!u) return;
+    setPostUpdate(null);
+    skipUpdate(u.scriptId, u.update.version);
   }
 
   function exportScript(): void {
-    const s = builtin() ?? currentScript();
+    const s = shownNow();
     void saveFile(`${s.name.replace(/[\\/:*?"<>|]/g, "_")}.js`, s.source, "text/javascript");
   }
 
@@ -483,31 +549,66 @@ export function OakScriptPanel(props: Props) {
     });
   }
 
+  /** Open script… pick: the stored script, made the current one. */
+  function openFromList(id: string): void {
+    setOpenDialog(false);
+    openScript(id);
+    setMinimized(false);
+  }
+
+  /** Script menu "Delete script": the current one (a built-in cannot be deleted). */
   function deleteScript(): void {
-    if (builtin()) return; // a built-in cannot be deleted
+    if (builtin()) return;
+    const { id, name } = currentScript();
+    askDeleteScript(id, name);
+  }
+
+  /** Asks first (reference rule): the source cannot be had back. */
+  function askDeleteScript(id: string, name: string): void {
+    const charts = chartsShowingScript(id);
+    confirmDelete({
+      title: "Delete script?",
+      text: charts
+        ? translatePlural(
+            charts,
+            {
+              one: "\"{1}\" will be deleted with its source code, and removed from {0} chart. This cannot be undone.",
+              other: "\"{1}\" will be deleted with its source code, and removed from {0} charts. This cannot be undone.",
+            },
+            charts,
+            name,
+          )
+        : translateWith("\"{0}\" will be deleted with its source code. This cannot be undone.", name),
+      // The charts drop its studies on the store's notice (editor-placements).
+      onConfirm: () => scripts.deleteScript(id),
+    });
+  }
+  // The script the editor holds was deleted (here or in another window): the next stored one, or a fresh template.
+  const offDeleted = scripts.onScriptDeleted((id) => {
     const s = currentScript();
-    for (const uid of chartIdsOf(s.id)) {
-      if (props.indicators.some((x) => typeIdOf(x) === uid)) props.onToggleIndicator(uid); // pull it off the chart
-    }
-    dropUserScriptRuntime(s.id);
-    dropUserStrategy(s.id);
-    scripts.deleteScript(s.id);
-    props.onScriptChange?.({ kind: "deleted", scriptId: s.id });
+    if (s.id !== id) return;
     log("info", translateWith("\"{0}\" deleted.", s.name));
-    // Fall back to the next stored script, or a fresh template.
-    const next = scripts.listScripts()[0];
+    // Behind a built-in: the script to come back to, the built-in stays shown.
+    if (builtin()) {
+      const shown = scripts.currentScriptId();
+      setCurrentScript(scripts.ensureCurrentScript());
+      if (shown) scripts.setCurrentScriptId(shown);
+      return;
+    }
+    const next = scripts.listScripts().find((m) => scripts.loadScript(m.id));
     if (next) openScript(next.id);
     else {
       const fresh = scripts.ensureCurrentScript();
       setCurrentScript(fresh);
       setIsStrategy(!!fresh.meta?.strategy);
     }
-  }
+  });
+  onCleanup(offDeleted);
 
-  // Pin the console to its newest entry.
+  // Pin the console to its newest entry, also when it opens (its list is made again, at the top).
   createEffect(() => {
     logs();
-    if (consoleRef) consoleRef.scrollTop = consoleRef.scrollHeight;
+    if (consoleOpen() && consoleRef) consoleRef.scrollTop = consoleRef.scrollHeight;
   });
 
   createEffect(() => {
@@ -538,7 +639,7 @@ export function OakScriptPanel(props: Props) {
   }
 
   const styleHeight = () => {
-    if (maximized() || detached()) return "100%";
+    if (maximized() || fills()) return "100%";
     if (minimized()) return "auto"; // header only
     return `${height()}px`;
   };
@@ -546,11 +647,11 @@ export function OakScriptPanel(props: Props) {
   return (
     <section
       ref={rootRef}
-      class={detached() ? "oak-panel oak-panel--detached" : "oak-panel"}
+      class={fills() ? "oak-panel oak-panel--detached" : "oak-panel"}
       style={{ height: styleHeight() }}
       aria-label="OakScript Editor"
     >
-      <Show when={!minimized() && !maximized() && !detached()}>
+      <Show when={!minimized() && !maximized() && !fills()}>
         <div
           class="oak-panel__resizer"
           onMouseDown={beginResize}
@@ -588,9 +689,7 @@ export function OakScriptPanel(props: Props) {
                 <Icon name="oak-editor-logo" size={18} />
               </span>
               <span class="oak-panel__title">{shownName()}</span>
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                <path d="M2.5 7.5 6 4l3.5 3.5" stroke="currentColor" stroke-width="1.2" />
-              </svg>
+              <IconSvg name="ui-caret-up-12" />
             </button>
           </Show>
           <Show when={menuOpen()}>
@@ -605,9 +704,11 @@ export function OakScriptPanel(props: Props) {
               onSelect={openScript}
               onCopy={copyScript}
               onShare={COMMUNITY_ENABLED ? shareScript : undefined}
+              onUpdatePost={COMMUNITY_ENABLED && ownPost() ? updatePost : undefined}
               onRename={() => setRenaming(true)}
               onCreateNew={createNewScript}
               onBuiltin={() => setBuiltinDialog(true)}
+              onOpen={() => setOpenDialog(true)}
               onExport={exportScript}
               onImport={() => importInputRef?.click()}
               onDelete={deleteScript}
@@ -664,7 +765,11 @@ export function OakScriptPanel(props: Props) {
                       ? ["window", "tab"]
                       : ["tab"]
               }
-              onOpenEditor={(where) => props.onOpenEditor?.(where)}
+              onOpenEditor={(where) => {
+                // The editor opened there starts from the text shown here.
+                editorApi?.flush();
+                props.onOpenEditor?.(where);
+              }}
               onEditorSettings={() => setSettingsOpen(true)}
               onProfiler={toggleProfiler}
               onLogs={() => (props.onLogs ? props.onLogs(currentScript().id) : openScriptLogs({ scriptId: currentScript().id }))}
@@ -679,7 +784,7 @@ export function OakScriptPanel(props: Props) {
           <Show when={settingsOpen()}>
             <EditorSettingsDialog onClose={() => setSettingsOpen(false)} />
           </Show>
-          <Show when={!detached()}>
+          <Show when={!fills()}>
           <Tooltip text={minimized() ? "Restore" : "Minimize"} side="top">
             <button
               type="button"
@@ -690,13 +795,7 @@ export function OakScriptPanel(props: Props) {
                 setMinimized((m) => !m);
               }}
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d={minimized() ? "M4 9.5 8 5.5l4 4" : "M4 6.5l4 4 4-4"}
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                />
-              </svg>
+              <IconSvg name={minimized() ? "ui-caret-up-16-s" : "ui-caret-down-16-s"} />
             </button>
           </Tooltip>
           <Tooltip text={maximized() ? "Restore" : "Maximize"} side="top">
@@ -709,14 +808,7 @@ export function OakScriptPanel(props: Props) {
                 setMaximized((m) => !m);
               }}
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <Show
-                  when={maximized()}
-                  fallback={<rect x="3.5" y="3.5" width="9" height="9" stroke="currentColor" stroke-width="1.2" />}
-                >
-                  <path d="M5.5 3.5h7v7M3.5 5.5h7v7h-7z" stroke="currentColor" stroke-width="1.2" />
-                </Show>
-              </svg>
+              <IconSvg name={maximized() ? "ui-win-restore-16" : "ui-win-maximize-16"} />
             </button>
           </Tooltip>
           <Tooltip text={translateAs("Close", "action")} side="top">
@@ -735,9 +827,7 @@ export function OakScriptPanel(props: Props) {
       <Show when={builtin() && !minimized()}>
         <div class="oak-panel__readonly" role="note" data-qa-id="oakscript-readonly">
           <span class="oak-panel__readonly-icon" aria-hidden="true">
-            <svg viewBox="0 0 18 18" width="22" height="22">
-              <path fill="currentColor" fill-rule="evenodd" d="M9 1a8 8 0 1 1 0 16A8 8 0 0 1 9 1Zm-.9 3.5h1.8l-.3 6.2H8.4l-.3-6.2ZM9 12a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z" />
-            </svg>
+            <IconSvg name="ui-warning-circle-fill-22" />
           </span>
           <span>
             <span class="oak-panel__readonly-header">This script is read-only.</span>
@@ -745,6 +835,27 @@ export function OakScriptPanel(props: Props) {
             <a class="oak-panel__readonly-link" role="button" onClick={copyBuiltinQuick}>make a copy.</a>
           </span>
         </div>
+      </Show>
+      <Show when={!minimized() && postUpdate()}>
+        {(u) => (
+          <div class="oak-panel__readonly" role="note" data-qa-id="oakscript-post-update">
+            <span class="oak-panel__readonly-icon" aria-hidden="true">
+              <svg viewBox="0 0 18 18" width="22" height="22">
+                <path fill="currentColor" fill-rule="evenodd" d="M9 1a8 8 0 1 1 0 16A8 8 0 0 1 9 1Zm-.9 3.5h1.8l-.3 6.2H8.4l-.3-6.2ZM9 12a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z" />
+              </svg>
+            </span>
+            <span>
+              <span class="oak-panel__readonly-header">New version in the post.</span>
+              <span>{translateWith("{0} changed this script's code in the Community post on {1}.", u().update.author ?? translate("The author"), dayText(u().update.version))}</span>{" "}
+              <a class="oak-panel__readonly-link" role="button" onClick={takePostUpdate}>Use the new code.</a>
+            </span>
+            <button type="button" class="oak-panel__readonly-close" aria-label="Keep my version" title="Keep my version" onClick={skipPostUpdate}>
+              <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
+                <path stroke="currentColor" stroke-width="1.2" d="M2 2l10 10M12 2 2 12" vector-effect="non-scaling-stroke" />
+              </svg>
+            </button>
+          </div>
+        )}
       </Show>
       <Show when={!minimized() && heavy()}>
         {(c) => (
@@ -758,15 +869,21 @@ export function OakScriptPanel(props: Props) {
               <a class="oak-panel__readonly-link" role="button" onClick={profileHeavyScript}>the profiler.</a>
             </span>
             <button type="button" class="oak-panel__readonly-close" aria-label="Close" onClick={closeHeavyWarning}>
-              <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
-                <path stroke="currentColor" stroke-width="1.2" d="M2 2l10 10M12 2 2 12" vector-effect="non-scaling-stroke" />
-              </svg>
+              <IconSvg name="ui-x-12" />
             </button>
           </div>
         )}
       </Show>
       <Show when={builtinDialog()}>
         <BuiltinScriptDialog onPick={(t) => void newFromBuiltin(t)} onClose={() => setBuiltinDialog(false)} />
+      </Show>
+      <Show when={openDialog()}>
+        <OpenScriptDialog
+          currentId={builtin() ? "" : currentScript().id}
+          onPick={openFromList}
+          onDelete={askDeleteScript}
+          onClose={() => setOpenDialog(false)}
+        />
       </Show>
       <Show when={!minimized()}>
         <div class="oak-panel__body">
@@ -780,6 +897,7 @@ export function OakScriptPanel(props: Props) {
               profile={profiler() && !builtin() ? profile() : null}
               revealSlowest={revealSlowest()}
               onReady={(api) => (editorApi = api)}
+              onOpenScript={() => setOpenDialog(true)}
               onOpenEditor={!detached() && props.onOpenEditor ? (where) => props.onOpenEditor?.(where) : undefined}
               canOpenWindow={isTauri()}
             />

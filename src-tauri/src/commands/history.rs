@@ -33,7 +33,7 @@ pub async fn get_daily_history(
     adjusted: bool,
 ) -> Result<History, String> {
     // A data plugin's symbol (plugins/data.rs), here and in the commands below.
-    // A plugin that cannot answer (its broker login failed) gives way to the hub (REQ-INHUB-007), here and below.
+    // A plugin that cannot answer (its broker login failed) gives way to the hub (REQ-INHUB-015), here and below.
     if let Some(r) = plugin::route(&app, &symbol) {
         if let Some(done) = hub::plugin_first(plugin::recent(&app, &r, Interval::day(), days), hub::route(&app, &symbol).is_some()).await {
             return done.map(|bars| History { bars, partial: false });
@@ -41,7 +41,7 @@ pub async fn get_daily_history(
     }
     // An Indian symbol of the owner's hub, when no plugin serves it (specs/india-hub-market.md), here and below.
     if let Some(h) = hub::route(&app, &symbol) {
-        return Ok(History { bars: hub::recent(&h, Interval::day(), days).await?, partial: false });
+        return Ok(History { bars: hub::daily(&h, days).await?, partial: false });
     }
     plugin::refuse_idle(&app, &symbol)?;
     Ok(history::get_daily_history(&provider, symbol, days, adjusted).await?)
@@ -99,6 +99,23 @@ pub async fn get_second_history(
     Ok(history::get_second_history(&provider, symbol, mult, days, adjusted).await?)
 }
 
+/// The newest `count` ticks of `symbol` before `before_ms` (none: up to now), oldest first; with `from_ms`, the first
+/// `count` from then on (Bar Replay). A data plugin's symbol asks its plugin (#376); the app's own data has them for a
+/// real-time account; the others are given only the last ones, 15 minutes late (a range is refused).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_ticks(app: AppHandle, symbol: String, before_ms: Option<f64>, from_ms: Option<f64>, count: u32) -> Result<Vec<plugin::Tick>, String> {
+    let count = count.clamp(1, MAX_TICKS);
+    if let Some(r) = plugin::route(&app, &symbol) {
+        return plugin::ticks(&app, &r, before_ms, from_ms, count).await;
+    }
+    plugin::refuse_idle(&app, &symbol)?;
+    opentrader_core::data::market_rest::fetch_ticks(&symbol, before_ms, from_ms, count).await.map_err(|e| e.to_string())
+}
+
+/// Ticks asked at most in one request.
+const MAX_TICKS: u32 = 100_000;
+
 /// Live-tail refresh for the seconds frames: `mult`-second bars strictly newer
 /// than `since_sec` (UNIX seconds). The 30s refresh loop calls this instead of
 /// refetching the whole 1-3 day window; the caller merges the overlap through
@@ -115,7 +132,7 @@ pub async fn get_second_history_tail(
     adjusted: bool,
 ) -> Result<Vec<Candle>, String> {
     if let Some(r) = plugin::route(&app, &symbol) {
-        let to = chrono::Utc::now().timestamp() as f64;
+        let to = opentrader_core::clock::now();
         return plugin::bars(&app, &r, Interval::seconds(mult), since_sec + 1.0, to, 5_000).await;
     }
     if hub::route(&app, &symbol).is_some() {

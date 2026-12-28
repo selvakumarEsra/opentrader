@@ -10,12 +10,12 @@
  * in the series' time zone. Pure functions: the window and the tests share them.
  */
 import { localDay, localToUtc } from "./session/zone";
-import { detectDateOrder, parseClock, parseCsv, parseStamp, type DateOrder } from "./trade-journal-csv";
+import { detectDateOrder, detectDelimiter, parseClock, parseCsv, parseStamp, type DateOrder } from "./trade-journal-csv";
 
 export type ParsedBars = {
   /** time, open, high, low, close, volume per bar, time-ascending, one bar per time. */
   rows: number[];
-  /** Bar size of the file, as an interval id ("1D", "5", "1S"…). */
+  /** Bar size of the file, as an interval id ("1D", "5", "1S", "1W", "1M"…). */
   base: string;
   hasVolume: boolean;
   /** 10^decimals of the prices as written (at most 8). */
@@ -30,11 +30,50 @@ export const ROW = 6;
 /** Ticker name of a series: A-Z, 0-9, '.', '_' or '-', at most 42 (also its file name). */
 export const SERIES_NAME = /^[A-Z0-9._-]{1,42}$/;
 
-/** A valid series name from a file name ("btc dev activity.csv" → "BTC_DEV_ACTIVITY"). */
-export function seriesNameFromFile(fileName: string): string {
+/** A valid series name from a file name ("btc dev activity.csv" →
+ *  "BTC_DEV_ACTIVITY"), without a last word that tells the bar size of the
+ *  file (#431: "AAPL_15.csv", "AAPL, 1D.csv" → "AAPL", the files of one
+ *  series). With `base` (the bar size read from the file), the word must be
+ *  that size; without, any bar size word is left out. */
+export function seriesNameFromFile(fileName: string, base?: string): string {
+  const name = fileStemName(fileName);
+  const m = /^(.*[A-Z0-9])[_.-]+([A-Z0-9]+)$/.exec(name);
+  if (m) {
+    const sizes = barSizesOfWord(m[2]);
+    if (base === undefined ? sizes.length > 0 : sizes.includes(base)) return m[1];
+  }
+  return name;
+}
+
+/** A valid series name from the whole of a file name (a symbol_info file names
+ *  its symbols so). */
+export function fileStemName(fileName: string): string {
   const stem = fileName.replace(/^.*[\\/]/, "").replace(/\.[^.]*$/, "");
-  const name = stem.toUpperCase().replace(/[^A-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 42);
-  return name || "SERIES";
+  return stem.toUpperCase().replace(/[^A-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 42) || "SERIES";
+}
+
+/** Bar sizes (interval ids, as ParsedBars.base) a file name's word may stand
+ *  for: "15", "15MIN" or "M15" 15 minutes, "1H" or "H1" 60, "30S", "1D", "D1"
+ *  or "DAILY", "1W", "MN1" a month, "1M" a minute or a month. */
+export function barSizesOfWord(word: string): string[] {
+  const w = word.toUpperCase();
+  const named: Record<string, string> = { D: "1D", DAY: "1D", DAILY: "1D", W: "1W", WEEK: "1W", WEEKLY: "1W", M: "1M", MONTH: "1M", MONTHLY: "1M", HOURLY: "60" };
+  if (named[w]) return [named[w]];
+  // A count then its unit ("15MIN"), or the unit first ("M15").
+  const after = /^(\d{1,5})([A-Z]*)$/.exec(w);
+  const before = /^([A-Z]+)(\d{1,5})$/.exec(w);
+  if (!after && !before) return [];
+  const n = Number(after ? after[1] : before![2]);
+  const unit = after ? after[2] : before![1];
+  if (n === 0) return [];
+  const out: string[] = [];
+  if (["", "M", "MIN", "MINS", "MINUTE", "MINUTES"].includes(unit)) out.push(String(n));
+  if (["S", "SEC", "SECS", "SECOND", "SECONDS"].includes(unit)) out.push(`${n}S`);
+  if (["H", "HR", "HOUR", "HOURS"].includes(unit)) out.push(String(n * 60));
+  if (n === 1 && ["D", "DAY", "DAYS"].includes(unit)) out.push("1D");
+  if (n === 1 && ["W", "WK", "WEEK", "WEEKS"].includes(unit)) out.push("1W");
+  if (n === 1 && ["M", "MN", "MO", "MONTH", "MONTHS"].includes(unit) && (after || unit === "MN")) out.push("1M");
+  return out;
 }
 
 type Cell = string;
@@ -46,7 +85,7 @@ export function parseTime(cell: string, timeZone: string, order: DateOrder = "md
   if (!st) return null;
   if (st.kind === "utc") return { sec: st.sec, dateOnly: false };
   const day = Date.UTC(st.y, st.m, st.d) / 86400000;
-  return { sec: localToUtc(timeZone, day, 0) + st.h * 3600 + st.mi * 60 + st.s, dateOnly: st.dateOnly };
+  return { sec: localToUtc(timeZone, day, st.h * 60 + st.mi) + st.s, dateOnly: st.dateOnly };
 }
 
 /** Header cell → its column role. */
@@ -87,9 +126,18 @@ function headerLayout(cells: Cell[]): Layout | null {
   return { date, time, open: find("open"), high: find("high"), low: find("low"), close, volume: vols };
 }
 
-/** Columns of a file without a header, from its first line. */
-function positionalLayout(cells: Cell[]): Layout | null {
-  const timeCol = cells.length > 2 && parseClock(cells[1]) !== null ? 1 : -1;
+/** Whether the second column of a file without a header is the time of day: "09:30", or "0930" / "093000" when every
+ *  whole line has one and some start with a zero, which no price does ("1500" alone may be one). */
+function secondIsClock(rows: Cell[][]): boolean {
+  if (rows[0][1]?.includes(":")) return parseClock(rows[0][1]) !== null;
+  const whole = rows.filter((r) => r.length === rows[0].length);
+  return whole.every((r) => /^(\d{4}|\d{6})$/.test(r[1] ?? "") && parseClock(r[1]) !== null) && whole.some((r) => r[1].startsWith("0"));
+}
+
+/** Columns of a file without a header. */
+function positionalLayout(rows: Cell[][]): Layout | null {
+  const cells = rows[0];
+  const timeCol = cells.length > 2 && secondIsClock(rows) ? 1 : -1;
   const at = timeCol >= 0 ? 2 : 1;
   const n = cells.length - at;
   if (n === 1) return { date: 0, time: timeCol, open: -1, high: -1, low: -1, close: at, volume: [] };
@@ -108,16 +156,38 @@ function num(cell: string | undefined): number {
   return Number(cell);
 }
 
+/** A number written with thousands separators: "1,001.5", "1,234,567". */
+const THOUSANDS = /^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/;
+
+/** Whether the commas in the number columns `cols` separate thousands: every number with one is written so. "1,234"
+ *  alone may be a decimal comma, usual in files not separated by commas: these need a number that can only be
+ *  thousands ("1,234.5", "1,234,567"). */
+function commasAreThousands(rows: Cell[][], cols: number[], delimiter: string): boolean {
+  let sure = delimiter === ",";
+  let found = false;
+  for (const r of rows) {
+    for (const k of cols) {
+      const c = r[k];
+      if (!c?.includes(",")) continue;
+      if (!THOUSANDS.test(c)) return false;
+      found = true;
+      sure ||= c.includes(".") || c.indexOf(",") !== c.lastIndexOf(",");
+    }
+  }
+  return found && sure;
+}
+
 function gcd(a: number, b: number): number {
   while (b) [a, b] = [b, a % b];
   return a;
 }
 
-/** Bar size of time-ascending bar times: daily when every bar is a date or
- *  a day or more lies between any two bars, else the largest second count
+/** Bar size of time-ascending bar times: monthly when 25 days or more lie
+ *  between any two bars, each in its own month; weekly when 6 days or more
+ *  do (a holiday moves a week's bar by a day); daily when every bar is a date
+ *  or a day or more lies between any two bars; else the largest second count
  *  dividing every gap ("5" = 5 minutes, "30S"). */
 export function detectBase(times: number[], dateOnly: boolean, timeZone: string): string {
-  if (dateOnly) return "1D";
   let g = 0;
   let minGap = Infinity;
   for (let i = 1; i < times.length; i++) {
@@ -125,6 +195,17 @@ export function detectBase(times: number[], dateOnly: boolean, timeZone: string)
     if (g !== 1) g = gcd(g, gap);
     if (gap < minGap) minGap = gap;
   }
+  if (times.length > 1 && minGap >= 25 * 86400) {
+    const months = new Set(
+      times.map((t) => {
+        const d = new Date(localDay(timeZone, t) * 86400000);
+        return d.getUTCFullYear() * 12 + d.getUTCMonth();
+      }),
+    );
+    if (months.size === times.length) return "1M";
+  }
+  if (times.length > 1 && minGap >= 6 * 86400) return "1W";
+  if (dateOnly) return "1D";
   if (g === 0) return localToUtc(timeZone, localDay(timeZone, times[0]), 0) === times[0] ? "1D" : "1";
   // 23 hours: a DST change shortens one day of daily bars stamped at a zone's midnight.
   if (minGap >= 82800) return "1D";
@@ -142,7 +223,7 @@ export function parseBarsCsv(text: string, timeZone: string): ParsedBars {
   let start = 1;
   if (!layout) {
     if (!parseTime(first[0], timeZone)) throw new Error("No time column: the first line must be a header (time, open, high, low, close, volume) or a bar.");
-    layout = positionalLayout(first);
+    layout = positionalLayout(table);
     start = 0;
     if (!layout) throw new Error("A bar needs a time and either one value or open, high, low and close.");
   }
@@ -151,6 +232,10 @@ export function parseBarsCsv(text: string, timeZone: string): ParsedBars {
   const timeCell = (c: Cell[]) => (L.time >= 0 ? `${c[L.date] ?? ""} ${c[L.time] ?? ""}` : (c[L.date] ?? ""));
   // "a/b/yyyy" dates: day first when the file shows it, else month first.
   const order = detectDateOrder(rowsCells.map((c) => c[L.date] ?? "")) ?? "mdy";
+  const numCols = [L.open, L.high, L.low, L.close, ...L.volume].filter((k) => k >= 0);
+  if (commasAreThousands(rowsCells, numCols, detectDelimiter(text))) {
+    for (const c of rowsCells) for (const k of numCols) if (c[k]?.includes(",")) c[k] = c[k].replace(/,/g, "");
+  }
   // Volume: the first volume column with a non-zero value (a "VOL" of zeros next to "TICKVOL").
   let volCol = -1;
   for (const v of L.volume) {
@@ -188,11 +273,13 @@ export function parseBarsCsv(text: string, timeZone: string): ParsedBars {
   if (skipped > byTime.size) throw new Error(`Most lines are not bars (${skipped} of ${skipped + byTime.size}).`);
   let bars = [...byTime.values()].sort((a, b) => a[0] - b[0]);
   const base = detectBase(bars.map((b) => b[0]), dateOnly, timeZone);
-  // Daily bars stamp the local midnight of their day (the app's daily-bar convention).
-  if (base === "1D" && !dateOnly) {
+  // Daily, weekly and monthly bars stamp the local midnight of their day (the app's daily-bar convention).
+  if ((base === "1D" || base === "1W" || base === "1M") && !dateOnly) {
     const byDay = new Map<number, number[]>();
+    // Every bar at 00:00 UTC: dates written as UTC times, not the evening before in a zone west of it.
+    const dates = bars.every((b) => b[0] % 86400 === 0);
     for (const b of bars) {
-      const t = localToUtc(timeZone, localDay(timeZone, b[0]), 0);
+      const t = localToUtc(timeZone, dates ? b[0] / 86400 : localDay(timeZone, b[0]), 0);
       byDay.set(t, [t, ...b.slice(1)]);
     }
     bars = [...byDay.values()];

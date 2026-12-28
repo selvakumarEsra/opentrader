@@ -15,6 +15,7 @@ import { translateWith } from "../../i18n/translator";
 import { For, Show, createEffect, createSignal, on, type JSX } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { InputConfig, PlotConfig } from "lightweight-charts-indicators";
+import { isInputActive } from "oakscriptjs";
 import type { PlotDefaultVisible, PlotPalette } from "./indicators/volume";
 import type { IndicatorStyleOverrides } from "./indicators/indicator-layer";
 import { CheckBox, ColorControl, NumberField, SelectControl, SwitchMark } from "../../components/form";
@@ -37,7 +38,7 @@ import { TimeInput } from "../bottom-bar/TimeInput";
 import { defaultVbpStyle, vbpStyleEdits, vbpStyleOf, type VbpLine, type VbpStyle } from "./profiles/vbp-style";
 import { defaultTpoStyle, tpoStyleEdits, tpoStyleOf, type TpoStyle } from "./profiles/tpo-style";
 import { TransparencySlider } from "../drawings/ImageDialog";
-import { Icon } from "../../components/Icon";
+import { Icon, iconMarkup } from "../../components/Icon";
 import { Tooltip } from "../../components/Tooltip";
 import * as kv from "../../data/kv";
 import { OutputRows } from "./StyleOutputRows";
@@ -46,6 +47,11 @@ import { showNotice } from "../../components/Dialogs";
 import { saveFile } from "../../data/save-file";
 import type { StyleItem } from "./indicators/style-outputs";
 import type { PlotStyleOverride } from "./indicators/indicator-layer";
+import { SymbolSearchDialog } from "../header/SymbolSearchDialog";
+import { isFullSymbol } from "../../data/symbol-name";
+import { toFullSymbol } from "../../data/datafeed";
+import { iconNode } from "./inline-icon";
+import { timeframeChoices, timeframeLabel, timeframeValue } from "./timeframe-input";
 
 /** Input schema entry; strategies add Pine's `time` type, groups, inline rows and tooltips; the profile studies a
  *  session range ("HHMM-HHMM") and inputs enabled only for one value of another input. */
@@ -120,6 +126,9 @@ type Props = {
   /** The inputs of an indicator used off the chart (the script screener): the Inputs tab only, "Apply" for Ok and no
    *  "Save as default". */
   inputsOnly?: boolean;
+  /** The inputs a script asks for when it is added (Pine `confirm`, reference "Confirm Inputs"): no "Defaults" menu,
+   *  Apply adds the study, Cancel / the close button / Escape / a click outside add nothing (`onCancel`). */
+  confirmInputs?: { onCancel: () => void };
   /** Rows of the caller under the inputs (the screener's "CALCULATION" section), in the same grid; `onOk` commits
    *  them with Ok / Apply. */
   extraRows?: () => JSX.Element;
@@ -166,17 +175,17 @@ function selectWidth(labels: string[]): number {
 /** Plot types (Settings -> Style plot-type menu, with their 28 px icons)
  *  -> the Pine style ids the renderer draws. */
 const PLOT_TYPES: ReadonlyArray<{ id: string; label: string; icon: string }> = [
-  { id: "line", label: "Line", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" fill="none"><path stroke="currentColor" d="M5.5 16.5l4.586-4.586a2 2 0 0 1 2.828 0l3.172 3.172a2 2 0 0 0 2.828 0L23.5 10.5"/></svg>' },
-  { id: "linebr", label: "Line with breaks", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" fill="none"><path stroke="currentColor" d="M5.5 16.5l5-5a1.414 1.414 0 0 1 2 0m11-1l-5 5a1.414 1.414 0 0 1-2 0"/><path fill="currentColor" d="M14 5h1v2h-1zM14 10h1v2h-1zM14 15h1v2h-1zM14 20h1v2h-1z"/></svg>' },
-  { id: "stepline", label: "Step line", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" fill="none"><path stroke="currentColor" d="M5.5 17v5.5h4v-18h4v12h4v-9h4V21"/></svg>' },
-  { id: "steplinebr", label: "Step line with breaks", icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="28" height="28"><path fill="currentColor" d="M14 3h1v2h-1V3Zm1 5h-1v2h1V8Zm-1 5h1v2h-1v-2Zm0 5h1v2h-1v-2Zm0 5h1v2h-1v-2ZM10 5h2V4H9v18H6v-5H5v6h5V5Zm11 16h1V7h-5v10h1V8h3v13Z"/></svg>' },
-  { id: "steplinediamond", label: "Step line with diamonds", icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="28" height="28" fill="none"><path fill="currentColor" fill-rule="evenodd" d="M9.8 2.7l.7-.7.7.7 2.1 2.1.2.2H18v9.5l.2.2 2.1 2.1.2.2H24v1h-3.5l-.2.2-2.1 2.1-.7.7-.7-.7-2.1-2.1-.7-.7.7-.7 2.1-2.1.2-.2V6h-3.5l-.2.2-2.1 2.1-.2.2V24H5.5v-1H10V8.5l-.2-.2-2.1-2.1-.7-.7.7-.7 2.1-2.1zM8.4 5.5l2.09 2.09 2.09-2.09-2.09-2.09L8.41 5.5zm9.09 14.09l-2.09-2.09 2.09-2.09 2.09 2.09-2.09 2.09z"/></svg>' },
-  { id: "histogram", label: "Histogram", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><path stroke="currentColor" d="M4.5 20v-7m3 7V10m3 10V8m3 12V10m3 10v-8m3 8V10m3 10V8"/></svg>' },
-  { id: "cross", label: "Cross", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><path stroke="currentColor" d="M17 8.5h7M20.5 12V5M10 19.5h7M13.5 23v-7M3 12.5h7M6.5 16V9"/></svg>' },
-  { id: "area", label: "Area", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" fill="none"><path stroke="currentColor" d="M5.5 13.52v4.98a1 1 0 0 0 1 1h15a1 1 0 0 0 1-1V8.914c0-.89-1.077-1.337-1.707-.707l-4.66 4.66a1 1 0 0 1-1.332.074l-3.716-2.973a1 1 0 0 0-1.198-.039l-3.96 2.772a1 1 0 0 0-.427.82z"/></svg>' },
-  { id: "areabr", label: "Area with breaks", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" fill="none"><path stroke="currentColor" d="M13 11.5l-1.915-1.532a1 1 0 0 0-1.198-.039l-3.96 2.772a1 1 0 0 0-.427.82V18.5a1 1 0 0 0 1 1H13m3.5-7l4.293-4.293c.63-.63 1.707-.184 1.707.707V18.5a1 1 0 0 1-1 1H16"/><path fill="currentColor" d="M14 6h1v2h-1zM14 11h1v2h-1zM14 16h1v2h-1zM14 21h1v2h-1z"/></svg>' },
-  { id: "columns", label: "Columns", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" fill="none"><path stroke="currentColor" d="M6.5 12.5v8h3v-8h-3zM12.5 7.5v13h3v-13h-3zM18.5 15.5v5h3v-5h-3z"/></svg>' },
-  { id: "circles", label: "Circles", icon: '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" fill="none"><path stroke="currentColor" d="M10.5 13a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM16.5 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM22.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z"/></svg>' },
+  { id: "line", label: "Line", icon: iconMarkup("glyph-plot-line-28") },
+  { id: "linebr", label: "Line with breaks", icon: iconMarkup("glyph-plot-linebr-28") },
+  { id: "stepline", label: "Step line", icon: iconMarkup("glyph-plot-stepline-28") },
+  { id: "steplinebr", label: "Step line with breaks", icon: iconMarkup("glyph-plot-steplinebr-28") },
+  { id: "steplinediamond", label: "Step line with diamonds", icon: iconMarkup("glyph-plot-steplinediamond-28") },
+  { id: "histogram", label: "Histogram", icon: iconMarkup("glyph-plot-histogram-28") },
+  { id: "cross", label: "Cross", icon: iconMarkup("glyph-plot-cross-28") },
+  { id: "area", label: "Area", icon: iconMarkup("glyph-plot-area-28") },
+  { id: "areabr", label: "Area with breaks", icon: iconMarkup("glyph-plot-areabr-28") },
+  { id: "columns", label: "Columns", icon: iconMarkup("glyph-plot-columns-28") },
+  { id: "circles", label: "Circles", icon: iconMarkup("glyph-plot-circles-28") },
 ];
 const plotTypeOf = (id: string) => PLOT_TYPES.find((t) => t.id === id) ?? PLOT_TYPES[0];
 
@@ -315,6 +324,15 @@ function seedWidth(w: number | undefined): number {
   return w && w >= 1 && w <= 4 ? w : 1;
 }
 
+/** The edit mark of a symbol input's button. */
+const Pencil = () => iconNode("glyph-pencil-18", { "aria-hidden": "true" });
+
+/** A session value's time range and what follows it (the days, ":23456"); null when it has no "HHMM-HHMM". */
+function sessionParts(v: string): { from: string; to: string; rest: string } | null {
+  const m = /^(\d{2})(\d{2})-(\d{2})(\d{2})(.*)$/.exec(v);
+  return m ? { from: `${m[1]}:${m[2]}`, to: `${m[3]}:${m[4]}`, rest: m[5] } : null;
+}
+
 /** (i) icon after a control, with the input tooltip. */
 function InfoIcon(props: { text: string }) {
   return (
@@ -437,6 +455,7 @@ export function IndicatorSettingsDialog(props: Props) {
   };
   const cancel = () => {
     if (previewed) props.onPreview?.(null);
+    props.confirmInputs?.onCancel();
     props.onClose();
   };
   /** A palette plot (Volume): its visible check row, then one colour row per
@@ -672,19 +691,24 @@ export function IndicatorSettingsDialog(props: Props) {
     return rows;
   };
 
-  /** An input enabled only while another input has one value (profile "Custom session"). */
-  const enabled = (cfg: DialogInput) => !cfg.enabledWhen || String(inputDraft[cfg.enabledWhen.id]) === cfg.enabledWhen.value;
+  /** An input enabled only while another input has one value (profile "Custom session"), or while the script's
+   *  `active` condition holds on the edited values (greyed out otherwise; it keeps its value). */
+  const enabled = (cfg: DialogInput) =>
+    (!cfg.enabledWhen || String(inputDraft[cfg.enabledWhen.id]) === cfg.enabledWhen.value) &&
+    (cfg.active === undefined || isInputActive(cfg as InputConfig, inputDraft, props.inputConfig as InputConfig[]));
+  // The symbol input whose symbol search is open.
+  const [symbolSearch, setSymbolSearch] = createSignal<string | null>(null);
   const inputControl = (cfg: DialogInput) => {
-    if (cfg.type === "session") {
-      // "HHMM-HHMM": two time fields.
+    if (cfg.type === "session" && !cfg.options?.length) {
+      // "HHMM-HHMM": two time fields. The days after the range (":23456") are kept as they are.
       const parts = () => {
-        const m = /^(\d{2})(\d{2})-(\d{2})(\d{2})$/.exec(istr(cfg.id));
-        return m ? [`${m[1]}:${m[2]}`, `${m[3]}:${m[4]}`] : ["09:30", "16:00"];
+        const p = sessionParts(istr(cfg.id));
+        return p ? [p.from, p.to] : ["09:30", "16:00"];
       };
       const set = (i: 0 | 1, v: string) => {
         const p = parts();
         p[i] = v;
-        setInputDraft(cfg.id, p.map((x) => x.replace(":", "")).join("-"));
+        setInputDraft(cfg.id, p.map((x) => x.replace(":", "")).join("-") + (sessionParts(istr(cfg.id))?.rest ?? ""));
       };
       return (
         <span class="ind3-session" classList={{ "is-disabled": !enabled(cfg) }}>
@@ -694,10 +718,69 @@ export function IndicatorSettingsDialog(props: Props) {
         </span>
       );
     }
+    if (cfg.type === "timeframe") {
+      // The script's options, else the chart interval ("Chart") and the intervals; a value not listed: "Not selected".
+      const items = () => timeframeChoices(cfg.options?.map(String));
+      const shown = () => {
+        const v = timeframeValue(istr(cfg.id));
+        return items().includes(v) ? v : null;
+      };
+      return (
+        <SelectControl
+          value={shown() ?? ""}
+          display={shown() === null ? "Not selected" : undefined}
+          options={items()}
+          labelOf={timeframeLabel}
+          width={selectWidth([shown() === null ? "Not selected" : timeframeLabel(shown()!)])}
+          disabled={!enabled(cfg)}
+          onPick={(v) => setInputDraft(cfg.id, v)}
+        />
+      );
+    }
+    if (cfg.options?.length && cfg.type !== "source") {
+      // A choice list (string, number, enum, symbol and session inputs with options); an enum shows its titles.
+      const options = cfg.options;
+      const titles = (cfg as { optionsTitles?: Record<string, string> }).optionsTitles;
+      const label = (o: string | number) => titles?.[String(o)] ?? String(o);
+      const current = () => options.find((o) => String(o) === istr(cfg.id));
+      return (
+        <SelectControl
+          value={current() === undefined ? istr(cfg.id) : String(current())}
+          options={options.map(String)}
+          labelOf={(o) => label(options.find((x) => String(x) === o) ?? o)}
+          // Profile studies: the reference's 100 px select (long values cut).
+          width={props.profile ? 100 : selectWidth([label(current() ?? istr(cfg.id))])}
+          disabled={!enabled(cfg)}
+          onPick={(o) => setInputDraft(cfg.id, options.find((x) => String(x) === o) ?? o)}
+        />
+      );
+    }
+    if (cfg.type === "symbol") {
+      // The symbol (else the default) on a button that opens the symbol search; empty: the chart symbol.
+      return (
+        <button type="button" class="cmp3-symbol ind3-symbol" disabled={!enabled(cfg)} onClick={() => setSymbolSearch(cfg.id)}>
+          <span class="cmp3-symbol-text" data-no-translate>{istr(cfg.id) || String(cfg.defval ?? "")}</span>
+          <span class="cmp3-symbol-icon"><Pencil /></span>
+        </button>
+      );
+    }
+    if (cfg.type === "text_area") {
+      return (
+        <textarea
+          class="ind3-textarea"
+          value={istr(cfg.id)}
+          spellcheck={false}
+          maxLength={40960}
+          disabled={!enabled(cfg)}
+          data-no-translate
+          onInput={(e) => setInputDraft(cfg.id, e.currentTarget.value)}
+        />
+      );
+    }
     if (cfg.type === "time") {
       return <DateTimeInput value={Number(inputDraft[cfg.id])} timeZone={props.strategy?.timeZone ?? props.timeZone ?? "UTC"} onChange={(ms) => setInputDraft(cfg.id, ms)} />;
     }
-    if (cfg.type === "int" || cfg.type === "float") {
+    if (cfg.type === "int" || cfg.type === "float" || cfg.type === "price") {
       // TPO "Ticks Per Row" with Auto rows: the computed size, disabled.
       const auto = props.tpo && cfg.id === "ticksPerRow" && !enabled(cfg);
       return (
@@ -727,17 +810,12 @@ export function IndicatorSettingsDialog(props: Props) {
         />
       );
     }
-    if (cfg.type === "string" && cfg.options?.length) {
-      const options = cfg.options.map(String);
-      // Profile studies: the reference's 100 px select (long values cut).
-      return <SelectControl value={istr(cfg.id)} options={options} width={props.profile ? 100 : selectWidth([istr(cfg.id)])} disabled={!enabled(cfg)} onPick={(o) => setInputDraft(cfg.id, o)} />;
-    }
     if (cfg.type === "color") {
-      return <ColorControl color={istr(cfg.id)} onChange={(p) => { if (p.color) setInputDraft(cfg.id, p.color); }} />;
+      return <ColorControl color={istr(cfg.id)} disabled={!enabled(cfg)} onChange={(p) => { if (p.color) setInputDraft(cfg.id, p.color); }} />;
     }
     return (
-      <span class="cp3-number ind3-text">
-        <input type="text" value={istr(cfg.id)} spellcheck={false} onInput={(e) => setInputDraft(cfg.id, e.currentTarget.value)} />
+      <span class="cp3-number ind3-text" classList={{ "is-disabled": !enabled(cfg) }}>
+        <input type="text" value={istr(cfg.id)} spellcheck={false} disabled={!enabled(cfg)} onInput={(e) => setInputDraft(cfg.id, e.currentTarget.value)} />
       </span>
     );
   };
@@ -753,11 +831,13 @@ export function IndicatorSettingsDialog(props: Props) {
       data-qa-id="indicator-properties-dialog"
       label={translateWith("{0} settings", props.title)}
       title={props.title}
-      onClose={ok}
+      onClose={props.confirmInputs ? cancel : ok}
       // Escape / Enter in the bubble phase: popovers (menus, colour panel) take their own Escape first (they stop it
-      // in the capture phase). Enter in a field is the field's.
+      // in the capture phase). Enter in a field is the field's; the symbol search takes both.
       keys={{ capture: false }}
-      onEnter={(e) => (e.target instanceof HTMLInputElement ? false : ok())}
+      onEscape={() => (symbolSearch() ? false : props.confirmInputs ? cancel() : ok())}
+      // Confirm Inputs: Enter does not apply (reference).
+      onEnter={(e) => (props.confirmInputs || symbolSearch() || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement ? false : ok())}
     >
       {/* Underline tabs (study dialog: a top bar, not the left rail). */}
       <div class="ind3-tabs" role="tablist">
@@ -792,13 +872,13 @@ export function IndicatorSettingsDialog(props: Props) {
                         <span class="ind3-inline-item" classList={{ "is-wide": !!cfg.title }}>
                           {cfg.type === "bool" ? (
                             <>
-                              <CheckBox checked={!!inputDraft[cfg.id]} onToggle={() => toggleInput(cfg.id)} />
-                              <span class="cp3-title" onClick={() => toggleInput(cfg.id)}>{cfg.title}</span>
+                              <CheckBox checked={!!inputDraft[cfg.id]} disabled={!enabled(cfg)} onToggle={() => toggleInput(cfg.id)} />
+                              <span class="cp3-title" classList={{ "is-off": !enabled(cfg) }} onClick={() => enabled(cfg) && toggleInput(cfg.id)}>{cfg.title}</span>
                             </>
                           ) : (
                             <>
                               <Show when={cfg.title}>
-                                <span class="cp3-title">{cfg.title}</span>
+                                <span class="cp3-title" classList={{ "is-off": !enabled(cfg) }}>{cfg.title}</span>
                               </Show>
                               {inputControl(cfg)}
                             </>
@@ -812,8 +892,8 @@ export function IndicatorSettingsDialog(props: Props) {
                     return (
                       <div class={`cp3-cell cp3-label is-full${rest.length === 0 ? " ind3-check-row" : ""}`}>
                         <div class="cp3-label-inner">
-                          <CheckBox checked={!!inputDraft[first.id]} onToggle={() => toggleInput(first.id)} />
-                          <span class="cp3-title" onClick={() => toggleInput(first.id)}>{first.title ?? first.id}</span>
+                          <CheckBox checked={!!inputDraft[first.id]} disabled={!enabled(first)} onToggle={() => toggleInput(first.id)} />
+                          <span class="cp3-title" classList={{ "is-off": !enabled(first) }} onClick={() => enabled(first) && toggleInput(first.id)}>{first.title ?? first.id}</span>
                           {more()}
                           {info()}
                         </div>
@@ -826,7 +906,7 @@ export function IndicatorSettingsDialog(props: Props) {
                     return (
                       <div class="cp3-cell cp3-label is-full">
                         <div class="cp3-label-inner">
-                          <span class="cp3-title">{first.title ?? first.id}</span>
+                          <span class="cp3-title" classList={{ "is-off": !enabled(first) }}>{first.title ?? first.id}</span>
                           {inputControl(first)}
                           {more()}
                           {info()}
@@ -834,9 +914,21 @@ export function IndicatorSettingsDialog(props: Props) {
                       </div>
                     );
                   }
+                  if (first.type === "text_area") {
+                    // A text area takes the whole row, under its title (reference).
+                    return (
+                      <div class="cp3-cell cp3-label is-full ind3-textarea-row">
+                        <div class="cp3-label-inner">
+                          <span class="cp3-title" classList={{ "is-off": !enabled(first) }}>{first.title ?? first.id}</span>
+                          {info()}
+                        </div>
+                        {inputControl(first)}
+                      </div>
+                    );
+                  }
                   return (
                     <>
-                      <div class="cp3-cell cp3-label"><div class="cp3-label-inner"><span class="cp3-title">{first.title ?? first.id}</span></div></div>
+                      <div class="cp3-cell cp3-label"><div class="cp3-label-inner"><span class="cp3-title" classList={{ "is-off": !enabled(first) }}>{first.title ?? first.id}</span></div></div>
                       <div class="cp3-cell cp3-controls">{inputControl(first)}{info()}</div>
                     </>
                   );
@@ -1153,7 +1245,7 @@ export function IndicatorSettingsDialog(props: Props) {
       </div>
 
       <footer class="cp3-footer">
-        <div class="settings-defaults">
+        <div class="settings-defaults" style={props.confirmInputs ? { visibility: "hidden" } : undefined}>
           <button
             ref={defaultsBtn}
             type="button"
@@ -1200,6 +1292,19 @@ export function IndicatorSettingsDialog(props: Props) {
           <button type="button" class="cp3-btn is-primary" data-qa-id="submit-button" onClick={ok}>{props.inputsOnly ? "Apply" : "Ok"}</button>
         </div>
       </footer>
+      <Show when={symbolSearch()} keyed>
+        {(id) => (
+          <SymbolSearchDialog
+            activeSymbol={istr(id) || undefined}
+            onSelect={(s) => {
+              // "EXCHANGE:TICKER", as request.security takes it.
+              if (isFullSymbol(s)) setInputDraft(id, s.toUpperCase());
+              else void toFullSymbol(s).then((full) => setInputDraft(id, full.toUpperCase()), () => {});
+            }}
+            onClose={() => setSymbolSearch(null)}
+          />
+        )}
+      </Show>
     </Dialog>
   );
 }

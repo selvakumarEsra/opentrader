@@ -24,6 +24,24 @@ export type OakScript = {
    *  (OakCompiledMeta shape) — lets a chart build the indicator entry
    *  synchronously at startup, before the worker has compiled anything. */
   meta?: import("../window/oakscript/engine-types").OakCompiledMeta;
+  /** The Community post the script's code is in (data/community/post-scripts.ts). */
+  post?: ScriptPost;
+};
+
+/** A script tied to a code block of a Community post: shared from it by its author (`own`), or opened from it by a
+ *  reader, told when the post's code changes. */
+export type ScriptPost = {
+  id: string;
+  /** The script's author shared it there: the post can be updated with the script's code. */
+  own: boolean;
+  /** The code block of the post's text (codeBlocks order). */
+  block: number;
+  /** The block's code as last taken from the post or put in it. */
+  code: string;
+  /** The post's version then (its edit time, else its time; epoch seconds). */
+  version: number;
+  /** A newer version the reader chose not to take (epoch seconds). */
+  skipped?: number;
 };
 
 export type OakScriptMeta = { id: string; name: string };
@@ -39,7 +57,7 @@ const SCRIPT_PREFIX = "ot:oakscript:script:";
  *  also works: any indicator source from that repo is valid starting
  *  content. */
 export const DEFAULT_SCRIPT_NAME = "Untitled script";
-const DEFAULT_TEMPLATE = `// OakScript indicator — PineScript-style API.
+const DEFAULT_TEMPLATE = `// OakScript indicator.
 // The API (indicator, plot, ta, close, …) is available globally, no import.
 
 indicator("My SMA", { shorttitle: "SMA", overlay: true });
@@ -84,6 +102,17 @@ export function listScripts(): OakScriptMeta[] {
   return readIndex();
 }
 
+/** A stored script as the Open script dialog lists it. */
+export type OakScriptEntry = OakScriptMeta & { updatedAt: number; strategy: boolean };
+
+/** Every stored script with its last change and kind (a script whose body does not read is left out). */
+export function listScriptEntries(): OakScriptEntry[] {
+  return readIndex().flatMap((m) => {
+    const s = loadScript(m.id);
+    return s ? [{ id: m.id, name: m.name, updatedAt: s.updatedAt, strategy: !!s.meta?.strategy }] : [];
+  });
+}
+
 export function loadScript(id: string): OakScript | null {
   if (isPluginScriptId(id)) {
     const p = pluginScript(id);
@@ -97,6 +126,11 @@ export function loadScript(id: string): OakScript | null {
   } catch {
     return null;
   }
+}
+
+/** A stored script of this id exists (its source may not read). */
+export function scriptExists(id: string): boolean {
+  return kv.getItem(SCRIPT_PREFIX + id) !== null;
 }
 
 export function saveScript(script: OakScript): void {
@@ -212,6 +246,22 @@ export function saveSource(id: string, source: string): void {
   saveScript(script);
 }
 
+/** Ties script `id` to a post (or unties it: null). */
+export function setScriptPost(id: string, post: ScriptPost | null): void {
+  const script = loadScript(id);
+  if (!script || isPluginScriptId(id)) return;
+  if (post) script.post = post;
+  else delete script.post;
+  saveScript(script);
+}
+
+/** The stored scripts tied to post `postId`. */
+export function scriptsOfPost(postId: string): OakScript[] {
+  return readIndex()
+    .map((m) => loadScript(m.id))
+    .filter((s): s is OakScript => !!s && s.post?.id === postId);
+}
+
 export function renameScript(id: string, name: string): void {
   const script = loadScript(id);
   const trimmed = name.trim();
@@ -234,6 +284,8 @@ export function duplicateScript(id: string, name?: string): OakScript | null {
     createdAt: now,
     updatedAt: now,
   };
+  // The copy is the user's own: not tied to the post the script came from.
+  delete copy.post;
   saveScript(copy);
   return copy;
 }
@@ -244,4 +296,33 @@ export function deleteScript(id: string): void {
   writeIndex(readIndex().filter((m) => m.id !== id));
   if (currentScriptId() === id) kv.removeItem(CURRENT_KEY);
   kv.setItem(RECENTS_KEY, JSON.stringify(readRecents().filter((x) => x !== id)));
+  notifyDeleted(id);
+}
+
+const deletedListeners = new Set<(id: string) => void>();
+function notifyDeleted(id: string): void {
+  for (const l of [...deletedListeners]) l(id);
+}
+let followsWindows = false;
+const EXTERNAL_SETTLE = 100; // ms
+
+/** A stored script was deleted, in this window or another one. Returns what stops listening. */
+export function onScriptDeleted(listener: (id: string) => void): () => void {
+  deletedListeners.add(listener);
+  if (!followsWindows) {
+    followsWindows = true;
+    kv.onExternalChangePrefix(SCRIPT_PREFIX, (key, raw) => {
+      if (raw !== null) return;
+      // The other keys of the deletion (the index, the script opened instead) come as separate events right after.
+      setTimeout(() => notifyDeleted(key.slice(SCRIPT_PREFIX.length)), EXTERNAL_SETTLE);
+    });
+  }
+  return () => deletedListeners.delete(listener);
+}
+
+/** A stored script was saved in another window or on another computer. Returns what stops listening. */
+export function onScriptSavedElsewhere(listener: (id: string) => void): () => void {
+  return kv.onExternalChangePrefix(SCRIPT_PREFIX, (key, raw) => {
+    if (raw !== null) listener(key.slice(SCRIPT_PREFIX.length));
+  });
 }

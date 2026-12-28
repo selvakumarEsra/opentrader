@@ -8,11 +8,13 @@ import { translate, translateWith } from "../../i18n/translator";
  * drawing store's setSlice records {key, before, after}; drag streams
  * (updateDrawing per pointer-move) coalesce into ONE entry via coalesceId + a
  * sliding 800ms window, so one gesture = one undo step. Applying an entry is
- * the caller's (`apply`, wired by App to the chart edits). Created once by App.
+ * the caller's (`apply`, wired by App to the chart edits), as the difference between the two sides
+ * (drawings/drawing-step.ts). Created once by App.
  */
 import { createSignal, onCleanup } from "solid-js";
 import type { Drawing } from "lightweight-charts-drawing/core/types";
 import { onAppEvent } from "../../data/app-events";
+import { applyDrawingStep } from "../drawings/drawing-step";
 import type { CompareEntry, PaneChart } from "./tabs";
 import type { LayoutId } from "../chart/layouts";
 import type { Sizing } from "../chart/layout-sizes";
@@ -73,7 +75,7 @@ export type LayoutSizesUndoEntry = {
 };
 /** The sources of a chart (studies, their settings, compared symbols and
  *  the orders), as one layout-wide edit saves them. */
-export type ChartSources = Pick<PaneChart, "indicators" | "indicatorSettings" | "compare" | "paneOrder" | "sourceOrder" | "seriesScale" | "seriesPane">;
+export type ChartSources = Pick<PaneChart, "indicators" | "indicatorSettings" | "compare" | "paneOrder" | "sourceOrder" | "seriesScale" | "seriesPane" | "paneSizes">;
 /** Sources of several charts of a layout changed together (a study / symbol
  *  added to the entire layout, the indicators applied to the entire layout,
  *  a source pasted): each chart's sources before and after, by chart index,
@@ -181,7 +183,8 @@ export function createUndoHistory(apply: (e: UndoEntry, side: "before" | "after"
         merged = [...(last.slices ?? [])];
         for (const s of slices) {
           const i = merged.findIndex((m) => m.key === s.key);
-          if (i >= 0) merged[i] = { ...merged[i], after: s.after };
+          // What changed elsewhere during the gesture is not part of the step: its `before` has it too.
+          if (i >= 0) merged[i] = { ...merged[i], before: applyDrawingStep(merged[i].before, merged[i].after, s.before), after: s.after };
           else merged.push(s);
         }
       }
@@ -224,6 +227,15 @@ export function createUndoHistory(apply: (e: UndoEntry, side: "before" | "after"
     setUndoStack([...stack.slice(Math.max(0, stack.length - (UNDO_CAP - 1))), entry]);
     if (redoStack().length) setRedoStack([]);
   }
+  /** Rewrite the steps kept on both stacks; null drops a step. */
+  function rewrite(step: (e: UndoEntry) => UndoEntry | null) {
+    const all = (stack: UndoEntry[]) => stack.flatMap((e) => step(e) ?? []);
+    setUndoStack(all(undoStack()));
+    setRedoStack(all(redoStack()));
+  }
+  // The chart steps of a tab hold whole charts (studies, symbols) of before: undone on the newer save of the layout, they
+  // would bring the old one back. The drawing steps are applied as differences and stay.
+  onCleanup(onAppEvent("layout-taken", ({ tabId }) => rewrite((e) => ("tabId" in e && e.tabId === tabId ? null : e))));
   function undo() {
     const stack = undoStack();
     const e = stack[stack.length - 1];
@@ -241,7 +253,7 @@ export function createUndoHistory(apply: (e: UndoEntry, side: "before" | "after"
     apply(e, "after");
   }
 
-  return { undoStack, redoStack, canUndo, canRedo, undoLabel, redoLabel, recordDrawingChange, commit, record, rollback, undo, redo };
+  return { undoStack, redoStack, canUndo, canRedo, undoLabel, redoLabel, recordDrawingChange, commit, record, rollback, rewrite, undo, redo };
 }
 
 export type UndoHistory = ReturnType<typeof createUndoHistory>;

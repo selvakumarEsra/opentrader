@@ -17,6 +17,7 @@ pub mod candles;
 pub mod clock;
 pub mod closes;
 pub mod fields;
+pub mod india;
 pub mod live;
 pub mod progress;
 pub mod scan;
@@ -30,7 +31,7 @@ use crate::data::market_rest::{self, MarketRow, RefTicker};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use state::StateFile;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -39,6 +40,8 @@ use table::Table;
 use tokio::task::JoinHandle;
 use crate::host::{event, Event, HostRef};
 
+/// Wait after launch before the background prefetch first looks at the daily files, so the charts load first.
+const PREFETCH_DELAY: Duration = Duration::from_secs(30);
 /// REST snapshot poll cadence while a panel is open and the live feed is down.
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 /// Wait before connecting to the live feed again after it failed.
@@ -48,6 +51,9 @@ const FEED_RETRY: Duration = Duration::from_secs(60);
 const STATE_RECHECK: Duration = Duration::from_secs(15 * 60);
 /// Wait before asking again for a reference list that failed.
 const REFS_RETRY: Duration = Duration::from_secs(5 * 60);
+/// Custom lengths kept in the table: past it the one asked for longest ago leaves (each is up to three columns of the
+/// whole market, and the web server gathers every visitor's).
+const CUSTOM_MAX: usize = 60;
 
 /// Sent after every poll (new table or error).
 #[derive(Clone, Serialize, Deserialize, specta::Type)]
@@ -83,8 +89,9 @@ struct Inner {
     /// Wakes the task when a panel closes, so it need not wait for the next
     /// feed message to see that none is left.
     closed: tokio::sync::Notify,
-    /// Custom lengths the screens asked for ("EMA137"): computed from the closes file into the state.
-    custom: Mutex<BTreeSet<String>>,
+    /// Custom lengths the screens asked for ("EMA137"), the last one asked for at the end: computed from the closes
+    /// file into the state.
+    custom: Mutex<Vec<String>>,
     /// What the first complete table waits on, for the loading wheel.
     downloads: progress::Downloads,
     /// The USA rows' BL/BR Trend: the saved states and their background seeding (`blbr.rs`).
@@ -109,6 +116,18 @@ fn keep_extended_hours(rows: &mut [MarketRow], before: Option<&Table>) {
             row.ext = *ext;
         }
     }
+}
+
+/// `asked` put at the end of the custom lengths kept (each once), the first ones dropped past `CUSTOM_MAX`.
+fn keep_asked(kept: &mut Vec<String>, asked: &[String]) {
+    kept.retain(|id| !asked.contains(id));
+    for id in asked {
+        if !kept.contains(id) {
+            kept.push(id.clone());
+        }
+    }
+    let over = kept.len().saturating_sub(CUSTOM_MAX);
+    kept.drain(..over);
 }
 
 impl Screener {
@@ -139,11 +158,29 @@ impl Screener {
         self.status()
     }
 
+    /// Keep the daily state and the reference list on disk current while no panel is open: the first open of the
+    /// day then reads them instead of waiting for their downloads (from under a second to minutes when the gateway
+    /// is slow, measured 03/11/2026). Checked after launch, then every STATE_RECHECK, so a state published while the
+    /// app stays open (from 17:00 New York) is fetched too; an unchanged state costs a body-less answer.
+    pub fn start_prefetch(&self) {
+        let inner = self.inner.clone();
+        crate::rt::spawn(async move {
+            tokio::time::sleep(PREFETCH_DELAY).await;
+            loop {
+                // An open panel's task keeps them current itself.
+                if !inner.running.load(Ordering::SeqCst) {
+                    prefetch().await;
+                }
+                tokio::time::sleep(STATE_RECHECK).await;
+            }
+        });
+    }
+
     /// Ask for custom lengths ("EMA137", "SMA150", "RSI21"); returns the ids accepted (lengths 1 to 500). Their
     /// columns join the table from its next update (the closes file is fetched first when needed).
     pub fn request_custom(&self, ids: Vec<String>) -> Vec<String> {
         let ok: Vec<String> = ids.into_iter().filter(|id| closes::custom_id(id).is_some()).collect();
-        self.inner.custom.locked().extend(ok.iter().cloned());
+        keep_asked(&mut self.inner.custom.locked(), &ok);
         ok
     }
 
@@ -262,13 +299,14 @@ impl Sources {
                 }
             }));
         }
-        let expected = clock::last_closed_session(chrono::Utc::now());
+        let expected = clock::last_closed_session(crate::clock::utc());
         let stale = self.state.as_ref().map(|s| s.asof) < expected;
         if stale && self.state_task.is_none() && self.state_checked.is_none_or(|t| t.elapsed() >= STATE_RECHECK) {
             self.state_checked = Some(Instant::now());
             let d = downloads.start("state");
+            let have = self.state.as_ref().map(|s| s.asof);
             self.state_task = Some(crate::rt::spawn(async move {
-                let s = state::fetch(Some(&d)).await;
+                let s = state::fetch_unless_cached(Some(&d), have, expected).await;
                 d.finish();
                 s.unwrap_or_else(|e| {
                     eprintln!("[screener] state: {e:#}");
@@ -434,8 +472,10 @@ async fn run(app: HostRef, inner: Arc<Inner>) {
             return;
         }
         let started = Instant::now();
-        let today = clock::ny_date_ms(chrono::Utc::now().timestamp_millis() as f64);
-        let wanted: Vec<String> = inner.custom.locked().iter().cloned().collect();
+        let today = clock::ny_date_ms(crate::clock::utc().timestamp_millis() as f64);
+        // Sorted: the same lengths asked for in another order change nothing in the table.
+        let mut wanted: Vec<String> = inner.custom.locked().clone();
+        wanted.sort();
         src.start(today, &wanted, &inner.downloads).await;
 
         // No table yet: the REST snapshot starts now and races the feed's connection. Either can take from 1 s to
@@ -590,23 +630,48 @@ async fn run(app: HostRef, inner: Arc<Inner>) {
     }
 }
 
+/// One pass of the background prefetch: the state of the last closed session and today's reference list, each
+/// only when the copy on disk is older.
+async fn prefetch() {
+    let now = crate::clock::utc();
+    let expected = clock::last_closed_session(now);
+    let have = state::cached_asof();
+    if have < expected {
+        if let Err(e) = state::fetch_unless_cached(None, have, expected).await {
+            eprintln!("[screener] prefetch state: {e:#}");
+        }
+    }
+    let today = clock::ny_date_ms(now.timestamp_millis() as f64);
+    if today.is_some() && refs_cache_day() != today {
+        match market_rest::fetch_reference_tickers_counted(None).await {
+            Ok(list) => {
+                let _ = tokio::task::spawn_blocking(move || write_refs_cache(today, &list)).await;
+            }
+            Err(e) => eprintln!("[screener] prefetch reference tickers: {e:#}"),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct RefsCache {
     day: NaiveDate,
     tickers: Vec<RefTicker>,
 }
 
-/// The saved reference list. `screener_refs.json` (before 15/10/2026) held
-/// the upstream type codes and field names; it is deleted on the first read.
+/// The saved reference list. Older files are deleted on the first read: `screener_refs.json` (before 15/10/2026) held
+/// the upstream type codes and field names, `screener_refs_v2.json` (before 27/11/2026) neither the OTC market nor
+/// the reference's exchange names.
 fn refs_cache_path() -> PathBuf {
-    crate::data::cache_root().join("screener_refs_v2.json")
+    crate::data::cache_root().join("screener_refs_v3.json")
 }
 
 /// The saved reference list and its day. An older day's list serves until today's arrives: names and types rarely
 /// change, and without them the first table matches no type or exchange filter.
 fn read_refs_cache() -> Option<(NaiveDate, Vec<RefTicker>)> {
     if let Some(dir) = refs_cache_path().parent() {
-        let _ = std::fs::remove_file(dir.join("screener_refs.json"));
+        for old in ["screener_refs.json", "screener_refs_v2.json"] {
+            let _ = std::fs::remove_file(dir.join(old));
+        }
     }
     let c: RefsCache = serde_json::from_slice(&std::fs::read(refs_cache_path()).ok()?).ok()?;
     let tickers = c
@@ -620,9 +685,38 @@ fn read_refs_cache() -> Option<(NaiveDate, Vec<RefTicker>)> {
     Some((c.day, tickers))
 }
 
+/// The day of the saved reference list, read from the start of the file (`{"day":"…"`, the first field written)
+/// without parsing the list.
+fn refs_cache_day() -> Option<NaiveDate> {
+    use std::io::Read;
+    let mut head = [0u8; 32];
+    let n = std::fs::File::open(refs_cache_path()).ok()?.read(&mut head).ok()?;
+    let rest = std::str::from_utf8(&head[..n]).ok()?.strip_prefix("{\"day\":\"")?;
+    NaiveDate::parse_from_str(rest.get(..10)?, "%Y-%m-%d").ok()
+}
+
 fn write_refs_cache(day: Option<NaiveDate>, list: &[RefTicker]) {
     let Some(day) = day else { return };
     if let Ok(bytes) = serde_json::to_vec(&RefsCache { day, tickers: list.to_vec() }) {
         let _ = crate::files::write_atomic(&refs_cache_path(), &bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_lengths_asked_for_longest_ago_leave_first() {
+        let ids = |r: std::ops::Range<usize>| r.map(|n| format!("EMA{n}")).collect::<Vec<_>>();
+        let mut kept = Vec::new();
+        keep_asked(&mut kept, &ids(1..CUSTOM_MAX + 1));
+        // Asked for again: kept once, as the last one.
+        keep_asked(&mut kept, &["EMA1".into(), "EMA1".into()]);
+        assert_eq!(kept.len(), CUSTOM_MAX);
+        keep_asked(&mut kept, &["RSI21".into()]);
+        assert_eq!(kept.len(), CUSTOM_MAX);
+        assert!(!kept.contains(&"EMA2".to_string()) && kept.contains(&"EMA1".to_string()));
+        assert_eq!(kept.last().unwrap(), "RSI21");
     }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Row } from "../watchlist";
+import type { Group, Row } from "../watchlist";
 
 const kv = vi.hoisted(() => ({ store: new Map<string, string>() }));
 vi.mock("../kv", () => ({
@@ -11,19 +11,25 @@ vi.mock("../kv", () => ({
 vi.mock("../datafeed", () => ({
   isFullSymbol: (s: string) => s.includes(":"),
   tickerOf: (s: string) => s.slice(s.indexOf(":") + 1),
+  shownTicker: (s: string) => s.slice(s.indexOf(":") + 1).replace(/~\d{8}$/, ""),
   toFullSymbol: (s: string) => Promise.resolve(`NASDAQ:${s}`),
 }));
 
 import {
   DELETED_LIST_ID,
   canMoveItems,
+  canNestItems,
+  canUnnestItems,
   colorListId,
+  giveFullNames,
   isDeletedList,
   isSectionId,
   listItems,
   sectionId,
   sectionNameOf,
+  sectionParents,
   shownItems,
+  withSectionContent,
   watchlistStore as wl,
 } from "../watchlist-store";
 import { flagOf, flagSymbols } from "../symbol-flags";
@@ -31,12 +37,13 @@ import { MAX_LIST_ITEMS, listItemCount, onListFull, type ListFullKind } from "..
 
 const row = (ticker: string): Row => ({ ticker, short: ticker.slice(ticker.indexOf(":") + 1), last: "—", changePercent: "", prePostChange: "" });
 const items = () => listItems(wl.active()!);
-/** A fresh active list holding `spec`: tickers, and "#NAME" for a section header. */
+/** A fresh active list holding `spec`: tickers, "#NAME" for a section header, "##NAME" for a subsection's. */
 function fresh(spec: string[]): string {
-  const groups: { name: string; rows: Row[] }[] = [];
+  const groups: Group[] = [];
   const extras: Row[] = [];
   for (const s of spec) {
-    if (s.startsWith("#")) groups.push({ name: s.slice(1), rows: [] });
+    if (s.startsWith("##")) groups.push({ name: s.slice(2), rows: [], level: 2 });
+    else if (s.startsWith("#")) groups.push({ name: s.slice(1), rows: [] });
     else (groups.length ? groups[groups.length - 1].rows : extras).push(row(s));
   }
   if (groups.length) return wl.importList("Test", groups, extras)!;
@@ -46,6 +53,36 @@ function fresh(spec: string[]): string {
   return id;
 }
 const S = sectionId;
+
+describe("a user's list named \"Color ...\"", () => {
+  it("is a list like the others: offered while empty, deleted", () => {
+    const id = wl.createList("Color picks");
+    expect(id).toBe("color-picks");
+    wl.setActive("watchlist");
+    expect(wl.shownLists().map((l) => l.id)).toContain(id);
+    wl.deleteList(id);
+    expect(wl.lists().map((l) => l.id)).not.toContain(id);
+  });
+  it("named as a colour, it does not take the colour list's place", () => {
+    const id = wl.createList("Color blue");
+    expect(id).not.toBe(colorListId("blue"));
+    wl.deleteList(id);
+    wl.deleteList(colorListId("blue"));
+    expect(wl.lists().map((l) => l.id)).toContain(colorListId("blue"));
+    expect(wl.lists().map((l) => l.id)).not.toContain(id);
+  });
+});
+
+describe("bare tickers", () => {
+  it("take their full name, or go when the list holds the symbol already", () => {
+    fresh(["NASDAQ:NFLX", "NASDAQ:ADBE", "#MORE", "NASDAQ:AMD"]);
+    // Pasted from elsewhere: two already there (one in a section), one new between them.
+    wl.addSymbols(["NFLX", "MU", "AMD"].map(row), null);
+    const l = JSON.parse(JSON.stringify(wl.active()!));
+    giveFullNames(l, new Map(["NFLX", "MU", "AMD"].map((t) => [t, `NASDAQ:${t}`])));
+    expect(listItems(l)).toEqual(["NASDAQ:NFLX", "NASDAQ:ADBE", S("MORE"), "NASDAQ:AMD", "NASDAQ:MU"]);
+  });
+});
 
 describe("item ids", () => {
   it("section ids carry a ### prefix", () => {
@@ -67,28 +104,52 @@ describe("item ids", () => {
 });
 
 describe("canMoveItems", () => {
-  const collapsed = new Set(["S2"]);
-  // S2 is collapsed (its rows hidden); S3 is expanded and empty.
-  const shown = ["A", S("S1"), "B", "C", S("S2"), S("S3")];
+  // S2 is collapsed (its rows hidden); S3 is expanded and empty; T is a subsection of S3.
+  const groups: Group[] = [
+    { name: "S1", rows: [] },
+    { name: "S2", rows: [] },
+    { name: "S3", rows: [] },
+    { name: "T", rows: [], level: 2 },
+  ];
+  const shown = ["A", S("S1"), "B", "C", S("S2"), S("S3"), S("T"), "D"];
 
-  it("symbols and expanded sections go anywhere", () => {
-    expect(canMoveItems(shown, collapsed, ["B"], "A", false)).toBe(true);
-    expect(canMoveItems(shown, collapsed, [S("S1")], "C", true)).toBe(true);
+  it("symbols go anywhere", () => {
+    expect(canMoveItems(shown, groups, ["B"], "A", false)).toBe(true);
+    expect(canMoveItems(shown, groups, ["B", "D"], "C", true)).toBe(true);
   });
 
-  it("a collapsed section lands only on a section boundary", () => {
-    expect(canMoveItems(shown, collapsed, [S("S2")], S("S1"), false)).toBe(true);
-    expect(canMoveItems(shown, collapsed, [S("S2")], "A", true)).toBe(true); // A is followed by a header
-    expect(canMoveItems(shown, collapsed, [S("S2")], "C", true)).toBe(true);
-    expect(canMoveItems(shown, collapsed, [S("S2")], "B", false)).toBe(false);
-    expect(canMoveItems(shown, collapsed, [S("S2")], "B", true)).toBe(false);
-    expect(canMoveItems(shown, collapsed, [S("S2")], S("S3"), true)).toBe(true); // the last item
+  it("a section, collapsed or not, lands only on a section boundary", () => {
+    for (const sec of [S("S1"), S("S2")]) {
+      expect(canMoveItems(shown, groups, [sec], S("S3"), false)).toBe(true);
+      expect(canMoveItems(shown, groups, [sec], "A", true)).toBe(true); // A is followed by a header
+      expect(canMoveItems(shown, groups, [sec], "C", true)).toBe(true);
+      expect(canMoveItems(shown, groups, [sec], "B", false)).toBe(false);
+      expect(canMoveItems(shown, groups, [sec], "B", true)).toBe(false);
+      expect(canMoveItems(shown, groups, [sec], "D", true)).toBe(true); // the last item
+    }
   });
 
-  it("a collapsed section does not travel with symbols or a section holding rows", () => {
-    expect(canMoveItems(shown, collapsed, [S("S2"), "B"], S("S1"), false)).toBe(false);
-    expect(canMoveItems(shown, collapsed, [S("S2"), S("S1")], "A", false)).toBe(false);
-    expect(canMoveItems(shown, collapsed, [S("S2"), S("S3")], S("S1"), false)).toBe(true); // S3 is empty
+  it("a section does not land among another section's subsections; a subsection does", () => {
+    expect(canMoveItems(shown, groups, [S("S1")], S("T"), false)).toBe(false);
+    expect(canMoveItems(shown, groups, [S("S1")], S("S3"), true)).toBe(false);
+    expect(canMoveItems(shown, groups, [S("T")], S("S2"), false)).toBe(true);
+    expect(canMoveItems(shown, groups, [S("T"), "D"], "C", true)).toBe(true);
+  });
+});
+
+describe("withSectionContent", () => {
+  const l = {
+    extras: [row("A")],
+    groups: [
+      { name: "P", rows: [row("B")] },
+      { name: "S", rows: [row("C")], level: 2 as const },
+      { name: "Q", rows: [row("D")] },
+    ],
+  };
+  it("a section brings its rows and subsections, a subsection its rows", () => {
+    expect(withSectionContent(l, [S("P")])).toEqual([S("P"), "B", S("S"), "C"]);
+    expect(withSectionContent(l, [S("S"), "A"])).toEqual(["A", S("S"), "C"]);
+    expect(withSectionContent(l, [S("Q"), "B"])).toEqual(["B", S("Q"), "D"]);
   });
 });
 
@@ -160,6 +221,30 @@ describe("watchlistStore: lists", () => {
     expect(wl.active()!.favorite).toBe(true);
     wl.toggleFavorite(id);
     expect(wl.active()!.favorite).toBe(false);
+  });
+
+  it("sets and removes a list's emoji, not on Deleted symbols", () => {
+    const id = wl.createList("Rockets");
+    wl.setListEmoji(id, "🚀");
+    expect(wl.active()!.emoji).toBe("🚀");
+    wl.setListEmoji(id, "");
+    expect(wl.active()!.emoji).toBeNull();
+    wl.setListEmoji(DELETED_LIST_ID, "🚀");
+    expect(wl.lists().find((l) => l.id === DELETED_LIST_ID)?.emoji ?? null).toBeNull();
+  });
+
+  it("moves a list before or after another one", () => {
+    const a = wl.createList("Move A");
+    const b = wl.createList("Move B");
+    const c = wl.createList("Move C");
+    const order = () => wl.lists().map((l) => l.id).filter((x) => [a, b, c].includes(x));
+    wl.moveList(c, a, false);
+    expect(order()).toEqual([c, a, b]);
+    wl.moveList(c, b, true);
+    expect(order()).toEqual([a, b, c]);
+    wl.moveList(a, a, true);
+    wl.moveList(a, "missing", true);
+    expect(order()).toEqual([a, b, c]);
   });
 
   it("imports a flat list as one IMPORTED section, dedupes section names", () => {
@@ -279,6 +364,23 @@ describe("watchlistStore: symbols", () => {
     // A missing anchor falls back to the end of the list.
     wl.addSymbols([row("W")], { section: "NOPE", after: "Q" });
     expect(items()[items().length - 1]).toBe("W");
+  });
+
+  it("a ###NAME item starts a section at the anchor; the rows after it join it (#434)", () => {
+    fresh(["A", "#S1", "B"]);
+    expect(wl.addSymbols([row(S("NEW")), row("X:N"), row("X:Z")], null)).toEqual([S("NEW"), "X:N", "X:Z"]);
+    expect(items()).toEqual(["A", S("S1"), "B", S("NEW"), "X:N", "X:Z"]);
+    // After a row: the section's later rows move under the new header, as in the reference.
+    fresh(["A", "#S1", "B", "C"]);
+    wl.addSymbols([row(S("MID")), row("X:M")], { section: "S1", after: "B" });
+    expect(items()).toEqual(["A", S("S1"), "B", S("MID"), "X:M", "C"]);
+    // A section already in the list and an empty name are skipped; its symbols still go in at the anchor.
+    wl.addSymbols([row(S("S1")), row(S("")), row("X:Q")], { section: "S1" });
+    expect(items()).toEqual(["A", S("S1"), "X:Q", "B", S("MID"), "X:M", "C"]);
+    // In a list with no section: the ungrouped rows stay before it.
+    fresh(["A"]);
+    wl.addSymbols([row(S("TECH")), row("X:T")], null);
+    expect(items()).toEqual(["A", S("TECH"), "X:T"]);
   });
 
   it("removed symbols go to Deleted symbols (newest last, no duplicates, no flags)", () => {
@@ -529,5 +631,137 @@ describe("watchlistStore: at most 1,000 symbols and sections per list (#358)", (
     expect(wl.setRowsFlag(["NASDAQ:ONEMORE"], "cyan")).toBe(true);
     expect(warned).toEqual(["flags", "flags"]);
     wl.setRowsFlag(syms, null);
+  });
+});
+
+describe("watchlistStore: subsections", () => {
+  const levels = () => wl.active()!.groups.map((g) => `${g.level === 2 ? "  " : ""}${g.name}`);
+
+  it("a subsection belongs to the section above it; the first section cannot be one", () => {
+    fresh(["##A", "X", "#P", "Y", "##S1", "Z", "##S2"]);
+    expect(levels()).toEqual(["A", "P", "  S1", "  S2"]);
+    expect([...sectionParents(wl.active()!.groups)]).toEqual([["S1", "P"], ["S2", "P"]]);
+  });
+
+  it("a collapsed section hides its subsections and their rows", () => {
+    fresh(["#P", "A", "##S", "B", "#Q", "C"]);
+    expect(shownItems(wl.active()!, new Set(["P"]))).toEqual([S("P"), S("Q"), "C"]);
+    expect(shownItems(wl.active()!, new Set(["S"]))).toEqual([S("P"), "A", S("S"), S("Q"), "C"]);
+  });
+
+  it("a removed section's subsections become sections", () => {
+    fresh(["#P", "A", "##S", "B", "#Q", "C", "##T"]);
+    wl.removeItems([S("P")]);
+    expect(levels()).toEqual(["S", "Q", "  T"]);
+    expect(items()).toEqual(["A", S("S"), "B", S("Q"), "C", S("T")]);
+    wl.removeSectionFrom(wl.activeId(), "Q");
+    expect(levels()).toEqual(["S", "T"]);
+  });
+
+  it("a collapsed section moves with its subsections and their rows", () => {
+    fresh(["#P", "A", "##S", "B", "#Q", "C"]);
+    wl.setSectionsCollapsed(["P"], true);
+    wl.moveItems([S("P")], "C", true, new Set(["P"]));
+    expect(items()).toEqual([S("Q"), "C", S("P"), "A", S("S"), "B"]);
+    expect(levels()).toEqual(["Q", "P", "  S"]);
+  });
+
+  it("a ####NAME item makes a subsection; a row added to it opens its section", () => {
+    fresh(["#P", "A"]);
+    wl.addSymbols([row("####S"), row("B")], null);
+    expect(levels()).toEqual(["P", "  S"]);
+    expect(items()).toEqual([S("P"), "A", S("S"), "B"]);
+    wl.setSectionsCollapsed(["P", "S"], true);
+    wl.addSymbols([row("C")], { section: "S", after: "B" });
+    expect(wl.active()!.collapsed).toEqual([]);
+  });
+
+  it("a section added in a subsection is a subsection", () => {
+    fresh(["#P", "A", "##S", "B", "C"]);
+    const name = wl.addSection("C");
+    expect(levels()).toEqual(["P", "  S", `  ${name}`]);
+  });
+
+  it("createListWith keeps the subsections named", () => {
+    const before = wl.activeId();
+    const nm = wl.createListWith(["P", row("A"), "S", row("B")], "Nested", new Set(["S"]))!;
+    wl.setActive(wl.lists().find((l) => l.name === nm)!.id);
+    expect(levels()).toEqual(["P", "  S"]);
+    wl.setActive(before);
+  });
+});
+
+describe("watchlistStore: moving whole sections, naming rows", () => {
+  it("a section moved with its rows and subsections keeps them", () => {
+    fresh(["#P", "A", "##S", "B", "#Q", "C"]);
+    wl.moveItems([S("P"), "A", S("S"), "B"], "C", true, new Set());
+    expect(items()).toEqual([S("Q"), "C", S("P"), "A", S("S"), "B"]);
+    expect(wl.active()!.groups.map((g) => g.level ?? 1)).toEqual([1, 1, 2]);
+  });
+
+  it("names a row and takes the name back", () => {
+    fresh(["#P", "NVDA*2+AAPL*3"]);
+    wl.setRowName("NVDA*2+AAPL*3", "  BigCap ");
+    expect(wl.active()!.groups[0].rows[0].name).toBe("BigCap");
+    wl.setRowName("NVDA*2+AAPL*3", "");
+    expect("name" in wl.active()!.groups[0].rows[0]).toBe(false);
+  });
+});
+
+describe("watchlistStore: nesting a section by dragging it onto another", () => {
+  const levels = () => wl.active()!.groups.map((g) => `${g.level === 2 ? "  " : ""}${g.name}`);
+
+  it("canNestItems: sections only, into a section that is not a subsection nor dragged", () => {
+    const groups: Group[] = [{ name: "P", rows: [] }, { name: "S", rows: [], level: 2 }, { name: "Q", rows: [] }];
+    expect(canNestItems(groups, [S("Q"), "A"], S("P"))).toBe(true);
+    expect(canNestItems(groups, ["A"], S("P"))).toBe(false);
+    expect(canNestItems(groups, [S("Q")], S("S"))).toBe(false);
+    expect(canNestItems(groups, [S("P")], S("P"))).toBe(false);
+    expect(canNestItems(groups, [S("P")], "A")).toBe(false);
+  });
+
+  it("goes in at the end of the section, after its rows and subsections, with its rows", () => {
+    fresh(["#P", "A", "##S", "B", "#Q", "C", "#R", "D"]);
+    wl.moveItems([S("R"), "D"], S("P"), true, new Set(), "into");
+    expect(items()).toEqual([S("P"), "A", S("S"), "B", S("R"), "D", S("Q"), "C"]);
+    expect(levels()).toEqual(["P", "  S", "  R", "Q"]);
+  });
+
+  it("a section's own subsections come along as siblings; a collapsed target opens", () => {
+    fresh(["#P", "A", "#Q", "B", "##T", "C"]);
+    wl.setSectionsCollapsed(["P"], true);
+    wl.moveItems([S("Q"), "B", S("T"), "C"], S("P"), true, new Set(["P"]), "into");
+    expect(items()).toEqual([S("P"), "A", S("Q"), "B", S("T"), "C"]);
+    expect(levels()).toEqual(["P", "  Q", "  T"]);
+    expect(wl.active()!.collapsed).toEqual([]);
+  });
+
+  it("dragged out of its section (to the start edge), a subsection is a section right after it", () => {
+    fresh(["#P", "A", "##S", "B", "##T", "C", "#Q", "D"]);
+    wl.moveItems([S("S"), "B"], S("P"), true, new Set(), "out");
+    expect(levels()).toEqual(["P", "  T", "S", "Q"]);
+    expect(items()).toEqual([S("P"), "A", S("T"), "C", S("S"), "B", S("Q"), "D"]);
+    wl.moveItems([S("T"), "C"], S("Q"), true, new Set(), "out");
+    expect(levels()).toEqual(["P", "S", "Q", "T"]);
+  });
+
+  it("canUnnestItems: subsections only, out of a section that is not among them", () => {
+    const groups: Group[] = [{ name: "P", rows: [] }, { name: "S", rows: [], level: 2 }, { name: "Q", rows: [] }];
+    expect(canUnnestItems(groups, [S("S"), "A"], S("P"))).toBe(true);
+    expect(canUnnestItems(groups, [S("Q")], S("P"))).toBe(false);
+    expect(canUnnestItems(groups, ["A"], S("P"))).toBe(false);
+    expect(canUnnestItems(groups, [S("S")], S("S"))).toBe(false);
+  });
+
+  it("a subsection moved among another section's subsections stays one", () => {
+    fresh(["#P", "##S", "A", "#Q", "##T", "B", "#R"]);
+    wl.moveItems([S("S"), "A"], S("T"), false, new Set());
+    expect(levels()).toEqual(["P", "Q", "  S", "  T", "R"]);
+  });
+
+  it("refuses a nest into a subsection", () => {
+    fresh(["#P", "##S", "A", "#Q", "B"]);
+    wl.moveItems([S("Q"), "B"], S("S"), true, new Set(), "into");
+    expect(levels()).toEqual(["P", "  S", "Q"]);
   });
 });

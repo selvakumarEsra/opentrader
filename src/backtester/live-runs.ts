@@ -8,7 +8,7 @@
  */
 import { applyDelta, encodeDelta, type DeltaBound } from '../window/chart/indicators/study-worker-types';
 import { listsCopied, resumedBound } from './live-broker-state';
-import { createStrategyRun, type OakScriptRunOptions, type OakScriptStrategyRun } from './oakscript';
+import { createStrategyRun, drawnResult, type OakScriptRunOptions, type OakScriptStrategyRun } from './oakscript';
 import type { BacktestReport, Bar } from './types';
 
 /** A request of a live run: its `bars` are the bars from `from` (0: all of them). */
@@ -196,7 +196,7 @@ export function updateLiveStrategy(
     kept.drop(live.key);
     throw err;
   }
-  const visuals = out.script.drawingKinds.length ? { ...out.script.result, drawingKinds: out.script.drawingKinds } : out.script.result;
+  const visuals = drawnResult(out.script);
   // The report rides with the drawn outputs, as its changes too (a long backtest's report is megabytes: its trades,
   // equity and buy & hold). A copy is kept: the report holds lists the broker goes on changing (its filled orders).
   const report = out.report ? listsCopied(out.report) : undefined;

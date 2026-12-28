@@ -22,6 +22,7 @@ import { createSignal } from "solid-js";
 import { renumberCharts, type LayoutId } from "../window/chart/layouts";
 import type { LayoutSyncState } from "../window/chart/layout-sync";
 import { revivePaneSettings, reviveStudies, type LayoutSizes, type PaneChart } from "../window/shell/tabs";
+import { hash, type LayoutParts } from "../window/shell/layout-step";
 import type { HeaderMenuDef } from "../window/header/header-menus/registry";
 import type { Drawing } from "lightweight-charts-drawing/core/types";
 import * as kv from "./kv";
@@ -118,7 +119,7 @@ function commit(list: SavedLayout[]): void {
 
 /** Detach a snapshot from the live chart state (drawings/panes are arrays of
  *  objects shared with the store) so later edits can't mutate what we saved. */
-function cloneSnapshot(s: LayoutSnapshot): LayoutSnapshot {
+export function cloneSnapshot(s: LayoutSnapshot): LayoutSnapshot {
   return JSON.parse(JSON.stringify(s)) as LayoutSnapshot;
 }
 
@@ -170,6 +171,14 @@ export function removeLayout(id: string): void {
   commit(layouts().filter((l) => l.id !== id));
 }
 
+/** A drawing scope key of a snapshot (`l:<tab id>:<symbol>`, `p:<chart id>:<symbol>`, `<symbol>`; drawing-store.ts)
+ *  for tab `tabId` and the chart ids `chartId` gives: the snapshot holds the ids of the tab that saved it. */
+export function scopeKeyFor(key: string, tabId: string, chartId: (id: string) => string): string {
+  const m = /^([lp]):([^:]*):(.*)$/.exec(key);
+  if (!m) return key;
+  return `${m[1]}:${m[1] === "l" ? tabId : chartId(m[2])}:${m[3]}`;
+}
+
 /** Value-equality of two snapshots (used for the dirty check). The chart
  *  geometry (template + panes) is always compared; drawings are compared only
  *  when BOTH snapshots carry a map, so a pre-drawing-capture layout isn't
@@ -179,25 +188,62 @@ export function removeLayout(id: string): void {
  *  and a rename count as changes; scroll/zoom never mark a layout changed,
  *  nor does selecting another chart of the layout): the snapshot's
  *  activePane, a pane's visibleLogicalRange, and the settings stamps
- *  settingsFp / settingsRev. All of them are still saved. Both sides' settings go through the same revive
- *  + migration, so a layout saved before a SETTINGS_REV bump compares equal
- *  to itself once opened. */
+ *  settingsFp / settingsRev. The ids of the tab and charts it was saved from are left out too (another tab showing the
+ *  layout has its own): the drawings are compared by chart place. All of them are still saved.
+ *  Both sides' settings go through the same revive + migration, so a layout
+ *  saved before a SETTINGS_REV bump compares equal to itself once opened. */
 function comparablePanes(panes: PaneChart[]): unknown[] {
   return panes.map((p) => {
-    const { visibleLogicalRange: _v, settingsFp: _f, settingsRev: _r, ...rest } = { ...p, ...reviveStudies(p), ...revivePaneSettings(p) };
+    const { id: _i, visibleLogicalRange: _v, settingsFp: _f, settingsRev: _r, ...rest } = { ...p, ...reviveStudies(p), ...revivePaneSettings(p) };
     return rest;
   });
 }
 
+/** A drawing scope key with the place of its chart instead of the ids of the tab and chart. */
+function comparableDrawingKey(s: Pick<LayoutSnapshot, "panes" | "hiddenPanes">, key: string): string {
+  const place = new Map([...s.panes, ...(s.hiddenPanes ?? [])].map((p, i) => [p.id, String(i)]));
+  return scopeKeyFor(key, "", (id) => place.get(id) ?? id);
+}
+
+function comparableDrawings(s: LayoutSnapshot): unknown[] {
+  return Object.entries(s.drawings ?? {}).map(([key, list]) => [comparableDrawingKey(s, key), list]);
+}
+
+/** The charts of a snapshot (template, charts, chart sizes set with the splitters) as one text to compare. */
+function comparableCharts(s: LayoutSnapshot): string {
+  return JSON.stringify({ layout: s.layout, panes: comparablePanes(s.panes), hidden: comparablePanes(s.hiddenPanes ?? []), sizes: s.layoutSizes ?? {} });
+}
+
 export function snapshotsEqual(a: LayoutSnapshot, b: LayoutSnapshot): boolean {
-  const core = (s: LayoutSnapshot) =>
-    JSON.stringify({ layout: s.layout, panes: comparablePanes(s.panes), hidden: comparablePanes(s.hiddenPanes ?? []) });
-  if (core(a) !== core(b)) return false;
-  // Chart sizes set with the splitters are part of the layout.
-  if (JSON.stringify(a.layoutSizes ?? {}) !== JSON.stringify(b.layoutSizes ?? {})) return false;
+  if (comparableCharts(a) !== comparableCharts(b)) return false;
   if (a.sync && b.sync && JSON.stringify(a.sync) !== JSON.stringify(b.sync)) return false;
-  if (a.drawings && b.drawings) return JSON.stringify(a.drawings) === JSON.stringify(b.drawings);
+  if (a.drawings && b.drawings) return JSON.stringify(comparableDrawings(a)) === JSON.stringify(comparableDrawings(b));
   return true;
+}
+
+const drawingPart = (s: Pick<LayoutSnapshot, "panes" | "hiddenPanes">, key: string) => `d:${comparableDrawingKey(s, key)}`;
+
+/** The fingerprints of a snapshot (window/shell/layout-step.ts), on what `snapshotsEqual` compares. */
+export function layoutParts(s: LayoutSnapshot): LayoutParts {
+  const parts: LayoutParts = { charts: hash(comparableCharts(s)) };
+  if (s.sync) parts.sync = hash(JSON.stringify(s.sync));
+  if (s.drawings) {
+    parts.drawings = "1";
+    for (const [key, list] of Object.entries(s.drawings)) if (list.length) parts[drawingPart(s, key)] = hash(JSON.stringify(list));
+  }
+  return parts;
+}
+
+/** `parts` once the drawings of scope `key` were changed elsewhere to `list`. */
+export function withDrawings(parts: LayoutParts, s: Pick<LayoutSnapshot, "panes" | "hiddenPanes">, key: string, list: Drawing[]): LayoutParts {
+  const { [drawingPart(s, key)]: _was, ...rest } = parts;
+  return list.length ? { ...rest, [drawingPart(s, key)]: hash(JSON.stringify(list)) } : rest;
+}
+
+/** The live snapshot equals the saved one. The live side goes through the same copy as a save first, so a value the
+ *  saved copy cannot hold as it is (it keeps it as JSON) does not leave the layout unsaved right after a save. */
+export function matchesSaved(live: LayoutSnapshot, saved: LayoutSnapshot): boolean {
+  return snapshotsEqual(cloneSnapshot(live), saved);
 }
 
 // ── Autosave preference ──────────────────────────────────────────────────────

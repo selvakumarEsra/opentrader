@@ -145,29 +145,35 @@ verifies:
 ## India's rows MUST carry the hub's daily state, with the broker's live quotes on top
 
 Update (owner, 26/12/2026): India must work as the US market does, even when the broker's login fails. While the
-market data hub is set (Settings > Market data hub), the India market reads the hub's India screener state
-(market-data-hub REQ-ISR-004, REQ-ISR-005) when it opens and again every 15 minutes: per listing, the last daily
-bar, the technical columns under the US screener's keys, the market cap, the AMFI category, the indexes, the sector,
-the segment and the instrument kind. It is joined to the plugin's rows by ticker:
+market data hub is set (Settings > Market data hub), or the user is signed in to it, the India market reads the
+hub's India screener state (market-data-hub REQ-ISR-004, REQ-ISR-005), the copy the app downloads in the background
+and checks every 15 minutes with its ETag (specs/india-hub-market.md REQ-INHUB-013): per listing, the last daily bar,
+the technical columns under the US screener's keys, the market cap, the AMFI category, the indexes, the sector, the
+segment and the instrument kind. It is joined to the plugin's rows by ticker (REQ-INHUB-012):
 - a row whose plugin quote has no price shows the hub's last close, change, change %, volume and day's range;
-- a row with a live quote keeps the plugin's price, and the plugin's own values win over the hub's;
-- the hub's columns fill every value the plugin does not give, so the US filters and columns (Index, Sector, Mkt cap,
-  RSI, moving averages, performance…) work for India;
+- a row with a live quote shows the plugin's price, and the hub's columns are stepped with that live bar;
+- the hub's columns give the US filters and columns (Index, Sector, Mkt cap, RSI, moving averages, performance…) for
+  India;
 - a listing the hub serves and the plugin does not list is still a row; a plugin row the hub does not know (an
-  index) keeps its own values, and an index row reads instrument Index and its exchange as segment.
-The state is kept while the panel is open; a hub that fails keeps the last state and the status names the error.
+  index) keeps its own quote, and an index row reads instrument Index and its exchange as segment.
+A hub that fails keeps the last state, and the market's status names the hub's error beside the plugin's.
+As merged (27/12/2026): the state is the one copy of REQ-INHUB-013, not a second download per panel, and a live
+row's columns are the hub's stepped ones (REQ-INHUB-012) rather than the plugin's own values.
 Without the hub, the rows are the plugin's alone, as before (REQ-SCREEN-MKT-002.A6).
 
 implementations:
-  - src-tauri/src/plugins/screener.rs:table_of
+  - src-tauri/src/plugins/screener.rs:india_table
+  - src-tauri/src/plugins/screener.rs:india_view
   - src-tauri/src/plugins/screener.rs:catalog_of
-  - src-tauri/src/hub_market.rs:india_state
+  - src-tauri/src/hub_screener.rs:error
+  - src-tauri/crates/core/src/screener/india.rs:with_listings
   - src-tauri/crates/core/src/screener/fields.rs:STATE
 
 verifies:
   - src-tauri/src/plugins/screener.rs:the_hub_state_fills_rows_the_plugin_cannot_price
   - src-tauri/src/plugins/screener.rs:a_live_quote_wins_over_the_hub
   - src-tauri/src/plugins/screener.rs:no_listing_is_left_out
+  - src-tauri/crates/core/src/screener/india.rs:listings_add_the_plugins_index_and_fold_invits
 
 ## Acceptance
 <!-- id: REQ-SCREEN-MKT-011.A1 -->

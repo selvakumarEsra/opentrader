@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Community links are read in a build with community on (VITE_COMMUNITY_ENABLED=1); off is the last case.
+vi.hoisted(() => {
+  vi.stubEnv("VITE_COMMUNITY_ENABLED", "1");
+  vi.stubEnv("VITE_COMMUNITY_URL", "https://hub.example/community");
+});
+
 import { linkedPost, openedLink, postOfLink } from "../deep-link";
 
 describe("opentrader:// links", () => {
@@ -13,13 +20,15 @@ describe("opentrader:// links", () => {
 });
 
 describe("links the main menu opens from the clipboard", () => {
-  const site = "https://community.opentrader.markets";
+  const site = "https://hub.example/community";
   it("reads an app link or a post's page", () => {
     expect(postOfLink("opentrader://post/tkjs1al6fa", site)).toBe("tkjs1al6fa");
-    expect(postOfLink(" https://community.opentrader.markets/p/TKJS1AL6FA/?x=1 ", site)).toBe("tkjs1al6fa");
+    expect(postOfLink(" https://hub.example/community/p/TKJS1AL6FA/?x=1 ", site)).toBe("tkjs1al6fa");
+    expect(postOfLink("https://hub.example/community/t/NSE:RELIANCE/comments/tkjs1al6fa/breakout_on_1m", site)).toBe("tkjs1al6fa");
+    expect(postOfLink("https://hub.example/community/c/general/comments/tkjs1al6fa/?x=1#c", site)).toBe("tkjs1al6fa");
   });
   it("ignores anything else", () => {
-    for (const u of ["", "hello", "https://community.opentrader.markets/", "https://community.opentrader.markets/p/", "https://example.com/p/abc123", "https://community.opentrader.markets/p/abc123/extra"])
+    for (const u of ["", "hello", "https://hub.example/community/", "https://hub.example/community/p/", "https://example.com/p/abc123", "https://hub.example/community/p/abc123/extra", "https://hub.example/community/t/NSE:RELIANCE", "https://hub.example/community/t/NSE:RELIANCE/comments/"])
       expect(postOfLink(u, site)).toBeNull();
   });
 });
@@ -30,5 +39,17 @@ describe("links the app opens (#350)", () => {
     expect(openedLink("opentrader://chart?symbol=ARRY&interval=60")).toEqual({ chart: { symbol: "ARRY", interval: "60" } });
     expect(openedLink("https://demo.opentrader.markets/chart/?symbol=ARRY")).toEqual({ chart: { symbol: "ARRY" } });
     expect(openedLink("hello")).toBeNull();
+  });
+});
+
+describe("links the app opens with community off (REQ-UPS-015)", () => {
+  it("opens no post, charts still", async () => {
+    vi.resetModules();
+    vi.stubEnv("VITE_COMMUNITY_ENABLED", undefined);
+    const off = await import("../deep-link");
+    expect(off.openedLink("opentrader://post/tkjs1al6fa")).toBeNull();
+    expect(off.postOfLink("https://community.opentrader.markets/p/tkjs1al6fa", "https://community.opentrader.markets")).toBeNull();
+    expect(off.openedLink("opentrader://chart?symbol=ARRY")).toEqual({ chart: { symbol: "ARRY" } });
+    vi.unstubAllEnvs();
   });
 });

@@ -1,6 +1,6 @@
 # OpenTrader Plugin API
 
-Plugin API version **8**. Version 2 adds `exchanges` (a data plugin serving several exchanges). Version 3 adds `password` settings, settings shown for another setting's value (`when`), a data folder for each plugin (`OPENTRADER_PLUGIN_DATA`), prompts to the user (`plugin.prompt`) and what the plugin is used for (`provides` in `plugin.configure`). Version 4 adds a data plugin's ready-made watchlists (`data.watchlists`). Version 5 adds a data plugin's symbol events: dividends, splits and earnings (`data.events`). Version 6 adds a symbol's extra series such as its open interest (`series`) and its instrument values (`fields`). Version 7 adds a broker's own tabs in the account manager, such as Holdings (`pages` in `broker.state`). Version 8 adds a data plugin's word that its symbols' info changed (`data.symbolInfoChanged`), short messages that go away by themselves (`plugin.toast`) and a data plugin's scripts (`data.scripts`). A plugin of an earlier version works unchanged.
+Plugin API version **12**. Version 2 adds `exchanges` (a data plugin serving several exchanges). Version 3 adds `password` settings, settings shown for another setting's value (`when`), a data folder for each plugin (`OPENTRADER_PLUGIN_DATA`), prompts to the user (`plugin.prompt`) and what the plugin is used for (`provides` in `plugin.configure`). Version 4 adds a data plugin's ready-made watchlists (`data.watchlists`). Version 5 adds a data plugin's symbol events: dividends, splits and earnings (`data.events`). Version 6 adds a symbol's extra series such as its open interest (`series`) and its instrument values (`fields`). Version 7 adds a broker's own tabs in the account manager, such as Holdings (`pages` in `broker.state`). Version 8 adds a data plugin's word that its symbols' info changed (`data.symbolInfoChanged`), short messages that go away by themselves (`plugin.toast`) and a data plugin's scripts (`data.scripts`). Version 9 adds the ticker a symbol trades as (`tradeTicker`). Version 10 adds what scripts read of an instrument (`root`, `expiration`, `isin`, `baseCurrency`, `country`, `sector`, `industry`, `volumeType`). Version 11 adds the bid and ask of a quote (`bid`, `ask`, `bidSize`, `askSize` in `data.quote`). Version 12 adds the app's server clock (`plugin.clock`) and a plugin's server time (`data.serverTime`). A plugin of an earlier version works unchanged.
 
 A plugin is a program outside OpenTrader that supplies:
 
@@ -120,6 +120,22 @@ A newer connection of the same plugin replaces the older one. When the plugin is
 | app → plugin | `plugin.promptAnswer` | notification | `{"id":"…","value":"…"}`: the user's answer to a prompt with an `input`; `value` is `null` when they cancelled. |
 | plugin → app | `plugin.promptDone` | notification | `{"id":"…"}`: closes the prompt (what it waited for happened). |
 | plugin → app | `plugin.toast` | notification | A short message that goes away by itself (Plugin API 8), see below. |
+| app → plugin | `plugin.clock` | notification | The app's server clock (Plugin API 12), see below. |
+| plugin → app | `data.serverTime` | notification | Your server's time (Plugin API 12), see below. |
+
+### Server clock
+
+The app keeps one clock for the market's time: the countdown, the market status, the session's day, and the time of a quote sent without one. It takes it from its own data server, so a computer whose clock is wrong still shows the right time. Between two readings it runs on its own, so a change of the computer's clock does not move it. Without a server time, it is the computer's clock.
+
+`plugin.clock` (app → plugin, Plugin API 12) is sent after `plugin.configure` and whenever the clock moves by a second or more:
+
+```json
+{"time":1795783190223,"offset":3001,"source":"gateway"}
+```
+
+`time` is the server time (UNIX milliseconds) when it was sent, `offset` how far the computer's clock is behind it (milliseconds, negative when ahead), `source` where it came from (`"gateway"`, `"plugin"`, or `null` for the computer's clock). A plugin that stamps its quotes with the computer's clock adds `offset` to its times. Times the source gives (an exchange's time of a trade) need nothing.
+
+`data.serverTime` (plugin → app, Plugin API 12): `{"time":1795783190223}`, your server's time in UNIX milliseconds, just read (from a connection's answer or messages). The app uses it when it has no time of its own data server: the app's comes first. Send it when you connect and every few minutes, not with every quote.
 
 ### Prompts
 
@@ -136,10 +152,12 @@ The app shows it as a dialog in its main window. `id` is the plugin's own. `inpu
 A plugin tells the user that something happened, without stopping them, with `plugin.toast`:
 
 ```json
-{"level":"info","message":"Instrument list reloaded","sound":false}
+{"level":"info","message":"Instrument list reloaded","sound":false,"position":"top-right"}
 ```
 
-The app shows it in its chart windows, with the order toasts, under the plugin's name, and keeps it 10 seconds (25 for an `error`); nothing comes back. `level` is `info`, `warn` or `error` and picks the toast's colour (`info` when left out or unknown). `message` is a short text, shown as given and not translated, on 4 lines at most (the whole text when pointed at); a text over 300 characters is cut. With `"sound": true` the main window plays the alert sound (Thin), unless the sound of alerts is off in Settings > Alerts, at their volume. Any plugin may send it, data or broker, connected to a broker or not. The message is also written to the plugin's log.
+The app shows it in its chart windows, under the plugin's name, and keeps it 10 seconds (25 for an `error`); nothing comes back. `level` is `info`, `warn` or `error` and picks the toast's colour (`info` when left out or unknown). `message` is a short text, shown as given and not translated, on 4 lines at most (the whole text when pointed at); a text over 300 characters is cut. With `"sound": true` the main window plays the alert sound (Thin), unless the sound of alerts is off in Settings > Alerts, at their volume. Any plugin may send it, data or broker, connected to a broker or not. The message is also written to the plugin's log.
+
+`position` is where it shows: `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center` or `bottom-right` (`bottom-left` when left out or unknown). The user may pick one place for every plugin's toasts, or show none, in Settings > Plugins: a plugin can't change that. Several toasts at one place fold into the newest one and the errors, which always stay in view; the rest is under "Show more".
 
 The same message (same level and text) sent again within 10 seconds counts on the toast shown ("×2") instead of adding one, and a plugin shows 5 new toasts of each level a minute at most: the others are only in its log. For an order use `broker.event`, for a line in the account manager's notifications `broker.notice`, and for a question `plugin.prompt`.
 
@@ -183,9 +201,11 @@ Return at most 50 matches; an empty query may return the most used symbols. `typ
 | `intervals` | The resolutions served: minutes (`"1"`, `"5"`, `"60"`…), seconds (`"1S"`…), `"1D"`, `"1W"`, `"1M"`. Intraday bars start on the clock grid of their size in the symbol's time zone (a `"60"` bar starts on the hour). Other minute or second sizes are built by the app from a served size that divides them. Bars that start at the session open (09:30, 10:30…) are built from a served size that divides the time from midnight to the open; with none (only `"60"` for a 09:30 open), the bars keep the served grid (09:00, 10:00…) and the one the open falls in is stamped at the open. Weeks and months are built from days. Add `"1T"` when you serve ticks (`data.ticks`): the app then offers tick charts (1T, 10T, 100T, 1000T and custom tick counts), each bar the next N ticks. The interval picker offers only these; another interval shows that it is not supported. |
 | `history` | Optional. How far back your source serves each family of bars, in calendar days: `{"second":3,"minute":30,"day":365}`, any of the three. The app then asks for nothing older (scrolling back stops there) and never more bars than fit in what it asks. Weeks and months follow `day`. Without it, the app asks as far back as the chart goes (30 years of days) and you answer what you have. |
 | `series` | Optional (Plugin API 6). The symbol's extra series, such as its open interest: `["OI"]`. See [Extra series](#extra-series). |
+| `tradeTicker` | Optional (Plugin API 9), for a plugin that is also the broker: its ticker the symbol trades as, when it is another one. A continuous future gives its contract (`ESZ2026` for `ES1!`): the order ticket, the DOM, positions and orders of its charts use it. Send `data.symbolInfoChanged` when it changes. |
 | `fields` | Optional (Plugin API 6). Values of the instrument to show with it: `[{"name":"Upper circuit","value":2950.5},{"name":"Price band","value":"10%"}]`. See [Instrument values](#instrument-values). |
+| `root`, `expiration`, `isin`, `baseCurrency`, `country`, `sector`, `industry`, `volumeType` | Optional (Plugin API 10). What scripts read of the instrument (`syminfo.*`): the root of a future (`"NIFTY"` for `NIFTY26NOVFUT`; without it, the ticker without a continuous future's `1!` or a contract's month code and year), its last trading day (`"2026-11-25"`), the ISIN, the base currency (`"EUR"` of `EURUSD`; a forex pair of six letters gives it by itself), the two-letter code of the country it trades in, a company's sector and industry, and the unit of the volume (`"base"`, `"quote"`, `"tick"`; `"n/a"` when left out, except for crypto). A continuous future's `tradeTicker` is its `syminfo.current_contract`. A value left out that a symbol of its type has (a company's ISIN) stops a script that reads it with an error; one it doesn't have (a future's sector) reads as na. |
 
-**Unknown symbols.** Answer a symbol you don't know (an expired contract, a renamed ticker) with the error code `-32004`. The app then stops asking for it and streaming it until the plugin connects again, and the watchlist shows it in red. Another error is taken as a failure of the moment.
+**Unknown symbols.** Answer a symbol you don't know (an expired contract, a renamed ticker) with the error code `-32004`. The app then stops asking for it and streaming it until the plugin connects again, and the watchlist shows it in red. Another error is taken as a failure of the moment. A plugin that cannot read its symbols yet (it waits for the user's login) sends `data.symbolInfoChanged` `{}` once it can: the symbols it answered unknown meanwhile are asked again. A change of the plugin's settings in the app does it too.
 
 ### `data.symbolInfoChanged` (plugin → app, notification)
 
@@ -256,8 +276,10 @@ Send this for every subscribed ticker on each price change. Several per second a
 |---|---|
 | `price` | The last price, or the bid when the source has no trades. |
 | `minute` | The forming 1-minute bar. It updates the chart's last bar at every minute-based interval. |
+| `time` | When the price was quoted: the exchange's time when the source gives one, else the computer's clock plus the `offset` of `plugin.clock`. Left out, the app's server clock stamps it. On a seconds chart, the quote's price goes into the seconds bar of that time, with the volume the `minute` bar (else the `day` bar) gained since the quote before. |
 | `day` | The forming daily bar. It updates daily, weekly and monthly charts. |
 | `prevClose` | The previous session's close. It gives the change shown in watchlists. |
+| `bid`, `ask`, `bidSize`, `askSize` | Optional (Plugin API 11): the best bid and ask and their sizes. A chart of the symbol draws them as its bid and ask lines and labels. Send them in each quote where they changed; a quote without them keeps the last ones. |
 | `fields` | Optional: instrument values that changed (see [Instrument values](#instrument-values)). A quote of `fields` alone may leave out `price`. |
 
 ### `data.watchlists` (plugin → app, notification)
@@ -282,7 +304,7 @@ Send the whole set once you know it (after `plugin.configure`, or once logged in
 
 Symbols are whole (`NSE:RELIANCE`); a one-exchange plugin may give bare tickers. A symbol of an exchange the plugin does not serve is dropped, and so is a symbol already in the list. A list holds at most 1000 symbols and sections, a set 100 lists.
 
-The Watchlists dialog (Open list…) shows the lists under the plugin's name. A list the user opens appears in the watchlist panel, read-only: the app brings it up to date from each set you send, and removes it when a set no longer holds it. The user changes a copy of it ("Make a copy").
+The Watchlists dialog (Open list…) shows the lists under the plugin's name. A list the user opens appears in the watchlist panel, read-only: the app brings it up to date from each set you send. A set that no longer holds it leaves it as it was, marked "no longer sent", with the user's favourite and alert, until a set holds it again; the user deletes it, and it goes when the plugin is removed. Keep a list's id the same across your versions. The user changes a copy of it ("Make a copy").
 
 ### `data.scripts` (plugin → app, notification)
 
@@ -516,7 +538,8 @@ The whole account. Send it once after `hello`, then whenever any part changes: a
 |---|---|
 | `connected` | The plugin is logged in to its broker. While it is `false`, the app shows the broker as not connected. |
 | `capabilities` | What the broker supports. The order ticket, the chart and the DOM offer only that: `orderTypes` are the ticket's order types; without `brackets` a new order has no take profit / stop loss; without `positionBrackets` there is no Protect position; without `partialClose` a position closes whole; without `modifyOrders` orders are not dragged or modified. A field left out is supported. |
-| `positionMode` | `netting` gives one position per symbol. `hedging` allows several, each closed on its own. A chart shows a hedging account's positions of a symbol as one net position. |
+| `positionMode` | `netting` gives one position per symbol. `hedging` allows several, each closed on its own. A chart draws each of a hedging account's positions of a symbol on its own line, with its own take profit / stop loss and close, and offers no reverse; the order ticket and the DOM read them as one net position. |
+| `orders[].qty`, `filledQty` | The order's whole quantity, and the part of it that is filled. The app shows what is left. |
 | `orders[].status` | `placing`, `working`, `inactive`, `filled`, `cancelled` or `rejected`. Keep recent filled, cancelled and rejected orders for the account manager's filters. |
 | `capabilities.ticketFields` | The broker's own choices for each order, for example `[{"id":"product","label":"Product","options":[{"value":"MIS","label":"Intraday"},{"value":"CNC","label":"Delivery"}],"default":"MIS"}]` or `[{"id":"outsideRth","label":"Fill order outside RTH","type":"checkbox","orderTypes":["limit"]}, {"id":"tpOutsideRth","label":"Fill take profit outside RTH","type":"checkbox","exit":"takeProfit"}]`. `type` is `select` (when left out) or `checkbox`. `default` is the value picked at first (the first option, `"false"` for a checkbox, when left out). `orderTypes` are the order types it applies to (all when left out); `exit` (`takeProfit` or `stopLoss`) shows it only while the order has that exit. Leave it out or empty when there are none. |
 | `capabilities.orderPreview` | `true`: the broker answers `broker.previewOrder`, and the ticket shows the order confirmation page. `false` when left out. |
@@ -609,10 +632,24 @@ With `snapshot: true` (or left out) the levels are the whole book. With `snapsho
 | `broker.selectAccount` | `{"account":"51234567"}` | `{}`. Then send the new account's `broker.state`. |
 | `broker.place` | `{"ticker","side","type","qty","limitPrice","stopPrice","takeProfit","stopLoss","fields","duration","confirmId","exitLevels"}` | `{"orderId":"8813"}`. An error answer is shown as a rejected order with its message. `fields` holds the ticket fields' values (`{"product":"CNC"}`), `{}` without any. `duration` is a `durations` id, left out when the broker declares none. `confirmId` is the preview's, for an order the user confirmed on the confirmation page; left out otherwise. |
 | `broker.previewOrder` | the same as `broker.place`, without `confirmId` | What the order would do, nothing placed: `{"sections":[{"rows":[{"label":"Commission","value":"1.00","currency":"USD"}]},{"title":"Initial margin","rows":[{"label":"Current","value":"0.00"},{"label":"Change","value":"262.38"},{"label":"After","value":"262.38"}]}],"warnings":["…"],"errors":[],"confirmId":"p-17"}`. Every field optional. Rows show as written (`currency` in small letters after the value); `warnings` show above them; `errors` mean the broker would refuse the order: they are shown and Send Order is off. Only asked of a broker with `capabilities.orderPreview`. |
-| `broker.modify` | the same as `broker.place`, plus `"orderId"` | `{}` |
+| `broker.modify` | the same as `broker.place`, plus `"orderId"` and `"filledQty"` | `{}`. `qty` is the order's whole quantity, as in `orders[].qty`: what is filled and what is left. See [Modifying a partly filled order](#modifying-a-partly-filled-order). |
 | `broker.cancel` | `{"orderId":"8813"}` | `{}` |
 | `broker.closePosition` | `{"positionId":"8812","qty":null}` | `{}`. `qty` null closes the whole position. |
 | `broker.setPositionBrackets` | `{"positionId":"8812","takeProfit":1.09,"stopLoss":null}`, or `{"positionId","takeProfit":null,"stopLoss":null,"exitLevels":[{"qty","takeProfit","stopLoss"}]}` | `{}`. A null removes that bracket. With `exitLevels` the position's levels are those (they replace its take profit / stop loss); both prices null and no `exitLevels` remove every exit. |
+
+#### Modifying a partly filled order
+
+`qty` of `broker.modify` counts like `orders[].qty`: the whole order, filled part included. For an order of 100 with 40 filled, a new price alone sends `"qty":100,"filledQty":40`; the user asking for 80 more sends `"qty":120,"filledQty":40`. `filledQty` is what the app had seen filled, always sent (0 when nothing is).
+
+- A broker that takes the quantity still to fill gets `qty` minus what is filled at the broker at that moment, not minus `filledQty`: the order may have filled further on the way.
+- If the broker has already filled `qty` or more, refuse the change with an error.
+- An app older than `filledQty` leaves it out and sends in `qty` what was left to fill (60 above). If `qty` is what is left at the broker, keep the order's whole quantity; if it is not and part of the order is filled, the order filled on the way or the user changed the quantity, and nothing tells which: refuse.
+
+`broker.setPositionBrackets` has no quantity: its exits cover the whole position. An exit that is itself an order at the broker and is partly filled follows the same rule there.
+
+#### A position closed or reversed
+
+The app's Reverse is a `broker.place` of a market order of twice the position. The position's exits go with the position: a broker where they are orders of their own must cancel them once the order has filled, or they add to the new position. Cancel them after the fill, not before: if the order is refused, or waits for the market to open, the position is still there and needs its stop loss.
 
 There are also two notifications (app → plugin), each with the whole set of tickers the app wants; an empty list stops them:
 

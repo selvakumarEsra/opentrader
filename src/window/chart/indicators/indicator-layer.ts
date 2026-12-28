@@ -45,6 +45,7 @@ import { VbpPrimitive } from '../profiles/vbp-primitive';
 import type { VbpDraw } from '../profiles/vbp-studies';
 import { TpoPrimitive, type TpoBlockHit } from '../profiles/tpo-primitive';
 import type { TpoDraw } from '../profiles/tpo-engine';
+import type { ScriptChartType } from '../chart-types';
 import { uiTheme } from '../../header/chart-settings';
 import { studyScaleFormat } from '../price-format';
 import { cachedSymbolSessions } from '../../../data/session';
@@ -58,6 +59,10 @@ import { ACCESSORS, applyDelta, callKey, jobChanges, shareStrings, type SentStat
 import { indexOfTime, lastAtOrBefore, lowerBound } from '../time-search';
 import { windowResult, type DrawWindow } from './draw-window';
 import { fromPost, packPlots, withField } from './packed-points';
+import { callAnswered, chartContextKey, seriesOf } from './symbol-requests';
+import { serverNow } from '../../../data/server-clock';
+import { barsSignature, resultChanged, resultVersion, valuesSignature } from './study-signatures';
+import { livePause } from './live-pace';
 
 type PlotPoint = { time: number; value: number; color?: string };
 type PlotStyle = NonNullable<PlotConfig['style']>;
@@ -114,10 +119,14 @@ export type StudyCalcContext = StudyChart & Pick<IndicatorChartContext, 'leftVis
   /** Financial statement items of a symbol (the chart's when empty): undefined while they load, null when it has
    *  none. */
   fundamentals?: (symbol: string) => Fundamentals | null | undefined;
+  /** Version of the values of another source of the chart a source input names (null: not known): a user script
+   *  reads them again only when it moves (#448). */
+  sourceVersion?: (name: string) => string | null;
 };
-/** Chart type and state of the newest bar, read at each calculation. `realtime`: it is still forming;
+/** Chart type (`chartType`: as scripts name it, `chart.is_*`) and state of the newest bar, read at each calculation.
+ *  `realtime`: it is still forming;
  *  `lastBarNew`: this is its first update. */
-export type StudyChartState = () => { heikinAshi: boolean; realtime: boolean; lastBarConfirmed: boolean; lastBarNew: boolean };
+export type StudyChartState = () => { heikinAshi: boolean; chartType?: ScriptChartType; realtime: boolean; lastBarConfirmed: boolean; lastBarNew: boolean };
 /** Times (chart bar times) of the first and last bars visible on the chart; null = not known. */
 export type StudyVisibleRange = () => { from: number; to: number } | null;
 /** A study that failed, shown with it in the legend: another symbol it reads cannot be loaded (`invalidSymbol`), or
@@ -151,60 +160,41 @@ type OffThreadRun = {
   running: boolean;
   queued: { job: StudyWork; key: string; series: string; live: boolean } | null;
   calls: StudyCall[];
+  /** Series and inputs `calls` were made on. */
+  scope: { series: string; inputs: string } | null;
+  /** Calls were dropped: the next job sends everything, the worker must not answer them with the data it holds. */
+  resend: boolean;
   /** Job id of the last whole result the worker gave, and that result (its next one may be the changes from it). */
   version: number | null;
   raw: unknown;
   /** Worker the study's jobs go to (it keeps the study's last result). */
   slot: number | undefined;
-  /** A live update does not calculate before this time (performance.now()): see LIVE_PAUSE_FACTOR. */
+  /** A live update does not calculate before this time (performance.now()): see live-pace.ts. */
   liveAfter: number;
   /** Timer that starts the queued live update at `liveAfter`. */
   liveTimer: ReturnType<typeof setTimeout> | null;
   /** What the worker holds for the study: the next job sends the changes only (#255). */
   sent: SentState;
 };
-/**
- * After a calculation of `ms`, the next live update of the study waits LIVE_PAUSE_FACTOR × ms (at most
- * LIVE_PAUSE_MAX_MS; the newest one is calculated): a study that takes 400 ms recalculates about every 1.6 s and uses
- * a quarter of a worker, instead of calculating without a pause on every tick. A light study is not delayed (its pause
- * is shorter than the time between updates); a change of bars, inputs or symbol calculates at once.
- */
-const LIVE_PAUSE_FACTOR = 3;
-const LIVE_PAUSE_MAX_MS = 3000;
+/** Result versions of the layers (IndicatorLayer.resultVersion), unique across layers: a study removed and added
+ *  again does not give a version seen before. */
+let resultVersionSeq = 0;
 /** A job before it is sent: the whole bars and accessor values (runOffThread sends what changed). */
 type StudyWork = Omit<StudyJob, 'id' | 'kind' | 'prev' | 'barsFrom' | 'data'> & { data: Record<string, unknown> };
 
-/** The last signature of a list of bars, kept while its length and its first and last bar objects are the same (a
- *  live update replaces the last bar, a history load the list): every study calculating on a tick read it again. */
-const barsSignatures = new WeakMap<object, { n: number; first: unknown; last: unknown; sig: string }>();
-
-/** Change detector of bars: more history, a live update of the last bar, prices adjusted again (a checksum over
- *  every bar). */
-function barsSignature(bars: ArrayLike<Bar>): string {
-  const first = bars[0];
-  const last = bars[bars.length - 1];
-  const kept = barsSignatures.get(bars);
-  if (kept && kept.n === bars.length && kept.first === first && kept.last === last) return kept.sig;
-  let sum = 0;
-  for (let i = 0; i < bars.length; i++) {
-    const b = bars[i];
-    sum += ((i % 13) + 1) * (b.open + 2 * b.high + 3 * b.low + 5 * b.close) + ((i % 7) + 1) * (b.volume ?? 0);
-  }
-  const sig = `${bars.length}:${first?.time}:${last?.time}:${last?.open}:${last?.high}:${last?.low}:${last?.close}:${last?.volume}:${sum}`;
-  barsSignatures.set(bars, { n: bars.length, first, last, sig });
-  return sig;
+/** Margins of a study's scale on no scale: the pane's `pane` (reference), or the ones its script declares
+ *  (`scale_margins`) when it is over the series (`overSeries`: the reference applies a study's own margins there only;
+ *  specs/upstream-sync.md REQ-UPS-017.A4). */
+export function noScaleMargins(pane: { top: number; bottom: number }, entry: IndicatorRegistryEntry, overSeries: boolean): { top: number; bottom: number } {
+  const declared = (entry.metadata as { scaleMargins?: { top?: number; bottom?: number } } | undefined)?.scaleMargins;
+  if (!declared || !overSeries) return { top: pane.top, bottom: pane.bottom };
+  return { top: declared.top ?? pane.top, bottom: declared.bottom ?? pane.bottom };
 }
 
-/** Checksum of values (NaN counted apart). */
-function valuesSignature(list: ArrayLike<unknown>): string {
-  let sum = 0;
-  let na = 0;
-  for (let i = 0; i < list.length; i++) {
-    const v = list[i] as number;
-    if (Number.isFinite(v)) sum += ((i % 13) + 1) * v;
-    else na += i + 1;
-  }
-  return `${list.length}:${sum}:${na}`;
+/** What a worker calculation of a study was asked for: its bars, inputs and chart context (`chart`: the context's
+ *  values, without the clock) before the data it reads. */
+export function studyJobKey(bars: ArrayLike<Bar>, inputsKey: string, chart: Record<string, unknown>): string {
+  return `${barsSignature(bars)}|${inputsKey}|${chartContextKey(chart)}`;
 }
 
 /**
@@ -272,8 +262,8 @@ function withGaps(data: PlotPoint[], bars: Bar[]): PlotPoint[] {
   return out;
 }
 
-/** Plot type of the Style tab (its ids) as a PineScript plot style. */
-function pineStyle(plotType: string | undefined): PlotStyle | undefined {
+/** Plot type of the Style tab (its ids) as a script plot style. */
+function plotStyleOf(plotType: string | undefined): PlotStyle | undefined {
   if (plotType === undefined) return undefined;
   return (plotType === 'steplinediamond' ? 'stepline_diamond' : plotType) as PlotStyle;
 }
@@ -283,8 +273,31 @@ const ANCHOR_STYLES = new Set<string>(['cross', 'linebr', 'steplinebr']);
 
 /** One legend cell: a plot's current value coloured by the plot's own colour. */
 /** `index`: the plot's position in the entry's plotConfig (alert operands
- *  name a plot by it; the legend skips hidden plots). */
-export type IndicatorLegendPlot = { color: string; value: number; index: number };
+ *  name a plot by it; the legend skips hidden plots). `title`: the plot's
+ *  name (the data window's row label). */
+export type IndicatorLegendPlot = { color: string; value: number; index: number; title?: string };
+
+/** Each list's point on the legend's bar: the bar at `time`, else (no time, or a time past the result) the newest bar
+ *  the result has a point on, up to the last bar `lastBar` (points drawn ahead of the bars do not count). Found by
+ *  time, not by position: a script's plot has no point on the bars where it has no value (an average's first bars),
+ *  so the plot lists of one study differ in length. */
+export function legendPoints<P extends { time: unknown }>(
+  lists: ReadonlyArray<readonly P[] | undefined>,
+  time: number | undefined,
+  lastBar: number,
+): (P | undefined)[] {
+  let newest = -Infinity;
+  for (const list of lists) {
+    if (!list?.length) continue;
+    const i = lastAtOrBefore(list, lastBar);
+    if (i >= 0) newest = Math.max(newest, list[i].time as number);
+  }
+  const at = time != null && time < newest ? time : newest;
+  return lists.map((list) => {
+    const i = list?.length ? indexOfTime(list, at) : -1;
+    return i >= 0 ? list![i] : undefined;
+  });
+}
 
 type LegendCandle = { time: number; open: number; high: number; low: number; close: number; color?: string };
 
@@ -481,9 +494,32 @@ export class IndicatorLayer {
   setSourceValues(fn: ((name: string, bars: Bar[]) => ArrayLike<number> | null) | null): void {
     this.sourceValues = fn;
   }
+  /** Version of the values of another source of the chart (null: not known, read them); given to user scripts, which
+   *  calculate again only when it moves. */
+  private sourceVersions: ((name: string) => string | null) | null = null;
+  setSourceVersions(fn: ((name: string) => string | null) | null): void {
+    this.sourceVersions = fn;
+  }
 
   setOtherSymbols(store: OtherSymbolBars | null): void {
     this.otherSymbols = store;
+  }
+
+  private plotDefsMemo: { plots: IndicatorRegistryEntry['plotConfig']; key: string; defs: IndicatorRegistryEntry['plotConfig'] } | null = null;
+
+  /** The study's plots as this chart draws them: a script's plot takes the colour of its run on this chart's symbol
+   *  (the compile step declares the plots on a stand-in symbol, #454); the Style tab colour still wins. */
+  plotDefs(): IndicatorRegistryEntry['plotConfig'] {
+    const plots = this.entry?.plotConfig ?? [];
+    const colors = (this.lastResult as { plotColors?: Record<string, string> } | null)?.plotColors;
+    if (!colors || !plots.some((d) => colors[d.id] !== undefined && colors[d.id] !== d.color)) return plots;
+    // One list while the colours stay: a live update brings the same colours in a new object.
+    const key = JSON.stringify(colors);
+    const memo = this.plotDefsMemo;
+    if (memo?.plots === plots && memo.key === key) return memo.defs;
+    const defs = plots.map((d) => (colors[d.id] !== undefined && colors[d.id] !== d.color ? { ...d, color: colors[d.id] } : d));
+    this.plotDefsMemo = { plots, key, defs };
+    return defs;
   }
 
   /** Points of plot `index` (plotConfig order) of the last calculation, null before one. */
@@ -594,7 +630,8 @@ export class IndicatorLayer {
       this.stale = !calculate;
       this.workerResult = null;
       if (calculate) this.lastResult = bars.length ? this.calculate(entry, bars, inputs, styles, live) : null;
-      else { this.lastResult = null; this.error = null; this.loading = false; }
+      else { this.lastResult = null; this.calcRaw = null; this.error = null; this.loading = false; }
+      this.noteResult();
       // A live update while the worker calculates: the result drawn stays as it is.
       if (live && drewBefore && draw && this.workerResult !== null && this.workerResult === this.drawnWorkerResult) return;
       this.draw(live || sameSettings);
@@ -612,11 +649,29 @@ export class IndicatorLayer {
     if (!this.stale || !this.entry) return;
     this.stale = false;
     this.lastResult = this.lastBars.length ? this.calculate(this.entry, this.lastBars, this.lastInputs, this.lastStyles) : null;
+    this.noteResult();
+  }
+
+  /** The result of the last calculation as the study gave it (before the drawing changes): its version tells the
+   *  studies reading this one whether its values may have changed. */
+  private calcRaw: unknown = null;
+  private resultSeq = 0;
+  private resultRawVersion = '';
+  /** `lastResult` was set again: the version moves when the study gave another result (or changed it in place). */
+  private noteResult(): void {
+    const v = resultVersion(this.calcRaw);
+    if (v === this.resultRawVersion) return;
+    this.resultRawVersion = v;
+    this.resultSeq = ++resultVersionSeq;
+  }
+  /** Version of the values `plotPoints` gives: the same while they cannot have changed (study on study, #448). */
+  resultVersion(): number {
+    return this.resultSeq;
   }
 
   // ── Off the window's thread (study-calc.ts) ───────────────────────────
   /** Run state of the worker calculations (library studies). */
-  private off: OffThreadRun = { key: null, result: null, error: null, series: '', running: false, queued: null, calls: [], version: null, raw: null, slot: undefined, liveAfter: 0, liveTimer: null, sent: { stateId: null, bars: null, data: new Map() } };
+  private off: OffThreadRun = { key: null, result: null, error: null, series: '', running: false, queued: null, calls: [], scope: null, resend: false, version: null, raw: null, slot: undefined, liveAfter: 0, liveTimer: null, sent: { stateId: null, bars: null, data: new Map() } };
   /** The worker's result the last calculation gave (null: not a worker result), and the one drawn. */
   private workerResult: unknown = null;
   private drawnWorkerResult: unknown = null;
@@ -653,8 +708,21 @@ export class IndicatorLayer {
     for (const [k, v] of Object.entries(ctx)) if (typeof v !== 'function') plain[k] = v;
     const fns = ctx as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
     const accessors = ACCESSORS.filter((k) => typeof fns[k] === 'function');
+    const series = seriesOf(ctx);
+    const inputsKey = JSON.stringify(inputs);
+    // On another series or with other inputs the study asks again: a call kept from the symbol before went on failing
+    // the study (`<symbol>_OI` of a symbol without open interest, #411) and held that symbol's live updates. With
+    // other inputs the data at hand stays (the study is not emptied while a length is edited).
+    if (off.scope?.series !== series || off.scope.inputs !== inputsKey) {
+      const before = off.calls;
+      off.calls = off.scope?.series === series ? before.filter((c) => callAnswered(fns[c.kind], c.args)) : [];
+      // The reads above are not the ones of this calculation.
+      this.usedSymbols.clear();
+      off.resend ||= off.calls.length < before.length;
+      off.scope = { series, inputs: inputsKey };
+    }
     const data: Record<string, unknown> = {};
-    let key = `${barsSignature(bars)}|${JSON.stringify(inputs)}|${JSON.stringify(plain)}`;
+    let key = studyJobKey(bars, inputsKey, plain);
     for (const c of off.calls) {
       const fn = fns[c.kind];
       if (!fn) continue;
@@ -679,7 +747,6 @@ export class IndicatorLayer {
         key += `|${v}=${valueSignature(arr)}`;
       }
     }
-    const series = `${ctx.tickerid}|${ctx.timeframe}|${ctx.sessionType}`;
     if (off.key === key) {
       this.workerResult = off.result;
       return off.error ? { error: off.error } : { result: off.result ?? PENDING_RESULT };
@@ -709,6 +776,10 @@ export class IndicatorLayer {
   private runOffThread(job: StudyWork, key: string, series: string, live: boolean): void {
     const off = this.off;
     off.running = true;
+    // This job's calls: another scope may replace the list meanwhile, what the job reports stays out of that one.
+    const calls = off.calls;
+    if (off.resend) off.sent.stateId = null;
+    off.resend = false;
     const sent = { ...job, ...jobChanges(off.sent, job.bars, job.data, valueSignature), base: off.version };
     void calculateInWorker(sent, off.slot).then(({ reply, slot }) => {
       if (this.off !== off) return;
@@ -731,8 +802,10 @@ export class IndicatorLayer {
         reply.result = packPlots(reply.result);
         off.version = reply.id;
         off.raw = reply.result;
+        // Its changes may have come in place: the studies reading it see another version.
+        resultChanged(reply.result);
       }
-      for (const m of reply.missing) if (!off.calls.some((c) => c.kind === m.kind && callKey(c.kind, c.args) === callKey(m.kind, m.args))) off.calls.push(m);
+      for (const m of reply.missing) if (!calls.some((c) => c.kind === m.kind && callKey(c.kind, c.args) === callKey(m.kind, m.args))) calls.push(m);
       if (reply.retry) off.key = null;
       else if (reply.missing.length && !reply.error) {
         // It read data it was not given: the next calculation reads it and asks again (loading meanwhile).
@@ -746,7 +819,7 @@ export class IndicatorLayer {
         off.result = reply.error ? null : reply.pending ? PENDING_RESULT : reply.result;
         off.error = reply.error ? studyErrorOf(Object.assign(new Error(reply.error), { studyTitle: reply.errorTitle })) : null;
       }
-      off.liveAfter = performance.now() + Math.min(LIVE_PAUSE_MAX_MS, LIVE_PAUSE_FACTOR * (reply.ms || 0));
+      off.liveAfter = performance.now() + livePause(reply.ms || 0);
       const next = off.queued;
       if (next && next.key !== off.key && next.live && performance.now() < off.liveAfter) {
         // the newest live update waits for the pause; the result that came is drawn meanwhile
@@ -797,8 +870,10 @@ export class IndicatorLayer {
   private calculate(entry: IndicatorRegistryEntry, bars: Bar[], inputs: Record<string, unknown>, styles: IndicatorStyleOverrides, live = false): any {
     this.error = null;
     this.loading = false;
+    this.calcRaw = null;
     try {
-      const ctx: StudyCalcContext = { ...this.scriptChart, ...this.chartState(), chartId: this.chartId, studyId: this.studyId };
+      // A Script Lab chart's pinned test data sets the clock (its end).
+      const ctx: StudyCalcContext = { ...this.scriptChart, ...this.chartState(), now: this.scriptChart?.now ?? serverNow(), chartId: this.chartId, studyId: this.studyId };
       const store = this.otherSymbols;
       const used = new Set<string>();
       this.usedSymbols = used;
@@ -809,6 +884,11 @@ export class IndicatorLayer {
           return store.bars(symbol, timeframe, interval);
         };
         ctx.symbolInfo = (symbol) => store.symbolInfo(symbol);
+        // Script events (`request.dividends`...) of any symbol, the chart's included.
+        ctx.events = (symbol) => {
+          used.add(store.eventsKey(symbol));
+          return store.scriptEvents(symbol);
+        };
         const ticker = ctx.tickerid;
         if (ticker) {
           const session = ctx.sessionType === 'extended' ? 'ETH' : 'RTH';
@@ -836,7 +916,9 @@ export class IndicatorLayer {
       // The workers restamp the library studies' and the user scripts' bars (and put their results back) themselves.
       const workerBars = offThread || isUserIndicatorId(entry.id);
       const seen = workerBars ? bars : restamp(bars);
-      const range = this.visibleRange();
+      // Only for a study that reads it: another one would calculate every bar again (a strategy, its whole backtest)
+      // after each scroll.
+      const range = entry.usesVisibleRange ? this.visibleRange() : null;
       if (range) {
         const left = barIndexAt(bars, range.from, true);
         const right = barIndexAt(bars, range.to, false);
@@ -849,6 +931,7 @@ export class IndicatorLayer {
       // Source inputs naming another source of the chart read its values (the bars keep their index).
       const values = this.sourceValues;
       setSourceResolver(values ? (name) => values(name, bars) : null);
+      if (this.sourceVersions) ctx.sourceVersion = this.sourceVersions;
       let result: unknown;
       try {
         if (offThread) {
@@ -868,6 +951,7 @@ export class IndicatorLayer {
       } finally {
         setSourceResolver(null);
       }
+      this.calcRaw = result;
       if ((result as { pending?: boolean } | null)?.pending) this.loading = true;
       // Another symbol it reads cannot be loaded: the study fails and draws nothing.
       if (store && [...used].some((k) => store.failed(k))) {
@@ -924,9 +1008,9 @@ export class IndicatorLayer {
     const overrides: Record<string, PlotOverride> = {};
     let plots: Record<string, PlotPoint[]> = result.plots ?? {};
     const columns = new Map<string, { points: ColumnPoint[]; base: number }>();
-    for (const def of entry.plotConfig) {
+    for (const def of this.plotDefs()) {
       const ov = styles[def.id];
-      const style = pineStyle(ov?.plotType);
+      const style = plotStyleOf(ov?.plotType);
       const palette = plotPaletteOverride(def as PlotConfig & PlotPalette, ov);
       const shown = plotShown(def as PlotDefaultVisible, ov);
       overrides[def.id] = {
@@ -993,7 +1077,7 @@ export class IndicatorLayer {
     renderer.render(
       {
         overlay: this.rendererOverlay,
-        plotConfig: library ? translatedPlotConfig(entry.plotConfig) : entry.plotConfig,
+        plotConfig: library ? translatedPlotConfig(this.plotDefs()) : this.plotDefs(),
         hlineConfig: styled.hlineConfig as IndicatorRegistryEntry["hlineConfig"],
         fillConfig: styled.fillConfig as IndicatorRegistryEntry["fillConfig"],
         arrowConfig: (entry as { arrowConfig?: never }).arrowConfig,
@@ -1058,7 +1142,7 @@ export class IndicatorLayer {
     columns: Map<string, { points: ColumnPoint[]; base: number }>,
   ): void {
     const series = this.renderer!.series();
-    const drawn = entry.plotConfig
+    const drawn = this.plotDefs()
       .filter((def) => plots[def.id]?.length && this.drawnByRenderer(def, overrides[def.id], result))
       .map((def) => ({ def, style: overrides[def.id].style ?? def.style ?? 'line' }));
     const plotCount = drawn.filter((d) => !ANCHOR_STYLES.has(d.style)).length;
@@ -1092,7 +1176,7 @@ export class IndicatorLayer {
       // No axis for this scale: no value label either.
       for (const s of series) applyChanged(s, { priceScaleId: this.detachedScale, lastValueVisible: false });
       const scale = (series[0] as ISeriesApi<SeriesType> | undefined)?.priceScale();
-      if (scale) applyChanged(scale, { visible: false });
+      if (scale) applyChanged(scale, { visible: false, scaleMargins: this.noScaleMargins(entry) });
     } else if (!ownScale) {
       // Over the series: on the series' scale (in a pane it shares with
       // another study the series has the other side); a study pane: on the
@@ -1173,6 +1257,12 @@ export class IndicatorLayer {
     if (this.lastInputs[def.visible] !== undefined) return Boolean(this.lastInputs[def.visible]);
     if (result.visibility?.[def.visible] !== undefined) return Boolean(result.visibility[def.visible]);
     return (result.plots?.[def.id] ?? []).some((p: PlotPoint) => p.value != null && !Number.isNaN(p.value));
+  }
+
+  /** Margins of the study's scale on no scale: the pane's (reference), or the ones its script declares
+   *  (`scale_margins`) when it is over the series (the reference applies a study's own margins there only). */
+  private noScaleMargins(entry: IndicatorRegistryEntry): { top: number; bottom: number } {
+    return noScaleMargins(this.chart.options().overlayPriceScales.scaleMargins, entry, this.pricePane);
   }
 
   /** Pin a plot series to the entry's dedicated hidden scale when its
@@ -1278,6 +1368,28 @@ export class IndicatorLayer {
     return out;
   }
 
+  /** Every plot of the last calculation at bar `time` (Script Lab's bar inspector, #444): title, value (NaN: none at
+   *  that bar), colour, and whether the chart draws it; hidden plots included, a script's debug values among them. */
+  inspectPlots(time: number): { title: string; value: number; color: string; shown: boolean }[] {
+    const entry = this.entry;
+    const result = this.lastResult;
+    if (!entry || !result?.plots) return [];
+    const out: { title: string; value: number; color: string; shown: boolean }[] = [];
+    for (const plotDef of this.plotDefs()) {
+      const data: PlotPoint[] | undefined = result.plots[plotDef.id];
+      const i = data?.length ? indexOfTime(data, time) : -1;
+      const point = i >= 0 ? (data![i] as { value?: number | null; color?: string }) : undefined;
+      const value = point?.value;
+      out.push({
+        title: plotDef.title || plotDef.id,
+        value: typeof value === 'number' ? value : NaN,
+        color: point?.color ?? plotDef.color ?? '#787b86',
+        shown: plotDef.display !== 'none' && this.isPlotVisible(plotDef, result, this.lastInputs) && plotShown(plotDef as PlotDefaultVisible, this.lastStyles[plotDef.id]),
+      });
+    }
+    return out;
+  }
+
   /** The study's legend title (short name preferred), e.g. "RSI", "SMA". */
   get title(): string {
     if (!this.entry) return '';
@@ -1294,37 +1406,29 @@ export class IndicatorLayer {
     // Loading without values yet (legend): every shown plot, its value not available.
     const loadingPlots = (): IndicatorLegendPlot[] =>
       withNa && entry && this.loading
-        ? entry.plotConfig.flatMap((p, index) =>
-            p.display !== 'none' && (p.style ?? 'line') !== 'cross' && plotShown(p as PlotDefaultVisible, this.lastStyles[p.id]) ? [{ color: p.color ?? '#787b86', value: NaN, index }] : [],
+        ? this.plotDefs().flatMap((p, index) =>
+            p.display !== 'none' && (p.style ?? 'line') !== 'cross' && plotShown(p as PlotDefaultVisible, this.lastStyles[p.id]) ? [{ color: p.color ?? '#787b86', value: NaN, index, title: p.title || p.id }] : [],
           )
         : [];
     if (!entry || !result?.plots) return loadingPlots();
-    // Plot arrays are one point per bar in the same order, so resolve the bar
-    // index once from the first plot that has data.
-    let sample: Array<{ time: number; value: number }> | undefined;
-    for (const p of entry.plotConfig) {
-      const a = result.plots[p.id];
-      if (a?.length) { sample = a; break; }
-    }
     const candles = this.legendCandles(time, entry.plotConfig.length);
-    if (!sample) return candles.length ? candles : loadingPlots();
-    let idx = sample.length - 1;
-    if (time != null) {
-      const hit = indexOfTime(sample, time);
-      if (hit >= 0) idx = hit;
-    }
+    if (!entry.plotConfig.some((p) => result.plots[p.id]?.length)) return candles.length ? candles : loadingPlots();
+    const defs = this.plotDefs();
+    const lastBar = this.lastBars.length ? (this.lastBars[this.lastBars.length - 1].time as unknown as number) : Infinity;
+    const points = legendPoints(defs.map((p) => result.plots[p.id] as Array<{ time: number; value: number }> | undefined), time, lastBar);
     const out: IndicatorLegendPlot[] = [];
-    for (const [index, p] of entry.plotConfig.entries()) {
+    for (const [index, p] of defs.entries()) {
       const style = this.lastStyles[p.id]?.plotType ?? p.style ?? 'line';
       if (style === 'cross') continue;
       if (!this.isPlotVisible(p, result, this.lastInputs)) continue;
       const ov = this.lastStyles[p.id];
       if (!plotShown(p as PlotDefaultVisible, ov)) continue; // hidden via the Style tab
-      const pt = result.plots[p.id]?.[idx];
+      const pt = points[index];
+      const title = p.title || p.id;
       if (!pt || pt.value == null || Number.isNaN(pt.value)) {
         // The legend shows a value that is not available on this bar for a plot that has values (the other users
         // take values only); a plot without any value (a switched-off option) stays out.
-        if (withNa && this.plotHasValues(result, p.id)) out.push({ color: ov?.color ?? p.color ?? '#787b86', value: NaN, index });
+        if (withNa && this.plotHasValues(result, p.id)) out.push({ color: ov?.color ?? p.color ?? '#787b86', value: NaN, index, title });
         continue;
       }
       // The value takes the bar's own plot colour (palette / per-point
@@ -1334,7 +1438,7 @@ export class IndicatorLayer {
       // a palette colour changed in the Style tab
       const mapped = own ? plotPaletteOverride(p as PlotConfig & PlotPalette, ov)?.[own] : undefined;
       const color = mapped ?? own ?? ov?.color ?? p.color ?? '#787b86';
-      out.push({ color: resetTransparency(color), value: pt.value, index });
+      out.push({ color: resetTransparency(color), value: pt.value, index, title });
     }
     out.push(...candles);
     return out;

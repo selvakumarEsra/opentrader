@@ -3,6 +3,7 @@
  * oakscript-worker.ts. Pure string functions, so they are testable without a
  * worker.
  */
+import { parse } from "acorn";
 
 /** Convention-style (lightweight-charts-indicators) sources export a
  *  `calculate()` function. Everything else is script-style: its whole body
@@ -18,6 +19,14 @@ export function isConventionStyle(source: string): boolean {
 
 /** Matches static import statements (incl. multi-line and side-effect form). */
 const IMPORT_RE = /^[ \t]*import\b[\s\S]*?from[ \t]*["'][^"']+["'][ \t]*;?|^[ \t]*import[ \t]*["'][^"']+["'][ \t]*;?/gm;
+
+/** The source reads the visible range of the chart (`chart.right_visible_bar_time`..., or the chart context's times of
+ *  a calculate() module): its study is calculated again when the user scrolls or zooms. Known before any bar runs, as
+ *  the reference's compile step knows it. Comments do not count. */
+export function readsVisibleRange(source: string): boolean {
+  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|(["'`])(?:\\.|(?!\1)[^\\])*\1/g, (m, quote?: string) => (quote ? m : " "));
+  return /\b(?:(?:left|right)_visible_bar_time|(?:left|right)VisibleBarTime|visibleRangeOf)\b/.test(code);
+}
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 
@@ -46,6 +55,18 @@ export function importBindings(statement: string): string[] {
 
 /** Generated line N + 1 holds the user's line N. */
 export const SCRIPT_LINE_OFFSET = 1;
+
+/** Where `source` stops parsing (1-based line and column), else undefined. The engine's own syntax error comes from
+ *  the module import, whose stack does not point into the script: the place is read by parsing the source. */
+export function syntaxErrorPlace(source: string): { line: number; col: number } | undefined {
+  try {
+    parse(source, { ecmaVersion: "latest", sourceType: "module", allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true, allowHashBang: true });
+    return undefined;
+  } catch (err) {
+    const loc = (err as { loc?: { line: number; column: number } }).loc;
+    return loc ? { line: loc.line, col: loc.column + 1 } : undefined;
+  }
+}
 
 /** Make the module body re-runnable: put the injected script-API import plus
  *  the user's own imports onto generated line 1, and wrap everything else in

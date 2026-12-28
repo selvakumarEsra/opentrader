@@ -1,11 +1,13 @@
 /*
  * Live prices. `Subscriptions` follows the app's `data.subscribe` set within OpenD's rules: a new symbol is
- * subscribed at once (Basic quotes and 1-minute K-lines, 2 quota units); a dropped one only after it has been held
- * a minute, since OpenD refuses an earlier cancel. `Quotes` turns OpenD's pushes into `data.quote` notifications.
+ * subscribed at once (Basic quotes and 1-minute K-lines, 2 quota units, then its order book apart, 1 more unit, which
+ * OpenD may refuse without the others failing); a dropped one only after it has been held a minute, since OpenD
+ * refuses an earlier cancel. `Quotes` turns OpenD's pushes into `data.quote` notifications, with the order book's best
+ * bid and ask (Plugin API 11) once it was pushed.
  */
 use crate::bars::{self, Bar};
 use crate::market::{security_of, symbol_of, Market};
-use crate::opend::proto::{self, BasicQot, KLine, Security};
+use crate::opend::proto::{self, BasicQot, KLine, OrderBook, Security};
 use crate::store::{Key, Store};
 use chrono::{TimeZone, Timelike};
 use serde_json::{json, Value};
@@ -68,6 +70,12 @@ impl Subscriptions {
 /// Qot_Sub's request for `symbols`: Basic quotes and 1-minute K-lines.
 pub fn sub_request(symbols: &[String], subscribe: bool) -> Value {
     sub_request_of(symbols, &[proto::SUB_BASIC, proto::SUB_KL_1MIN], subscribe)
+}
+
+/// Qot_Sub's request for the order books of `symbols`: their best bid and ask. Asked apart, as some markets' quote
+/// rights have none.
+pub fn book_request(symbols: &[String], subscribe: bool) -> Value {
+    sub_request_of(symbols, &[proto::SUB_ORDER_BOOK], subscribe)
 }
 
 /// Qot_Sub's request for `symbols` and the sub types `types`.
@@ -148,12 +156,20 @@ impl PushCount {
     }
 }
 
-/// The forming 1-minute bar and the last Basic quote of each symbol, kept to send with its next price, and the
-/// pushes counted for the log.
+/// A symbol's best bid and ask (price, quantity) from its last order book push; None for an empty side.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Book {
+    pub bid: Option<(f64, f64)>,
+    pub ask: Option<(f64, f64)>,
+}
+
+/// The forming 1-minute bar, the last Basic quote and the best bid and ask of each symbol, kept to send with its next
+/// price, and the pushes counted for the log.
 #[derive(Default)]
 pub struct Quotes {
     minute: HashMap<String, Bar>,
     basic: HashMap<String, BasicQot>,
+    book: HashMap<String, Book>,
     pub pushes: PushCount,
 }
 
@@ -188,7 +204,24 @@ impl Quotes {
             update_timestamp: Some(now as f64),
             ..basic.clone()
         };
-        Some(quote_of(symbol, &q, Some(minute), now))
+        Some(quote_of(symbol, &q, Some(minute), self.book.get(symbol), now))
+    }
+
+    /// An order book push: the symbol's best bid and ask are kept, and, for a wanted symbol whose Basic quote was
+    /// seen, sent at once as its `data.quote` (the last price, stamped `now`, with the new bid and ask).
+    pub fn book_push(&mut self, s2c: &Value, subs: &Subscriptions, now: i64) -> Option<Value> {
+        let symbol = s2c.get("security").and_then(|v| serde_json::from_value::<Security>(v.clone()).ok()).and_then(|s| symbol_of(&s))?;
+        let best = |key: &str| {
+            let list: Vec<OrderBook> = serde_json::from_value(s2c.get(key).cloned().unwrap_or(json!([]))).unwrap_or_default();
+            list.first().filter(|l| l.price.is_finite() && l.price > 0.0).map(|l| (l.price, l.volume.max(0.0)))
+        };
+        let book = Book { bid: best("orderBookBidList"), ask: best("orderBookAskList") };
+        self.book.insert(symbol.clone(), book);
+        if !subs.wants(&symbol) {
+            return None;
+        }
+        let q = BasicQot { update_timestamp: Some(now as f64), ..self.basic.get(&symbol)?.clone() };
+        Some(quote_of(&symbol, &q, self.minute.get(&symbol), Some(&book), now))
     }
 
     /// A Basic push: one `data.quote` per wanted symbol in it. Each quote is kept for the K-line pushes after it.
@@ -201,7 +234,7 @@ impl Quotes {
                 if !subs.wants(&symbol) {
                     return None;
                 }
-                let quote = quote_of(&symbol, &q, self.minute.get(&symbol), now);
+                let quote = quote_of(&symbol, &q, self.minute.get(&symbol), self.book.get(&symbol), now);
                 self.basic.insert(symbol, q);
                 Some(quote)
             })
@@ -209,8 +242,9 @@ impl Quotes {
     }
 }
 
-/// The `data.quote` of a Basic quote: price, previous close, the day's bar and the forming minute bar.
-pub fn quote_of(symbol: &str, q: &BasicQot, minute: Option<&Bar>, now: i64) -> Value {
+/// The `data.quote` of a Basic quote: price, previous close, the day's bar and the forming minute bar, and the best
+/// bid and ask of `book` (Plugin API 11: `bid`, `ask`, `bidSize`, `askSize`) for the sides it has.
+pub fn quote_of(symbol: &str, q: &BasicQot, minute: Option<&Bar>, book: Option<&Book>, now: i64) -> Value {
     let market = security_of(symbol).map_or(Market::Us, |(m, _)| m);
     let time = q.update_timestamp.map_or(now, |t| t as i64);
     let midnight = market
@@ -225,6 +259,14 @@ pub fn quote_of(symbol: &str, q: &BasicQot, minute: Option<&Bar>, now: i64) -> V
     });
     if let Some(m) = minute {
         quote["minute"] = json!(m);
+    }
+    if let Some((price, size)) = book.and_then(|b| b.bid) {
+        quote["bid"] = json!(price);
+        quote["bidSize"] = json!(size);
+    }
+    if let Some((price, size)) = book.and_then(|b| b.ask) {
+        quote["ask"] = json!(price);
+        quote["askSize"] = json!(size);
     }
     quote
 }
@@ -325,6 +367,35 @@ mod tests {
         assert_eq!(q["day"], json!([midnight, 198.0, 203.0, 197.0, 202.5, 1_000_000.0]));
         assert_eq!(q["minute"][4].as_f64(), Some(202.5));
         assert_eq!(quotes.minute_quote("US:MSFT", &subs, now + 10), None);
+    }
+
+    // specs/upstream-sync.md REQ-UPS-003.A3
+    #[tokio::test(start_paused = true)]
+    async fn order_book_pushes_give_the_quotes_their_bid_and_ask() {
+        let mut subs = Subscriptions::default();
+        subs.set(s(&["US:AAPL"]), Instant::now());
+        let mut quotes = Quotes::default();
+        let now = bars::unix_of(Market::Us, "2025-05-09 10:00:30").unwrap();
+        let book = |code: &str| json!({"security":{"market":11,"code":code},
+            "orderBookBidList":[{"price":200.4,"volume":"300","orederCount":2},{"price":200.3,"volume":"900","orederCount":5}],
+            "orderBookAskList":[{"price":200.6,"volume":120,"orederCount":1}]});
+        // Before a Basic quote: kept, nothing sent.
+        assert_eq!(quotes.book_push(&book("AAPL"), &subs, now), None);
+        let qot = json!({"security":{"market":11,"code":"AAPL"},"highPrice":202,"openPrice":198,"lowPrice":197,"curPrice":200.5,
+            "lastClosePrice":196,"volume":"1000000","updateTimestamp":now as f64});
+        let sent = quotes.basic_push(&json!({"basicQotList":[qot]}), &subs, now);
+        let q = &sent[0];
+        assert_eq!((q["bid"].as_f64(), q["bidSize"].as_f64(), q["ask"].as_f64(), q["askSize"].as_f64()), (Some(200.4), Some(300.0), Some(200.6), Some(120.0)));
+        // A new book of a quoted symbol is sent at once; an empty side gives no value for it.
+        let push = json!({"security":{"market":11,"code":"AAPL"},"orderBookBidList":[{"price":200.45,"volume":"10"}],"orderBookAskList":[]});
+        let q = quotes.book_push(&push, &subs, now + 2).unwrap();
+        assert_eq!((q["price"].as_f64(), q["time"].as_i64(), q["bid"].as_f64(), q.get("ask")), (Some(200.5), Some(now + 2), Some(200.45), None));
+        // A symbol the app does not stream sends nothing.
+        assert_eq!(quotes.book_push(&book("MSFT"), &subs, now), None);
+        // A Basic quote before any book carries no bid and ask.
+        let plain = quote_of("US:IBM", &serde_json::from_value(json!({"security":{"market":11,"code":"IBM"},"highPrice":1,"openPrice":1,
+            "lowPrice":1,"curPrice":1,"lastClosePrice":1,"volume":"1"})).unwrap(), None, None, now);
+        assert!(plain.get("bid").is_none() && plain.get("ask").is_none());
     }
 
     // REQ-MOOMOO-005.A5

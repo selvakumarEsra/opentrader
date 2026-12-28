@@ -23,6 +23,7 @@ import type { SymbolSearchResult } from "../../../bindings";
 import { searchResultToRow } from "../../../data/providers";
 import * as kv from "../../../data/kv";
 import type { SymbolSearchProps } from "./types";
+import { isSpreadSymbol, spreadLegs, spreadShortName, spreadTokenAt } from "../../../data/spread-symbol";
 
 /** Durable key for the Type filter chip, so the chosen filter survives both a
  *  query change (already independent state) and closing/reopening the modal or
@@ -56,14 +57,22 @@ export function persistTypeCode(code: string | null): void {
  *  the gateway); elsewhere (browser / offline) we fall back to the static list. */
 export const HAS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** Whether the symbol search can ask a backend: the desktop app's, or the browser version's server (it answers
+ *  `search_tickers` and `search_economic`; specs/web-build.md REQ-WEBB-021). Without one, the static catalogue. */
+export function backendSearch(hasTauri: boolean, mode: string): boolean {
+  return hasTauri || mode === "web";
+}
+const HAS_BACKEND = backendSearch(HAS_TAURI, import.meta.env.MODE);
+
 /** Symbol tokens of a comma list (tokenizer subset): a
  *  token runs from its first non-space character to the next comma, so it
- *  keeps trailing spaces ("MSFT " in "AAPL,MSFT , KO"). */
+ *  keeps trailing spaces ("MSFT " in "AAPL,MSFT , KO"). A section header's `###` is not part of its token
+ *  ("###TECH" searches "TECH"). */
 function symbolTokens(text: string): { value: string; offset: number }[] {
   const out: { value: string; offset: number }[] = [];
   let start = 0;
   for (const part of text.split(",")) {
-    const lead = part.length - part.trimStart().length;
+    const lead = /^\s*(?:###\s*)?/.exec(part)![0].length;
     if (part.length > lead) out.push({ value: part.slice(lead), offset: start + lead });
     start += part.length + 1;
   }
@@ -72,6 +81,16 @@ function symbolTokens(text: string): { value: string; offset: number }[] {
 /** Token under the caret, ends inclusive. */
 export function tokenAt(text: string, pos: number): { value: string; offset: number } | null {
   return symbolTokens(text).find((t) => t.offset <= pos && pos <= t.offset + t.value.length) ?? null;
+}
+/** Exchange and ticker of a full name as the rows show them; a formula: its first leg's exchange and its legs'
+ *  tickers ("NASDAQ:AAPL/NASDAQ:MSFT" → NASDAQ, "AAPL/MSFT"). */
+export function symbolParts(symbol: string): { exchange: string; ticker: string } {
+  if (isSpreadSymbol(symbol)) {
+    const first = spreadLegs(symbol)[0] ?? "";
+    return { exchange: first.includes(":") ? first.slice(0, first.indexOf(":")) : "", ticker: spreadShortName(symbol) };
+  }
+  const colon = symbol.indexOf(":");
+  return { exchange: colon >= 0 ? symbol.slice(0, colon) : "", ticker: colon >= 0 ? symbol.slice(colon + 1) : symbol };
 }
 /** Names that contain a spread operator are quoted. */
 export const TOKEN_ESCAPE_RE = /[+\-/*]/;
@@ -139,6 +158,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     if (props.watchlist || props.compare) return ""; // the Add-symbol / Compare dialogs open empty
     const a = props.activeSymbol;
     if (!a) return "";
+    if (isSpreadSymbol(a)) return spreadShortName(a);
     const colon = a.indexOf(":");
     return colon >= 0 ? a.slice(colon + 1) : a;
   })();
@@ -147,9 +167,24 @@ export function createSymbolSearch(props: SymbolSearchProps) {
   // upper-cased, and follows the caret as it moves.
   const [caret, setCaret] = createSignal(initialQuery.length);
   const multiMode = () => !!props.watchlist && query().includes(",");
+  // A formula ("AAPL/MS"): the search runs on the symbol under the caret, as in the reference.
+  const formulaMode = () => !multiMode() && isSpreadSymbol(query());
   const searchText = () =>
-    multiMode() ? (tokenAt(query(), caret())?.value.trim().toUpperCase() ?? "") : query();
+    multiMode()
+      ? (tokenAt(query(), caret())?.value.trim().toUpperCase() ?? "")
+      : formulaMode()
+        ? (spreadTokenAt(query(), caret())?.name ?? "")
+        : query();
   const [highlightIdx, setHighlightIdx] = createSignal(0);
+  // Rows that appear or move under a resting pointer get mouse events too: only a pointer that moved picks a row,
+  // else typing "IWM" selected the row that came to sit under the mouse instead of the first one.
+  let pointerAt: string | null = null;
+  function hoverRow(i: number, e: MouseEvent) {
+    const at = `${e.screenX},${e.screenY}`;
+    const moved = pointerAt !== null && at !== pointerAt;
+    pointerAt = at;
+    if (moved) setHighlightIdx(i);
+  }
   // Active "All types" filter — null = no type filter (the `type` parameter of the search).
   // Seeded from the persisted value so it survives reopen / reload.
   const [typeCode, setTypeCode] = createSignal<string | null>(loadTypeCode());
@@ -173,7 +208,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
   let reqSeq = 0;
   // Economy tab: the catalogue's series, the most popular for an empty query, within the Sources / Categories
   // filters (null until they arrive, or outside the tab).
-  const economy = () => HAS_TAURI && !props.compare && !multiMode() && category() === "economy";
+  const economy = () => HAS_BACKEND && !props.compare && !multiMode() && category() === "economy";
   const [econRaw, setEconRaw] = createSignal<SymbolSearchResult[] | null>(null);
   const [sources, setSources] = createSignal<string[]>([]);
   let econSeq = 0;
@@ -221,7 +256,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     const q = searchText().trim();
     const type = activeType();
     // On the Economy tab too: its empty state counts the symbols of the other markets.
-    if (!HAS_TAURI || q.length < 1) {
+    if (!HAS_BACKEND || q.length < 1) {
       reqSeq++; // cancel any in-flight request
       setLiveRaw(null);
       setSearching(false);
@@ -259,9 +294,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     return recentSymbols("search").map((sym) => {
       const cat = SYMBOLS.find((x) => x.symbolName === sym);
       if (cat) return { ...cat, titleHighlight: null, descriptionHighlight: null };
-      const colon = sym.indexOf(":");
-      const ticker = colon >= 0 ? sym.slice(colon + 1) : sym;
-      const exchange = colon >= 0 ? sym.slice(0, colon) : "";
+      const { exchange, ticker } = symbolParts(sym);
       return { symbolName: sym, ticker, description: historyNames()[sym] ?? "", marketType: "", exchange, category: "all" as SymbolCategoryId, titleHighlight: null, descriptionHighlight: null };
     });
   });
@@ -285,7 +318,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     const raw = liveRaw();
     // All tab: the imported series that match come first.
     const local = cat === "all" && q.length > 0 ? localRows(q) : [];
-    if (!HAS_TAURI || q.length < 1 || raw == null) {
+    if (!HAS_BACKEND || q.length < 1 || raw == null) {
       const base = filterSymbols(cat, q);
       return q.length < 1 && cat === "all" ? [...historyRows(), ...base] : [...local, ...base];
     }
@@ -299,7 +332,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     const q = searchText().trim();
     if (!q || category() === "all") return 0;
     const raw = liveRaw();
-    if (HAS_TAURI && raw == null) return 0;
+    if (HAS_BACKEND && raw == null) return 0;
     return raw ? liveResultsToRows(raw, "all", q).length : filterSymbols("all", q).length;
   });
   const categoryLabel = () => CATEGORIES.find((c) => c.id === category())?.label ?? "";
@@ -319,9 +352,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
     if (!props.compare) return [];
     return props.compare.recent().map((r) => {
       const cat = SYMBOLS.find((s) => s.symbolName === r.symbol);
-      const colon = r.symbol.indexOf(":");
-      const ticker = colon >= 0 ? r.symbol.slice(colon + 1) : r.symbol;
-      const exchange = colon >= 0 ? r.symbol.slice(0, colon) : "";
+      const { exchange, ticker } = symbolParts(r.symbol);
       const base: SymbolRow = cat ?? { symbolName: r.symbol, ticker, description: "", marketType: "", exchange, category: "all" as SymbolCategoryId };
       return { ...base, description: r.description || base.description, titleHighlight: null, descriptionHighlight: null };
     });
@@ -330,7 +361,7 @@ export function createSymbolSearch(props: SymbolSearchProps) {
   const listRows = () => (compareHome() ? recentRows() : rows());
 
   return {
-    category, setCategory, query, setQuery, caret, setCaret, multiMode, searchText, highlightIdx, setHighlightIdx,
+    category, setCategory, query, setQuery, caret, setCaret, multiMode, formulaMode, searchText, highlightIdx, setHighlightIdx, hoverRow,
     typeCode, setTypeCode, typeMenuOpen, setTypeMenuOpen, typeLabel, searching, economy, sources,
     countryPanel, setCountryPanel, countryQuery, setCountryQuery, countryRegions,
     rows, otherCount, categoryLabel, dialogTitle, compareHome, listRows,

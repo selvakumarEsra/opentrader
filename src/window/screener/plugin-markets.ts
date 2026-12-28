@@ -1,12 +1,16 @@
 /*
  * The Stock Screener's markets served by data plugins (specs/screener-plugin-markets.md REQ-SCREEN-MKT-001): India
- * from the Zerodha or Dhan plugin, USA (moomoo) from the moomoo plugin, listed after the app's own USA while their plugin is
- * enabled. A screen keeps its market's key (`zerodha:IN`) in `Screen.market`; unset is the app's USA.
+ * from the Zerodha or Dhan plugin (or, without either, from the owner's market data hub), USA (moomoo) from the moomoo
+ * plugin, listed after the app's own USA while their plugin is enabled. A screen keeps its market's key (`zerodha:IN`)
+ * in `Screen.market`; unset is the app's USA.
  */
 import { createSignal } from "solid-js";
 import { commands, events, type PluginMarket } from "../../bindings";
 import { filterMarketOf, marketCurrencyOf, type FilterMarket, type Screen } from "../../data/screener-catalog";
 import { translate, translateWith } from "../../i18n/translator";
+
+/** The owner's market data hub's own India market, listed when no data plugin serves India (REQ-INHUB-012). */
+export const HUB_INDIA = "hub:IN";
 
 const [list, setList] = createSignal<PluginMarket[] | null>(null);
 let started = false;
@@ -31,9 +35,9 @@ export const pluginMarketsLoaded = (): boolean => (pluginMarkets(), list() !== n
 
 /** A market as the picker shows it: its name, the pill's text and its flag icon; the choices its filters offer and
  *  the currency of its money values (REQ-SCREEN-MKT-006). */
-export type MarketView = { key: string | null; title: string; short: string; flag: string; filters: FilterMarket; currency: "USD" | "INR" };
+export type MarketView = { key: string | null; title: string; short: string; flag: "us" | "in"; filters: FilterMarket; currency: "USD" | "INR" };
 
-export const USA: MarketView = { key: null, title: "USA", short: "US", flag: "scr-flag-us", filters: "US", currency: "USD" };
+export const USA: MarketView = { key: null, title: "USA", short: "US", flag: "us", filters: "US", currency: "USD" };
 
 /** A market's name: India, USA (moomoo) (the dictionaries have these), or `USA (<plugin>)`. */
 function marketName(market: string, plugin: string, pluginName: string): string {
@@ -45,11 +49,12 @@ function marketName(market: string, plugin: string, pluginName: string): string 
 export function viewOf(m: PluginMarket): MarketView {
   const title = marketName(m.market, m.plugin, m.pluginName);
   const filters = filterMarketOf(m.key);
-  return { key: m.key, title, short: title, flag: m.market === "IN" ? "scr-flag-in" : "scr-flag-us", filters, currency: marketCurrencyOf(filters) };
+  return { key: m.key, title, short: title, flag: m.market === "IN" ? "in" : "us", filters, currency: marketCurrencyOf(filters) };
 }
 
-/** The plugin market a screen shows: its saved market while a plugin serves it, else the same market of another
- *  enabled plugin (`zerodha:IN` → `dhan:IN`, REQ-SCREEN-MKT-013), else null (the app's USA). */
+/** The plugin market a screen shows: its saved market while a plugin serves it, else the same market from whichever
+ *  serves it now: another enabled plugin (`zerodha:IN` → `dhan:IN`, REQ-SCREEN-MKT-013) or the owner's market data
+ *  hub (`hub:IN`, specs/india-hub-market.md REQ-INHUB-012); else null (the app's USA). */
 export function activeMarket(s: Pick<Screen, "market">): string | null {
   if (!s.market) return null;
   const served = pluginMarkets();

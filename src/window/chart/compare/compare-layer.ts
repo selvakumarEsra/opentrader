@@ -18,7 +18,9 @@ import type { CompareEntry } from "../../shell/tabs";
 import { chartTypeOf, compareColor, compareSeriesStyles, compareSource } from "./compare-style";
 import { SelectionMarkers, type BackgroundAt } from "../selection-markers";
 import { setSeriesScale } from "../scales/extra-axes";
+import { tickerOf } from "../../../data/symbol-name";
 import { lastAtOrBefore, lowerBound } from "../time-search";
+import { paneSizeOf } from "../axis-width";
 
 export class CompareLayer {
   private series: AnySeries | null = null;
@@ -145,7 +147,7 @@ export class CompareLayer {
       priceLineVisible: st.priceLine,
       priceLineColor: compareColor(st),
       priceLineStyle: libLineStyle(2),
-      title: this.entry.symbol.split(":").pop() ?? this.entry.symbol,
+      title: tickerOf(this.entry.symbol),
       ...(priceFormat ? { priceFormat: { type: "custom" as const, formatter: priceFormat.format, minMove: priceFormat.minMove } } : {}),
     });
     // Its scale; on an extra axis that axis draws its last-value label.
@@ -166,7 +168,7 @@ export class CompareLayer {
     const st = this.entry.style;
     if (!s || chartTypeOf(st.style) !== "baseline") return;
     const level = compareSeriesStyles(st).baseline.level;
-    const h = this.chart.paneSize(s.getPane().paneIndex()).height;
+    const h = paneSizeOf(this.chart, s.getPane().paneIndex()).height;
     if (!(h > 0)) return;
     const price = s.coordinateToPrice((h * Math.abs(100 - level)) / 100);
     if (price == null || !Number.isFinite(price as number)) return;

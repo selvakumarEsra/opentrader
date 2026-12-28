@@ -29,21 +29,25 @@ import { getItem, setItem } from "./kv";
 import { isTransientError, retryTransient } from "./connection";
 import {
   onChartAggregate,
+  onPluginTrade,
   onSecondAggregate,
   type ChartAggregate,
+  type PluginTrade,
   type SecondAggregate,
 } from "./datafeed-live";
 import { exchangeCode, exchangeName } from "./providers";
-import { isFullSymbol, splitSymbol } from "./symbol-name";
+import { isClosedSymbol, isFullSymbol, splitSymbol } from "./symbol-name";
 import { providerCapabilities, providerServes } from "./providers/capabilities";
 import { getFundamentals, hasFundamentals, isoDaySec } from "./fundamentals";
 import { localDay, localToUtc, symbolSessions, cachedSymbolSessions, type SessionId, type SessionInterval, type SessionSpec, type SymbolSessions } from "./session";
 import { aggregateCandles, periodStart, type AggregatePeriod } from "../window/chart/chart-aggregate";
-import { isLocalSymbol, localBarsBefore, localDailyBars, localIntradayBars, localSeriesMeta, localServesResolution } from "./local-series";
-import { builtFromServed, finestServed, servedMinuteSizes } from "./interval";
+import { isLocalSymbol, localBarsBefore, localDailyBars, localIntradayBars, localPeriodBars, localSeriesMeta, localServesResolution } from "./local-series";
+import { builtFromServed, finestServed, intervalSeconds, parseInterval, servedMinuteSizes } from "./interval";
 import { tickBarMs, tickBars, tickCount, ticksPerPage, type TickRow } from "./tick-bars";
 import { translateWith } from "../i18n/translator";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { serverNow } from "./server-clock";
+import { combineSpreadBars, isSpreadSymbol, normalizeSpread, parseSpread, spreadLegs, SpreadLiveBars } from "./spread-symbol";
 
 // Re-export so consumers have one import surface for the daily-aggregation
 // helpers as well as the feed itself.
@@ -243,25 +247,33 @@ export function economicCountry(symbol: string): string {
 }
 
 /** Whether `resolution` is an interval the app can chart for some symbol: a
- *  served one, or ticks (a data plugin's symbols, #376). */
+ *  served one, or ticks (a data plugin's symbols, #376; the app's own on a
+ *  real-time session). */
 export function isChartableResolution(resolution: string): boolean {
   return isSupportedResolution(resolution) || tickCount(resolution) !== null;
 }
 
-/** Whether a symbol's data plugin serves ticks ("1T" among its intervals);
- *  true while its session is not known yet, so a restored tick chart keeps its
- *  interval. */
+/** Whether market data comes real-time on this device (set by ./paid/plan; false until then, and in workers). */
+let realtimeData: () => boolean = () => false;
+export function setRealtimeData(read: () => boolean): void {
+  realtimeData = read;
+}
+
+/** Whether a symbol has ticks: its data plugin lists "1T" among its intervals; the app's own symbols while market
+ *  data comes real-time (the gateway serves trades to real-time accounts only). True while its session is not known
+ *  yet, so a restored tick chart keeps its interval. Reactive: reads the real-time state. */
 function servesTicks(symbol: string | null | undefined): boolean {
-  if (!symbol || isLocalSymbol(symbol) || isEconomicSymbol(symbol)) return false;
+  if (!symbol || isLocalSymbol(symbol) || isEconomicSymbol(symbol) || isClosedSymbol(symbol) || isSpreadSymbol(symbol)) return false;
   const sessions = cachedSymbolSessions(symbol);
   if (!sessions) return true;
+  if (sessions.intervals.length === 0) return realtimeData();
   return sessions.intervals.some((i) => i.trim().toUpperCase() === "1T");
 }
 
 /** Text of an interval `symbol` has no bars on: tick intervals for a symbol
  *  without ticks; else the ones under its finest bars (an imported series'
- *  file, a data plugin's finest served interval), under D for an economic
- *  series. */
+ *  finest file, a data plugin's finest served interval), under D for an
+ *  economic series. */
 export function unsupportedIntervalMessage(symbol: string | null | undefined, resolution?: string): string {
   if (resolution && tickCount(resolution) !== null) return translateWith("Tick-based intervals are not available for {0}.", splitSymbol(symbol ?? "").ticker);
   const finest = isLocalSymbol(symbol) ? (localSeriesMeta(symbol)?.base ?? "1D") : (finestServed(pluginIntervals(symbol) ?? []) ?? "D");
@@ -271,14 +283,64 @@ export function unsupportedIntervalMessage(symbol: string | null | undefined, re
 /** Whether `symbol` has bars on `resolution`: a served interval, daily or
  *  coarser for an economic series, what a data plugin serves or builds from it. */
 export function symbolServesResolution(symbol: string | null | undefined, resolution: string): boolean {
-  // An imported series: the intervals its file's bars build (../local-series).
+  // An imported series: the intervals its files build (../local-series).
   if (isLocalSymbol(symbol)) return localServesResolution(symbol!, resolution);
   if (tickCount(resolution) !== null) return servesTicks(symbol);
   if (!isSupportedResolution(resolution)) return false;
-  if (isEconomicSymbol(symbol)) return dailyFamily(resolution) !== null;
+  // An economic series, a closed listing (daily bars only).
+  if (isEconomicSymbol(symbol) || isClosedSymbol(symbol)) return dailyFamily(resolution) !== null;
   // A data plugin's symbol (served until its session is known, so a restored chart keeps its interval).
   const served = pluginIntervals(symbol);
   return !served || builtFromServed(served, resolution);
+}
+
+/** Whether the footprints of `symbol` on `resolution` can be calculated from ticks: the symbol has ticks and the
+ *  interval is 1D or lower (reference). */
+export function footprintTicksSupported(symbol: string | null | undefined, resolution: string): boolean {
+  const iv = parseInterval(resolution);
+  if (!iv || tickCount(resolution) !== null) return false;
+  if (iv.unit === "week" || iv.unit === "month" || (iv.unit === "day" && iv.count !== 1)) return false;
+  return servesTicks(symbol);
+}
+
+/** Intervals that may feed a footprint, finest first: seconds, then minutes, then hours (reference: "1 second →
+ *  1 minute → 60 minutes" under intraday charts, "1 minute → 60 minutes" under 1D, "60 minutes" above). */
+const FOOTPRINT_SECONDS = ["1S", "5S", "10S", "15S", "30S", "45S"];
+
+/** Whether the symbol's own source serves `resolution` as it is (a data plugin lists it; the provider serves it),
+ *  so a footprint layer does not rebuild hours from a plugin's minutes. */
+function servedAsIs(symbol: string, resolution: string): boolean {
+  if (!symbolServesResolution(symbol, resolution)) return false;
+  const served = pluginIntervals(symbol);
+  if (!served) return true;
+  const secs = intervalSeconds(resolution);
+  return served.some((s) => tickCount(s) === null && intervalSeconds(s) === secs);
+}
+
+/** The intrabar data of a footprint chart, finest first: ticks (tick-based calculation), else the finest seconds
+ *  the symbol serves, 1 minute and 60 minutes, each finer than the chart interval and dividing it. Empty: nothing
+ *  finer than the chart (the bars draw as candles). */
+export function footprintIntervals(symbol: string | null | undefined, resolution: string, tickCalc: boolean): string[] {
+  if (!symbol || isLocalSymbol(symbol) || isEconomicSymbol(symbol) || isClosedSymbol(symbol) || isSpreadSymbol(symbol)) return [];
+  if (tickCalc && footprintTicksSupported(symbol, resolution)) return ["1T"];
+  const iv = parseInterval(resolution);
+  if (!iv || tickCount(resolution) !== null) return [];
+  const chartSecs = intervalSeconds(iv);
+  if (chartSecs === null) return [];
+  const daily = iv.unit === "day" || iv.unit === "week" || iv.unit === "month";
+  const finer = (id: string) => {
+    const s = intervalSeconds(id)!;
+    // Days, weeks and months are not whole multiples of a fixed number of seconds on every exchange: any finer one.
+    return s < chartSecs && (daily || chartSecs % s === 0) && servedAsIs(symbol, id);
+  };
+  const out: string[] = [];
+  if (!daily) {
+    const sec = FOOTPRINT_SECONDS.find(finer);
+    if (sec) out.push(sec);
+  }
+  if (iv.unit !== "week" && iv.unit !== "month" && finer("1")) out.push("1");
+  if (finer("60")) out.push("60");
+  return out;
 }
 
 /** All served interval ids (second → intraday → daily order). */
@@ -299,7 +361,7 @@ export function aggregateUnitFor(resolution: string): AggregatePeriod | null {
 
 // ── Symbol helpers ──────────────────────────────────────────────────────────
 
-export { splitSymbol, tickerOf, isFullSymbol } from "./symbol-name";
+export { splitSymbol, tickerOf, isFullSymbol, isClosedSymbol, closedListingOf, closedDateText, shownTicker } from "./symbol-name";
 
 // Exchange-code naming is the one vendor-specific presentation transform; it
 // lives in the active provider adapter (./providers) and is re-exported here so
@@ -343,6 +405,11 @@ export type SymbolInfo = {
  *  symbol into exchange/description/currency. A full name keeps its exchange;
  *  a bare ticker gets its primary listing. */
 export async function resolveSymbol(symbol: string): Promise<SymbolInfo> {
+  if (isSpreadSymbol(symbol)) {
+    const fullName = await toFullSymbol(symbol);
+    const info = await getTickerInfo(fullName);
+    return { exchange: exchangeName(info.exchange) || exchangeCode(info.exchange), ticker: info.ticker, fullName, description: info.name ?? "", currency: info.currency };
+  }
   const { ticker } = splitSymbol(symbol);
   const info = await getTickerInfo(symbol);
   const code = isFullSymbol(symbol) ? splitSymbol(symbol).exchange.toUpperCase() : exchangeCode(info.exchange);
@@ -362,10 +429,14 @@ const fullNames = new Map<string, Promise<string>>();
  *  per ticker per run). Rejects when the lookup fails. */
 export function toFullSymbol(symbol: string): Promise<string> {
   const s = symbol.trim().toUpperCase();
-  if (isFullSymbol(s)) return Promise.resolve(s);
+  const spread = isSpreadSymbol(s);
+  if (!spread && isFullSymbol(s)) return Promise.resolve(s);
   let p = fullNames.get(s);
   if (!p) {
-    p = resolveSymbol(s).then((r) => r.fullName);
+    // A formula: each leg's full name (see ./spread-symbol).
+    p = spread
+      ? normalizeSpread(s, toFullSymbol).then((r) => r ?? Promise.reject(new Error(`unknown symbol: ${symbol}`)))
+      : resolveSymbol(s).then((r) => r.fullName);
     p.catch(() => fullNames.delete(s));
     fullNames.set(s, p);
   }
@@ -472,6 +543,8 @@ export function pluginChartEvents(list: SymbolEvent[], onDay: (utcMidnight: numb
  *  tried again until it answers. A data plugin's symbol has its plugin's
  *  events. */
 export async function getEvents(symbol: string): Promise<ChartEvent[]> {
+  // A formula has no dividends, splits or earnings of its own.
+  if (isSpreadSymbol(symbol)) return [];
   const settled = <T>(call: () => Promise<{ status: "ok"; data: T } | { status: "error"; error: string }>) =>
     retryTransient(async () => {
       const r = await call();
@@ -572,7 +645,7 @@ function sessionOpenMinutes(spec: SessionSpec, sec: number): number[] {
 function sessionBaseMinutes(spec: SessionSpec, mins: number, served: number[], onGrid = false): number | null {
   // Bars on the source's clock grid: the served size as it is, else the largest that builds it.
   if (onGrid && served.includes(mins)) return null;
-  const opens = spec.always || onGrid ? [0] : sessionOpenMinutes(spec, Date.now() / 1000);
+  const opens = spec.always || onGrid ? [0] : sessionOpenMinutes(spec, serverNow() / 1000);
   if (served.includes(mins) && (spec.always || opens.every((m) => m % mins === 0))) return null;
   const sizes = served.filter((m) => m <= mins && mins % m === 0);
   if (sizes.length === 0) throw new Error(`no served bar size builds ${mins}-minute bars`);
@@ -713,6 +786,7 @@ export function getBars(
 
 async function getBarsOnce(symbol: string, resolution: string, session: SessionId): Promise<BarsResult> {
   if (isLocalSymbol(symbol)) return localBars(symbol, resolution);
+  if (isSpreadSymbol(symbol)) return spreadBars(symbol, resolution, session);
   const ticks = tickCount(resolution);
   if (ticks !== null) return { bars: await tickHistory(symbol, ticks, null, session), daily: null, aggregate: null };
   // Guard the catch-all daily branch below: an unservable resolution (tick,
@@ -722,8 +796,8 @@ async function getBarsOnce(symbol: string, resolution: string, session: SessionI
   if (!isSupportedResolution(resolution)) {
     throw new Error(`unsupported resolution: ${resolution}`);
   }
-  // An economic series below D: no bars (the chart shows the interval is not supported).
-  if (isEconomicSymbol(symbol) && !dailyFamily(resolution)) return { bars: [], daily: null, aggregate: null };
+  // An economic series or a closed listing below D: no bars (the chart shows the interval is not supported).
+  if ((isEconomicSymbol(symbol) || isClosedSymbol(symbol)) && !dailyFamily(resolution)) return { bars: [], daily: null, aggregate: null };
   const adjusted = isAdjusted();
   const second = SECOND_INTERVALS[resolution];
   if (second) {
@@ -766,7 +840,7 @@ const YEAR_DAYS = 400;
  *  30 years can cost it a request per year (#347). The others read the series the daily chart reads, kept once
  *  read. */
 export async function getLastYearDailyBars(symbol: string, wanted?: () => boolean): Promise<Candle[]> {
-  if (!isLocalSymbol(symbol) && !isEconomicSymbol(symbol) && (await symbolSessions(symbol)).intervals.length) {
+  if (!isLocalSymbol(symbol) && !isSpreadSymbol(symbol) && !isEconomicSymbol(symbol) && !isClosedSymbol(symbol) && (await symbolSessions(symbol)).intervals.length) {
     return retryTransient(async () => {
       const res = await commands.getDailyHistory(symbol, YEAR_DAYS, isAdjusted());
       if (res.status === "error") throw new Error(res.error);
@@ -776,13 +850,50 @@ export async function getLastYearDailyBars(symbol: string, wanted?: () => boolea
   return (await getBars(symbol, "1D", "ETH", wanted)).bars;
 }
 
+/** Last close of each leg in the newest bars read, for the formulas' live bars (a leg without a live bar yet counts
+ *  it). */
+const legCloses = new Map<string, number>();
+
+/** A formula's bars, from its legs' bars of the same interval (see ./spread-symbol). The daily family combines the
+ *  daily bars and aggregates them: the reference's weekly formula bar is its daily ones' week. No tick bars: a
+ *  formula has no trades. */
+async function spreadBars(symbol: string, resolution: string, session: SessionId): Promise<BarsResult> {
+  const tree = parseSpread(symbol);
+  if (!tree) throw new Error(`unknown symbol: ${symbol}`);
+  if (tickCount(resolution) !== null) return { bars: [], daily: null, aggregate: null };
+  const legs = spreadLegs(symbol);
+  const parts = await Promise.all(legs.map((leg) => getBarsOnce(leg, resolution, session)));
+  legs.forEach((leg, k) => {
+    const last = parts[k].bars[parts[k].bars.length - 1]?.close;
+    if (last != null) legCloses.set(leg, last);
+  });
+  const partial = parts.some((p) => p.partial);
+  const aggregate = parts[0]?.aggregate ?? null;
+  if (parts.every((p) => p.daily)) {
+    const daily = combineSpreadBars(tree, legs, parts.map((p) => p.daily ?? []));
+    const bars = aggregate ? aggregateCandles(daily, aggregate, (await symbolSessions(symbol)).regular) : daily;
+    return { bars, daily, aggregate, partial };
+  }
+  return { bars: combineSpreadBars(tree, legs, parts.map((p) => p.bars)), daily: null, aggregate: null, partial };
+}
+
 /** Bars of an imported series: the whole series at once. */
 async function localBars(symbol: string, resolution: string): Promise<BarsResult> {
   const cfg = dailyFamily(resolution);
   if (!cfg) return { bars: await localIntradayBars(symbol, resolution), daily: null, aggregate: null };
-  const [daily, sessions] = await Promise.all([localDailyBars(symbol), symbolSessions(symbol)]);
+  const sessions = await symbolSessions(symbol);
+  const daily = await localDailySource(symbol, cfg.aggregate, sessions.regular);
   const bars = cfg.aggregate ? aggregateCandles(daily, cfg.aggregate, sessions.regular) : daily;
   return { bars, daily, aggregate: cfg.aggregate ?? null };
+}
+
+/** The bars an imported series' daily-family interval is built from: its
+ *  daily bars, with a weekly or monthly file's own bars for weeks or months
+ *  (#431). */
+function localDailySource(symbol: string, aggregate: AggregatePeriod | undefined, spec: SessionSpec): Promise<Candle[]> {
+  const unit = aggregate?.unit;
+  if (unit === "week" || unit === "month") return localPeriodBars(symbol, unit, (t) => periodStart(t, { unit, n: 1 }, spec));
+  return localDailyBars(symbol);
 }
 
 /** Scroll-back pager: one older window of source rows ending strictly before
@@ -801,11 +912,22 @@ export async function getBarsBefore(
    *  parallel). */
   spanDays?: number,
 ): Promise<Candle[]> {
-  // An economic series is loaded whole.
-  if (isEconomicSymbol(symbol)) return [];
+  // An economic series and a closed listing are loaded whole.
+  if (isEconomicSymbol(symbol) || isClosedSymbol(symbol)) return [];
+  if (isSpreadSymbol(symbol)) {
+    const tree = parseSpread(symbol);
+    if (!tree || tickCount(resolution) !== null) return [];
+    const legs = spreadLegs(symbol);
+    const parts = await Promise.all(legs.map((leg) => getBarsBefore(leg, resolution, beforeSec, session, spanDays)));
+    return combineSpreadBars(tree, legs, parts);
+  }
   const ticks = tickCount(resolution);
   if (ticks !== null) return tickHistory(symbol, ticks, tickBarMs(beforeSec), session);
-  if (isLocalSymbol(symbol)) return localBarsBefore(symbol, resolution, beforeSec, spanDays ?? dailyConfig(resolution).days);
+  if (isLocalSymbol(symbol)) {
+    const cfg = dailyFamily(resolution);
+    const bars = cfg ? await localDailySource(symbol, cfg.aggregate, (await symbolSessions(symbol)).regular) : await localIntradayBars(symbol, resolution);
+    return localBarsBefore(bars, beforeSec, spanDays ?? dailyConfig(resolution).days);
+  }
   const adjusted = isAdjusted();
   const second = SECOND_INTERVALS[resolution];
   if (second) {
@@ -829,18 +951,63 @@ export async function getBarsBefore(
   return getDailyHistoryBefore(symbol, beforeSec, spanDays ?? dailyConfig(resolution).days, adjusted);
 }
 
-/** Bars of `n` ticks of a data plugin's symbol: one page of whole bars before
+/** Pages of ticks read at most for one page of tick bars in a session. */
+const TICK_SESSION_PAGES = 6;
+
+/** Bars of `n` ticks of a symbol: one page of whole bars before
  *  `beforeMs` (none: up to now), in the chosen session. None for a symbol
  *  without ticks. */
 async function tickHistory(symbol: string, n: number, beforeMs: number | null, session: SessionId): Promise<Candle[]> {
   if (!servesTicks(symbol)) return [];
-  const [res, sessions] = await Promise.all([commands.pluginTicks(symbol, beforeMs, null, ticksPerPage(n)), symbolSessions(symbol)]);
-  if (res.status === "error") throw new Error(res.error);
-  const spec = sessions.spec(session);
-  const ticks = res.data as TickRow[];
-  const bars = tickBars(ticks.filter((t) => spec.contains(Math.floor(t.timeMs / 1000))), n);
+  const spec = (await symbolSessions(symbol)).spec(session);
+  const want = ticksPerPage(n);
+  // Ticks out of the session are read past: a regular-session chart before the open, or after a holiday, finds
+  // only extended-hours trades in the newest pages.
+  let kept: TickRow[] = [];
+  let before = beforeMs;
+  for (let page = 0; page < TICK_SESSION_PAGES && kept.length < want; page++) {
+    const res = await commands.getTicks(symbol, before, null, want);
+    if (res.status === "error") throw new Error(res.error);
+    const ticks = res.data as TickRow[];
+    kept = [...ticks.filter((t) => spec.contains(Math.floor(t.timeMs / 1000))), ...kept];
+    if (ticks.length < want) break;
+    before = ticks[0].timeMs;
+  }
+  const bars = tickBars(kept.slice(Math.max(0, kept.length - want)), n);
   // A page before a loaded bar stays before it.
   return beforeMs === null ? bars : bars.filter((b) => tickBarMs(b.time as number) < beforeMs);
+}
+
+/** Ticks a footprint reads at most (the reference reads up to 3 million): pages of 100,000. */
+const FOOTPRINT_MAX_TICKS = 500_000;
+const FOOTPRINT_TICK_PAGE = 100_000;
+
+/** The newest ticks of a symbol back to `sinceMs` (in the chosen session, oldest first), for footprints from tick
+ *  data, and whether they reach it (not when the source has no older ones, or the read stopped at
+ *  FOOTPRINT_MAX_TICKS). */
+export async function getTicksSince(symbol: string, sinceMs: number, session: SessionId = "ETH"): Promise<{ ticks: TickRow[]; complete: boolean }> {
+  if (!servesTicks(symbol)) return { ticks: [], complete: false };
+  const spec = (await symbolSessions(symbol)).spec(session);
+  const pages: TickRow[][] = [];
+  let read = 0;
+  let before: number | null = null;
+  let complete = false;
+  while (read < FOOTPRINT_MAX_TICKS) {
+    const res = await commands.getTicks(symbol, before, null, FOOTPRINT_TICK_PAGE);
+    if (res.status === "error") throw new Error(res.error);
+    const ticks = res.data as TickRow[];
+    pages.unshift(ticks);
+    read += ticks.length;
+    if (ticks.length > 0 && ticks[0].timeMs <= sinceMs) {
+      complete = true;
+      break;
+    }
+    // The source has no older ticks.
+    if (ticks.length < FOOTPRINT_TICK_PAGE) break;
+    before = ticks[0].timeMs;
+  }
+  const ticks = pages.flat().filter((t) => t.timeMs >= sinceMs && spec.contains(Math.floor(t.timeMs / 1000)));
+  return { ticks, complete };
 }
 
 /** A page of ticks read forward: those in the chosen session, whether the
@@ -849,12 +1016,12 @@ async function tickHistory(symbol: string, n: number, beforeMs: number | null, s
  *  skips them). */
 export type TickPage = { ticks: TickRow[]; more: boolean; lastMs: number | null; atLast: number };
 
-/** The first `count` ticks of a data plugin's symbol from `fromMs` on, the
+/** The first `count` ticks of a symbol from `fromMs` on, the
  *  first `skip` of that millisecond left out (read already: the last page
  *  ended there), for Bar Replay on a tick chart (#377). */
 export async function getTicksFrom(symbol: string, fromMs: number, count: number, session: SessionId = "ETH", skip = 0): Promise<TickPage> {
   if (!servesTicks(symbol)) return { ticks: [], more: false, lastMs: null, atLast: 0 };
-  const [res, sessions] = await Promise.all([commands.pluginTicks(symbol, null, fromMs, count), symbolSessions(symbol)]);
+  const [res, sessions] = await Promise.all([commands.getTicks(symbol, null, fromMs, count), symbolSessions(symbol)]);
   if (res.status === "error") throw new Error(res.error);
   const spec = sessions.spec(session);
   const all = res.data as TickRow[];
@@ -881,6 +1048,14 @@ export function getSecondBarsTail(
   const second = SECOND_INTERVALS[resolution];
   if (!second) return null;
   if (isLocalSymbol(symbol)) return Promise.resolve([]);
+  if (isSpreadSymbol(symbol)) {
+    const tree = parseSpread(symbol);
+    if (!tree) return Promise.resolve([]);
+    const legs = spreadLegs(symbol);
+    return Promise.all(legs.map((leg) => getSecondBarsTail(leg, resolution, sinceSec, session) ?? Promise.resolve([]))).then((parts) =>
+      combineSpreadBars(tree, legs, parts),
+    );
+  }
   return Promise.all([getSecondHistoryTail(symbol, second.mult, sinceSec, isAdjusted()), symbolSessions(symbol)]).then(
     ([rows, sessions]) => inSession(rows, sessions.spec(session)),
   );
@@ -1014,13 +1189,33 @@ export function bucketSecondBar(
   };
 }
 
+/** Bucket a data plugin's quote, taken as a trade, into a bar for a second-family `resolution` (#421): the plugin's
+ *  minute bars cannot form these. The bar takes its price and adds its volume. Null for any other family (the
+ *  plugin's minute and daily bars update those), an interval the plugin can't build, and outside the chosen session. */
+export function bucketPluginTrade(resolution: string, trade: PluginTrade, session: SessionId = "ETH"): LiveBar | null {
+  const second = SECOND_INTERVALS[resolution];
+  if (!second) return null;
+  const sessions = cachedSymbolSessions(trade.symbol);
+  if (!sessions || !pluginBuilds(sessions, resolution) || !sessions.spec(session).contains(trade.time)) return null;
+  return {
+    time: Math.floor(trade.time / second.mult) * second.mult,
+    // The quotes of one second sent together (the quote batch, REQ-UPS-002): the first, highest, lowest and last.
+    open: trade.open,
+    high: trade.high,
+    low: trade.low,
+    close: trade.price,
+    volume: trade.volume,
+    volumeIsIncrement: true,
+  };
+}
+
 /** Subscribe to live bars for the symbol/resolution given by the accessors,
  *  reading them per-tick so the same listener follows symbol/interval changes.
- *  Two sources: the per-minute aggregates (minute + daily families) and the
+ *  Three sources: the per-minute aggregates (minute + daily families), the
  *  1-second stream (second family; only flows when the key is entitled — see
- *  ./providers/capabilities). Ticks for other symbols and non-bucketable
+ *  ./providers/capabilities) and a data plugin's quotes as trades (second family). Ticks for other symbols and non-bucketable
  *  resolutions are filtered out; `onBar` fires only with a resolution-bucketed
- *  {@link LiveBar}. Returns one unlisten handle for both. Declaring the symbol
+ *  {@link LiveBar}. Returns one unlisten handle for all. Declaring the symbol
  *  subscription on the backend is a separate concern — call
  *  {@link setLiveSymbol} for that. */
 export async function subscribeBars(
@@ -1029,24 +1224,33 @@ export async function subscribeBars(
   onBar: (bar: LiveBar) => void,
   getSession: () => SessionId = () => "ETH",
 ): Promise<UnlistenFn> {
-  const isCharted = (s: string) => {
-    const sym = getSymbol();
-    return !!sym && s.toUpperCase() === sym.toUpperCase();
+  // A charted formula takes its legs' bars (see ./spread-symbol).
+  const spread = new SpreadLiveBars((leg) => legCloses.get(leg));
+  /** Pass on the bar of a tick for the charted symbol, or for a leg of the charted formula. */
+  const deliver = (symbol: string, make: () => LiveBar | null) => {
+    const sym = getSymbol()?.toUpperCase();
+    if (!sym) return;
+    const s = symbol.toUpperCase();
+    if (s === sym) {
+      const bar = make();
+      if (bar) onBar(bar);
+      return;
+    }
+    if (!spread.hasLeg(sym, s)) return;
+    const bar = make();
+    if (!bar) return;
+    legCloses.set(s, bar.close);
+    const combined = spread.update(sym, s, bar);
+    if (combined) onBar(combined);
   };
-  const [offMinute, offSecond] = await Promise.all([
-    onChartAggregate((tick) => {
-      if (!isCharted(tick.symbol)) return;
-      const bar = bucketLiveTick(getResolution(), tick, getSession());
-      if (bar) onBar(bar);
-    }),
-    onSecondAggregate((tick) => {
-      if (!isCharted(tick.symbol)) return;
-      const bar = bucketSecondBar(getResolution(), tick, getSession());
-      if (bar) onBar(bar);
-    }),
+  const [offMinute, offSecond, offPluginTrade] = await Promise.all([
+    onChartAggregate((tick) => deliver(tick.symbol, () => bucketLiveTick(getResolution(), tick, getSession()))),
+    onSecondAggregate((tick) => deliver(tick.symbol, () => bucketSecondBar(getResolution(), tick, getSession()))),
+    onPluginTrade((trade) => deliver(trade.symbol, () => bucketPluginTrade(getResolution(), trade, getSession()))),
   ]);
   return () => {
     offMinute();
     offSecond();
+    offPluginTrade();
   };
 }

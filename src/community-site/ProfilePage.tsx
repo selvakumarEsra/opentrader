@@ -6,13 +6,15 @@
  * found their posts useful, the record by direction, their tickers.
  */
 import { For, Show, createEffect, createResource, createSignal } from "solid-js";
-import { api, type Post, type PostType, type Profile, type ProfileReply, type Reason } from "../data/community/api";
+import { api, type Post, type PostType, type Profile, type ProfileReply } from "../data/community/api";
 import { me } from "../data/community/session";
-import { errorText } from "../community-shared/parts";
-import { go, navigate } from "./router";
-import { Avatar, DOWN, FOG, TickerTag, TypeTag, UP, age, date, fmtR, outcome, price, rColor, signInPath, tickerName } from "./ui";
+import { Thumb, errorText } from "../community-shared/parts";
+import { go, siteHref, navigate } from "./router";
+import { Avatar, DOWN, FOG, TickerTag, TypeTag, UP, age, date, fmtR, outcome, postHref, price, rColor, signInPath, tickerName } from "./ui";
 
-const REASON_LABEL: Record<Reason, string> = { thesis: "Clear thesis", risk: "Well-defined risk", data: "Good data", view: "Changed my view", vague: "Vague" };
+
+/** A settled idea's dot: green won, red lost, grey when the hub kept no result. */
+export const curveDotColor = (result: number | null): string => (result == null ? FOG : result > 0 ? UP : DOWN);
 
 /** The cumulative R after each settled idea, a dot per idea (green won, red lost). */
 function Curve(props: { points: Profile["curve"] }) {
@@ -44,7 +46,7 @@ function Curve(props: { points: Profile["curve"] }) {
       </For>
       <path d={`${line()}L${X(pts().length - 1)},${Y(0)}L0,${Y(0)}Z`} fill="rgba(41,98,255,0.12)" />
       <path d={line()} fill="none" stroke="#2962ff" stroke-width="2" />
-      <For each={props.points}>{(p, i) => <circle cx={X(i() + 1)} cy={Y(p.r)} r="2.5" fill={p.result > 0 ? UP : DOWN} />}</For>
+      <For each={props.points}>{(p, i) => <circle cx={X(i() + 1)} cy={Y(p.r)} r="2.5" fill={curveDotColor(p.result)} />}</For>
     </svg>
   );
 }
@@ -67,7 +69,7 @@ function IdeasTable(props: { name: string; total: number }) {
         <tbody>
           <For each={rows()}>
             {(p) => (
-              <tr class="is-link" onClick={() => navigate(`/p/${p.id}`)}>
+              <tr class="is-link" onClick={() => navigate(postHref(p))}>
                 <td><TickerTag id={p.community.id} /></td>
                 <td class="cs-strong">{p.idea?.direction === "short" ? "Short" : "Long"}</td>
                 <td>{price(p.idea?.entry)}</td>
@@ -93,7 +95,7 @@ function PostsList(props: { name: string; type: PostType }) {
   return (
     <For each={rows() ?? []} fallback={<p class="cs-note">{rows.loading ? "Loading…" : "None yet."}</p>}>
       {(p) => (
-        <a class="cs-disc" href={`/p/${p.id}`} onClick={go(`/p/${p.id}`)}>
+        <a class="cs-disc" href={siteHref(postHref(p))} onClick={go(postHref(p))}>
           <span><TypeTag type={p.type} /></span>
           <span class="cs-strong">{p.title}</span>
           <span class="cs-fog">{tickerName(p.community.id)} · {age(p.created_at)}</span>
@@ -109,7 +111,7 @@ function RepliesList(props: { name: string }) {
   return (
     <For each={rows() ?? []} fallback={<p class="cs-note">{rows.loading ? "Loading…" : "None yet."}</p>}>
       {(r: ProfileReply) => (
-        <a class="cs-ruled-row cs-q" href={`/p/${r.post_id}`} onClick={go(`/p/${r.post_id}`)}>
+        <a class="cs-ruled-row cs-q" href={siteHref(postHref({ id: r.post_id, title: r.post_title, community: r.community_id }))} onClick={go(postHref({ id: r.post_id, title: r.post_title, community: r.community_id }))}>
           <div class="cs-q-m">On “{r.post_title}” · {tickerName(r.community_id)} · {age(r.created_at)} · {r.useful_count} useful</div>
           <div class="cs-reply-text">{r.body}</div>
         </a>
@@ -149,7 +151,6 @@ export function ProfilePage(props: { name: string }) {
             ...((counts().question ?? 0) > 0 ? [{ id: "question" as Tab, label: `Questions ${counts().question}` }] : []),
             { id: "replies", label: `Replies ${counts().replies ?? 0}` },
           ];
-          const maxReason = () => Math.max(1, ...d().reasons.map((x) => x.n));
           return (
             <>
               <div class="cs-profhead">
@@ -161,7 +162,7 @@ export function ProfilePage(props: { name: string }) {
                 <div class="cs-row">
                   <Show
                     when={!d().own}
-                    fallback={<a class="cs-btn" href="/account" onClick={go("/account")}>Edit profile</a>}
+                    fallback={<a class="cs-btn" href={siteHref("/account")} onClick={go("/account")}>Edit profile</a>}
                   >
                     <Show when={!d().user.bot}>
                       <button type="button" class={"cs-btn" + (d().watching ? " is-picked" : "")} aria-pressed={d().watching} onClick={watch}>
@@ -215,16 +216,12 @@ export function ProfilePage(props: { name: string }) {
                 </main>
                 <aside class="cs-right is-post">
                   <section>
-                    <h5>What readers found useful</h5>
-                    <div class="cs-note">Reasons given on {d().user.name}'s posts</div>
-                    <For each={d().reasons}>
-                      {(v) => (
-                        <div class="cs-reason">
-                          <div class="cs-reason-top"><span>{REASON_LABEL[v.reason]}</span><span class="cs-fog">{v.n}</span></div>
-                          <div class="cs-reason-bar"><div style={{ width: `${Math.round((v.n / maxReason()) * 100)}%` }} /></div>
-                        </div>
-                      )}
-                    </For>
+                    <h5>What readers thought</h5>
+                    <div class="cs-note">Thumbs on {d().user.name}'s posts</div>
+                    <div class="cs-thumbs-total">
+                      <span title="Useful"><Thumb /> {d().thumbs.up}</span>
+                      <span title="Not useful"><Thumb down /> {d().thumbs.down}</span>
+                    </div>
                   </section>
                   <section>
                     <h5>By direction</h5>

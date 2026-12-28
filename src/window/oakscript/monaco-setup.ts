@@ -19,9 +19,36 @@ import * as monaco from "monaco-editor";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import TsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
 import { importHints } from "./import-hints";
+import { scriptGlobalsLib } from "./script-globals";
 import { translate, translateWith } from "../../i18n/translator";
 
 export { monaco };
+
+/**
+ * The editor's own colour swatches (a `#hex` or `rgb()` in the text) find colours with a look-behind regular
+ * expression, which older WebKit (macOS before 13.3) cannot compile: every check of the text then throws. Off there.
+ */
+export const DEFAULT_COLOR_DECORATORS: "auto" | "never" = (() => {
+  try {
+    new RegExp("(?<=a)b");
+    return "auto";
+  } catch {
+    return "never";
+  }
+})();
+
+/**
+ * The menus and tool bars of every editor take their tooltips from one factory, which each editor made sets to its
+ * own services. An inline diff (a script's changes since its save) makes editors with services of their own, gone
+ * once the diff closes: every menu opened after that threw "InstantiationService has been disposed" (app error report,
+ * 0.6.5). A throwaway editor sets the factory back to the shared services.
+ */
+export function restoreMenuTooltips(): void {
+  const editor = monaco.editor.create(document.createElement("div"), { automaticLayout: false });
+  const model = editor.getModel();
+  editor.dispose();
+  model?.dispose();
+}
 
 const OAKSCRIPT_DTS = import.meta.glob("../../../node_modules/oakscriptjs/dist/esm/**/*.d.ts", {
   query: "?raw",
@@ -117,6 +144,9 @@ export function setupMonaco(): void {
   });
 
   for (const [path, source] of Object.entries(OAKSCRIPT_DTS)) {
+    // The package's own script globals have no doc comments and would be the ones a hover shows: the documented
+    // globals are declared below instead.
+    if (path.replace(/\\/g, "/").endsWith("/script/globals.d.ts")) continue;
     const rel = path.slice(path.indexOf("oakscriptjs/"));
     js.addExtraLib(source, `file:///node_modules/${rel.replace(/\\/g, "/")}`);
   }
@@ -129,47 +159,12 @@ export function setupMonaco(): void {
     js.addExtraLib(source, `file:///node_modules/${rel.replace(/\\/g, "/")}`);
   }
 
-  // Script-style sources use the API as implicit globals (no import, Pine-like;
-  // the worker injects the same set). Declare every value export of
-  // oakscriptjs/script as an ambient global so autocomplete + type-check work
-  // without an import. Parsed from the installed .d.ts so it tracks the package.
-  const scriptDts = Object.entries(OAKSCRIPT_DTS).find(([p]) =>
-    p.replace(/\\/g, "/").endsWith("oakscriptjs/dist/esm/script/index.d.ts"),
-  )?.[1];
-  if (scriptDts) {
-    const globals = scriptGlobalNames(scriptDts);
-    if (globals.length) {
-      const lib =
-        "declare global {\n" +
-        globals.map((n) => `  const ${n}: typeof import("oakscriptjs/script").${n};`).join("\n") +
-        "\n}\nexport {};\n";
-      js.addExtraLib(lib, "file:///oakscript-globals.d.ts");
-    }
-  }
-}
-
-/** Value export names of oakscriptjs/script, scraped from its .d.ts. Skips
- *  `export type` and the host-only `executeScript`. */
-function scriptGlobalNames(dts: string): string[] {
-  const names = new Set<string>();
-  let m: RegExpExecArray | null;
-  const reDecl = /export\s+declare\s+(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/g;
-  while ((m = reDecl.exec(dts))) names.add(m[1]);
-  const reStarAs = /export\s+\*\s+as\s+([A-Za-z_$][\w$]*)/g;
-  while ((m = reStarAs.exec(dts))) names.add(m[1]);
-  // `export { A, isNA as na, nz }` — value re-exports; skip `export type { … }`.
-  const reNamed = /export\s+(?!type\b)\{([^}]*)\}/g;
-  while ((m = reNamed.exec(dts))) {
-    for (const part of m[1].split(",")) {
-      const t = part.trim();
-      if (!t || /^type\s/.test(t)) continue;
-      const as = t.match(/\bas\s+([A-Za-z_$][\w$]*)$/);
-      const name = as ? as[1] : t;
-      if (/^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
-    }
-  }
-  names.delete("executeScript");
-  return [...names];
+  // Script-style sources use the API as implicit globals (no import; the worker injects the same set), declared from
+  // the installed .d.ts so they track the package.
+  const files = Object.fromEntries(Object.entries(OAKSCRIPT_DTS).map(([p, s]) => [p.replace(/\\/g, "/"), s]));
+  const entry = Object.keys(files).find((p) => p.endsWith("oakscriptjs/dist/esm/script/index.d.ts"));
+  const lib = entry && scriptGlobalsLib(files, entry);
+  if (lib) js.addExtraLib(lib, "file:///oakscript-globals.d.ts");
 }
 
 /** (Re)define + activate the oak theme for the given app theme. Re-run on

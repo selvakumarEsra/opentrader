@@ -55,7 +55,11 @@ import {
   type Sizing,
   type Splitter,
 } from "./layout-sizes";
-import type { PaneChart } from "../shell/tabs";
+import type { ComparePlacement, LabState, PaneChart } from "../shell/tabs";
+import { carriesSymbols, droppedSymbols } from "../../data/symbol-drag";
+import { showChoice } from "../../components/Dialogs";
+import { translatePlural, translateWith } from "../../i18n/translator";
+import { shownTicker } from "../../data/symbol-name";
 import type { ChartEdits } from "../shell/chart-edits";
 import type { DrawingStore } from "../drawings/drawing-store";
 import type { CursorMode } from "../../data/drawing-toolbar";
@@ -69,6 +73,8 @@ type Props = {
   shown?: boolean;
   /** The tab this grid shows (Bar Replay runs per tab). */
   tabId: string;
+  /** A Script Lab tab's state (#444): its chart feeds the Lab and its studies run on the pinned test data. */
+  lab?: LabState;
   /** The stores each chart edits its pane and drawings through (bound to its tab and pane by the chart). */
   chartEdits: ChartEdits;
   drawingStore: DrawingStore;
@@ -77,6 +83,9 @@ type Props = {
   panes: PaneChart[];
   /** Index of the focused/interactive pane. */
   activePane: number;
+  /** The tab's index of the cell's pane, when the grid shows some of the tab's panes (a Scalping Desk chart window);
+   *  absent: the cell's own index. */
+  paneIndexOf?: (cell: number) => number;
   /** Focus a pane (clicking a cell). */
   setActivePane: (i: number) => void;
   /** When true, the focused pane fills the layout and the others are hidden
@@ -84,6 +93,8 @@ type Props = {
   maximized?: boolean;
   /** Toggle maximize (double-click a pane). Wired from App's maximize state. */
   onToggleMaximize?: () => void;
+  /** Symbols dropped on a cell (watchlist rows), compared on its chart where the user chose; absent: no drop. */
+  onCompareSymbols?: (symbols: string[], placement: ComparePlacement) => void;
   /** The tab's sizes of this template (absent = equal sizes). */
   sizes?: Sizing;
   /** A splitter drag ended (`sizes`) or a splitter was double-clicked
@@ -123,6 +134,23 @@ type Props = {
   /** Ctrl/Cmd+click membership toggle. */
   toggleSelectedDrawing?: (id: string) => void;
 };
+
+/** Where symbols dropped on a chart go: the Compare dialog's three places. */
+const DROP_PLACEMENTS: { placement: ComparePlacement; label: string }[] = [
+  { placement: "percent", label: "Same % scale" },
+  { placement: "scale", label: "New price scale" },
+  { placement: "pane", label: "New pane" },
+];
+
+function askPlacement(symbols: string[], add: (symbols: string[], placement: ComparePlacement) => void): void {
+  showChoice({
+    title:
+      symbols.length === 1
+        ? translateWith("Add {0} to the chart", shownTicker(symbols[0]))
+        : translatePlural(symbols.length, { one: "Add {0} symbol to the chart", other: "Add {0} symbols to the chart" }),
+    choices: DROP_PLACEMENTS.map((p) => ({ label: p.label, onPick: () => add(symbols, p.placement) })),
+  });
+}
 
 export function ChartGrid(props: Props) {
   const spec = () => LAYOUT_SPECS[props.layout];
@@ -355,6 +383,22 @@ export function ChartGrid(props: Props) {
               ref={(el) => {
                 const onDrawing = (e: Event) =>
                   !!(e.target as Element | null)?.closest?.("[data-drawing-id]");
+                // Watchlist symbols dropped on the chart: compared on it, on the scale or pane asked for (the
+                // Compare dialog's choices).
+                el.addEventListener("dragover", (e) => {
+                  if (!props.onCompareSymbols || !carriesSymbols(e.dataTransfer)) return;
+                  e.preventDefault();
+                  e.dataTransfer!.dropEffect = "copy";
+                }, true);
+                el.addEventListener("drop", (e) => {
+                  const symbols = droppedSymbols(e.dataTransfer);
+                  const add = props.onCompareSymbols;
+                  if (!add || !symbols.length) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  props.setActivePane(i);
+                  askPlacement(symbols, add);
+                }, true);
                 el.addEventListener("mousedown", (e) => {
                   props.setActivePane(i);
                   // Maximize hotkey: not with the demonstration
@@ -369,6 +413,9 @@ export function ChartGrid(props: Props) {
             >
               <ChartView
                 chartUid={pane().id}
+                lab={!!props.lab}
+                testRange={props.lab?.range}
+                testSplit={props.lab?.range ? props.lab.split : undefined}
                 symbol={pane().symbol}
                 interval={pane().interval}
                 session={pane().session}
@@ -387,7 +434,7 @@ export function ChartGrid(props: Props) {
                 active={isActive()}
                 shown={live()}
                 tabId={props.tabId}
-                paneIndex={i}
+                paneIndex={props.paneIndexOf?.(i) ?? i}
                 chartEdits={props.chartEdits}
                 drawingStore={props.drawingStore}
                 drawingKey={drawingKey()}
@@ -404,6 +451,7 @@ export function ChartGrid(props: Props) {
                 onChangeCompareSymbol={(id) => live() && props.onChangeCompareSymbol?.(i, id)}
                 paneOrder={pane().paneOrder}
                 seriesPane={pane().seriesPane}
+                paneSizes={pane().paneSizes}
                 seriesScale={pane().seriesScale}
                 sourceOrder={pane().sourceOrder}
                 cursorMode={props.cursorMode}

@@ -7,6 +7,7 @@ import { broker } from "../../data/trading/broker";
 import { pluginBroker } from "../../data/trading/plugin-broker";
 import { ANY_INSTRUMENT, durationsFor, fieldsFor, pickDuration, qtyArrowStep, qtyProblem, wholeLots, type Instrument } from "../../data/trading/capabilities";
 import type { OrderPreview } from "../../bindings";
+import { wholeOf } from "../../data/trading/order-total";
 import { ticketDurationPref, ticketFieldPrefs } from "../../data/trading/trading-ui";
 import { POSITION_EDIT, tradingUi, type OrderPreset, type TicketDraft } from "../../data/trading/trading-ui";
 import type { ExitLevel, OrderRequest, OrderType } from "../../data/trading/types";
@@ -71,7 +72,8 @@ export function createTicketModel() {
   });
   const editingPos = createMemo(() => {
     const x = tradingUi.draft();
-    return x && isPos() && x.paneId !== null ? broker.position(x.paneId) : null;
+    if (!x || !isPos() || x.paneId === null) return null;
+    return x.positionId ? broker.positions(x.paneId).find((p) => p.id === x.positionId) ?? null : broker.position(x.paneId);
   });
   const [errorText, setErrorText] = createSignal<string | null>(null);
   /** One-time tips under the quantity / stop loss fields. */
@@ -338,7 +340,8 @@ export function createTicketModel() {
       tradingUi.setSent(false);
       return;
     }
-    const built = buildTicket(r(), q(), inst(), { tick: tick(), rules: caps() });
+    // The draft's price of a position is its average price, not an order's: the order price rules don't apply to it.
+    const built = buildTicket(r(), q(), inst(), isPos() ? undefined : { tick: tick(), rules: caps() });
     const lv = levelsOrError();
     const t = typeof built === "string" ? built : typeof lv === "string" ? lv : { ...built, ...(lv ? { exitLevels: lv, takeProfit: null, stopLoss: null } : {}) };
     if (typeof t === "string") {
@@ -348,17 +351,19 @@ export function createTicketModel() {
     const x = d();
     if (isPos()) {
       // Levels in place of the take profit / stop loss, or back to them (no levels: none).
-      if (lv && typeof lv !== "string") broker.setPositionExitLevels(lv, x.paneId ?? undefined);
-      else if (editingPos()?.exitLevels?.length && t.takeProfit === null && t.stopLoss === null) broker.setPositionExitLevels([], x.paneId ?? undefined);
-      else broker.setPositionBrackets(t.takeProfit, t.stopLoss, x.paneId ?? undefined);
-      tradingUi.setDraft({ ...x, editing: null, paneId: null, levels: undefined });
+      const pane = x.paneId ?? undefined;
+      const id = x.positionId ?? null;
+      if (lv && typeof lv !== "string") broker.setPositionExitLevels(lv, pane, id);
+      else if (editingPos()?.exitLevels?.length && t.takeProfit === null && t.stopLoss === null) broker.setPositionExitLevels([], pane, id);
+      else broker.setPositionBrackets(t.takeProfit, t.stopLoss, pane, id);
+      tradingUi.setDraft({ ...x, editing: null, paneId: null, positionId: undefined, levels: undefined });
       tradingUi.setSent(true);
       return;
     }
     if (x.editing) {
       // A modified order keeps the ticket fields it was placed with (the broker's).
       const { fields: _, ...order } = t;
-      broker.modify(x.editing, order, x.paneId ?? undefined);
+      broker.modify(x.editing, { ...order, ...(x.filledQty !== undefined ? { filledQty: x.filledQty } : {}) }, x.paneId ?? undefined);
       if (tradingUi.orderDialog()) return tradingUi.closeOrderDialog();
       tradingUi.setDraft({ ...x, editing: null, paneId: null });
       tradingUi.setSent(true);
@@ -493,6 +498,9 @@ export function createTicketModel() {
     if (pos && typeof t !== "string") return t.takeProfit !== pos.takeProfit || t.stopLoss !== pos.stopLoss || levelsChanged(pos.exitLevels);
     if (!o || typeof t === "string") return false;
     if (levelsChanged(o.exitLevels)) return true;
+    // Whole quantities: a fill since the ticket opened is no change of the user's.
+    const qtyChanged = wholeOf(t.qty, d().filledQty ?? 0) !== wholeOf(o.qty, o.filledQty ?? 0);
+    return qtyChanged || t.limitPrice !== o.limitPrice || t.stopPrice !== o.stopPrice || t.takeProfit !== o.takeProfit || t.stopLoss !== o.stopLoss;
   });
 
   const rr = () => riskReward(r(), q());
@@ -571,7 +579,7 @@ export function createTicketModel() {
     });
   });
 
-  // The chart's project order line reads and edits the ticket.
+  // The chart's draft order line reads and edits the ticket.
   tradingUi.setTicketActions({
     resolved: () => r(),
     submit,

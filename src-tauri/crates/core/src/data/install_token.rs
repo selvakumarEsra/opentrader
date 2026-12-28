@@ -106,14 +106,35 @@ fn save(file: &Path, token: &str) -> Result<()> {
     Ok(())
 }
 
+/// How `init` starts.
+#[derive(Debug, PartialEq)]
+enum Start {
+    /// The install token saved by an earlier run.
+    Saved(String),
+    /// The configured token (`OPENTRADER_GATEWAY_TOKEN`) is itself an install's: a server given one uses it as is.
+    /// Registering with it would make the gateway another install from an install's token, and write that one's
+    /// token to the cache volume (specs/web-build.md WEBB-DOC: the server holds the gateway token).
+    AsConfigured,
+    /// None yet: register one with the shared token.
+    Register,
+}
+
+fn start(saved: Option<String>, shared: Option<&str>) -> Start {
+    if shared.is_some_and(|t| t.starts_with(PREFIX)) {
+        return Start::AsConfigured;
+    }
+    saved.map_or(Start::Register, Start::Saved)
+}
+
 /// Use the token saved in `file`, or register one in the background. Once, at
 /// start, before or soon after the first gateway call.
 pub fn init(file: PathBuf) {
-    let saved = load(&file);
+    let start = start(load(&file), gateway::shared_token());
     let _ = FILE.set(file);
-    match saved {
-        Some(token) => set(Some(token)),
-        None => {
+    match start {
+        Start::Saved(token) => set(Some(token)),
+        Start::AsConfigured => {}
+        Start::Register => {
             registering().send_replace(true);
             crate::rt::spawn(async {
                 register_and_keep().await;
@@ -196,6 +217,17 @@ mod tests {
         std::fs::write(&file, b"not json").unwrap();
         assert_eq!(load(&file), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An install token configured as the shared one is used as is: no registration, the saved file not read
+    /// (WEBB-DOC).
+    #[test]
+    fn an_install_token_configured_is_used_as_is() {
+        assert_eq!(start(None, Some("oti1.abc.def")), Start::AsConfigured);
+        assert_eq!(start(Some("oti1.saved.x".into()), Some("oti1.abc.def")), Start::AsConfigured);
+        assert_eq!(start(Some("oti1.saved.x".into()), Some("shared")), Start::Saved("oti1.saved.x".into()));
+        assert_eq!(start(None, Some("shared")), Start::Register);
+        assert_eq!(start(None, None), Start::Register);
     }
 
     /// Registration posts the shared token and takes the install token of the answer.

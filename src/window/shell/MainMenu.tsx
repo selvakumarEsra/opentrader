@@ -14,6 +14,7 @@ import { Icon } from "../../components/Icon";
 import { createPopover } from "../../components/popover";
 import { startAlignedClamped } from "../../components/reading-direction";
 import { commands } from "../../bindings";
+import { readClipboardText } from "../../data/clipboard";
 import { installUpdate, updateReady } from "../../data/app-update";
 import { stepZoom, zoom, zoomPercent } from "../../data/app-zoom";
 import { openedLink, type OpenedLink } from "../../data/deep-link";
@@ -73,17 +74,18 @@ export function MainMenu(props: Props) {
   // desktop app: the webview's clipboard API wants focus and may ask permission).
   const [clipLink, setClipLink] = createSignal<OpenedLink | null>(null);
   onMount(() => {
-    const text = desktop ? commands.appClipboardText() : navigator.clipboard?.readText();
-    void text?.then((t) => setClipLink(t ? openedLink(t) : null), () => setClipLink(null));
+    void readClipboardText().then((t) => setClipLink(t ? openedLink(t) : null));
   });
 
   const rows = (): Row[] => {
     const out: Row[] = [
       { label: "Settings", icon: "profile-app-settings", hotkey: "Ctrl + ,", run: () => props.onAction("app-settings") },
+      // The other kinds of tab (Script Lab, the screens) are in the tab bar's "+" menu.
       { label: "New tab", icon: "tab-new", hotkey: "Ctrl + T", run: () => props.onAction("new-tab") },
     ];
-    // Markets: the companies with fundamentals in the owner's hub (specs/fundamentals-view.md REQ-FUND-VIEW-011).
-    if (desktop) out.push({ label: "Markets", icon: "main-menu-markets", run: () => props.onAction("markets") });
+    // Markets: the companies with fundamentals in the owner's hub (specs/fundamentals-view.md REQ-FUND-VIEW-011), in
+    // the browser version too (REQ-FUND-VIEW-014).
+    out.push({ label: "Markets", icon: "main-menu-markets", run: () => props.onAction("markets") });
     // Windows are the desktop app's.
     if (desktop) out.push({ label: "New window", icon: "tab-new-window", hotkey: "Ctrl + N", run: () => void openNewWindow() });
     const reopen = props.reopenLabel;

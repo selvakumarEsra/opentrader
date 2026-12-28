@@ -80,6 +80,15 @@ export function createRegionTools(cx: OverlayCx): RegionToolsApi {
     }
     if (!regionTool()) setRegion(null);
   });
+  // A ruler measures the chart it was placed on: another symbol or interval
+  // drops it, a half-placed one included (its points would land off the new
+  // series, leaving only their marks on the time scale).
+  createEffect(on(() => [props.symbol, props.interval], () => {
+    setMeasureResult(null);
+    setMeasureStart(null);
+    setRegion(null);
+    measureAnchor = null;
+  }, { defer: true }));
   // Shift+Click on the chart (view/pointer.ts) arms Measure and hands over
   // the click: it is the measure's first point.
   onMount(() => {
@@ -150,7 +159,8 @@ export function createRegionTools(cx: OverlayCx): RegionToolsApi {
       return;
     }
     // Second click: commit the ruler (ignore a zero-size double-tap) and
-    // return to the cursor.
+    // return to the cursor. With Keep drawing on the tool stays armed: the
+    // ruler stays until the next click starts a new one.
     const f = cx.frameByKey(measureKey());
     const pt = f ? measurePoint(e, f) : start;
     if (f && Math.hypot(pt.x - start.x, pt.y - start.y) > 3) {
@@ -160,6 +170,7 @@ export function createRegionTools(cx: OverlayCx): RegionToolsApi {
     }
     setMeasureStart(null);
     setRegion(null);
+    if (props.stayMode) return;
     props.onDisarm();
     // The press also reaches the chart beneath, so a drag from it pans the
     // chart (the finished ruler moves with it).

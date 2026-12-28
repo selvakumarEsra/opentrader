@@ -1,10 +1,11 @@
 /*
- * AddAlertDialog — the watchlist menu's "Add alert on the list…" action. A small
+ * AddAlertDialog — the watchlist menu's "Create an alert for the list…" action. A small
  * modal to set a local price-move alert for the active list: notify when any
  * symbol's absolute change% crosses the threshold. Evaluated against the live
  * tick stream in Watchlist.tsx. Local alerts (no server side).
  */
 import { createSignal, onMount, Show } from "solid-js";
+import { confirmDeleteAlert } from "../alerts/confirm-delete-alert";
 import { Dialog } from "../../components/Dialog";
 import { translateWith } from "../../i18n/translator";
 
@@ -66,10 +67,12 @@ export function AddAlertDialog(props: Props) {
           <button
             type="button"
             class="wl-dialog-btn wl-dialog-btn--danger"
-            onClick={() => {
-              props.onRemove();
-              props.onClose();
-            }}
+            onClick={() =>
+              confirmDeleteAlert(props.listName, () => {
+                props.onRemove();
+                props.onClose();
+              })
+            }
           >
             Remove
           </button>

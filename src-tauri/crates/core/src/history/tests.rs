@@ -31,6 +31,54 @@ fn before_window_jumps_the_weekend() {
     assert_eq!(aggregates_before_window(&us(), mon, 2), (thu, mon));
 }
 
+/// A window answered in parts (the web server) covers the sessions of the whole one, each once and none left out.
+#[test]
+fn the_parts_of_a_window_make_the_whole() {
+    let cal = us();
+    // 12/01/2026 09:30 New York, across Christmas, New Year and the weekends; then a window ending on a Sunday.
+    for (before, span) in [(1_768_228_200.0, 256), (1_768_228_200.0, 35), (1_768_228_200.0, 34), (1_768_140_000.0, 100)] {
+        for days in [2u32, 33] {
+            let sessions = |before: f64, n: u32| cal.trading_days_before(cal.date_of(before as i64 - 1).unwrap(), n as usize + 1);
+            let whole = sessions(before, span);
+            let (mut parts, mut next) = (Vec::new(), Some(Rest { before_sec: before as i64, span_days: span }));
+            while let Some(r) = next {
+                let taken = sessions(r.before_sec as f64, r.span_days.min(days));
+                parts.splice(0..0, taken.iter().copied());
+                // The parts meet at New York's midnight: the post-market of the day before (up to 20:00) is in the next one.
+                next = if r.span_days > days { rest_after(&cal, None, r.before_sec as f64, r.span_days, days) } else { None };
+                if let Some(n) = next {
+                    let evening = n.before_sec - 4 * 3600 - 1;
+                    assert_eq!(cal.date_of(n.before_sec), taken.first().copied());
+                    assert!(cal.date_of(evening) < cal.date_of(n.before_sec));
+                }
+            }
+            // At most one session more than asked, at the old end.
+            assert!(parts.len() <= whole.len() + 1, "{span} by {days}");
+            assert_eq!(parts[parts.len() - whole.len()..], whole[..], "{span} by {days}");
+        }
+    }
+    // Nothing is left past the start of the history: the calendar's or the plan's.
+    let first = *cal.trading_days_before(cal.date_of(1_768_228_199).unwrap(), 34).first().unwrap();
+    assert_eq!(rest_after(&cal, Some(first), 1_768_228_200.0, 256, 33), None);
+    assert!(rest_after(&cal, first.pred_opt(), 1_768_228_200.0, 256, 33).is_some());
+    assert_eq!(rest_after(&cal, None, 946_900_000.0, 256, 33), None);
+}
+
+/// A recent seconds or minutes window holds its past sessions whatever the
+/// day it is opened: on a Sunday, on a Monday before the first bars, the day
+/// after a holiday (#429).
+#[test]
+fn recent_window_holds_past_sessions() {
+    let d = |m: u32, day: u32| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
+    // Sunday 29/11/2026 and Monday 30/11/2026: Friday 27/11 is the last session.
+    assert_eq!(recent_window(&us(), d(11, 29), 1), (d(11, 27), d(11, 29)));
+    assert_eq!(recent_window(&us(), d(11, 30), 1), (d(11, 27), d(11, 30)));
+    // 10S/15S: two sessions, Thanksgiving (Thursday 26/11) jumped.
+    assert_eq!(recent_window(&us(), d(11, 30), 2), (d(11, 25), d(11, 30)));
+    // Tuesday 08/09/2026, after Labor Day: Friday 04/09.
+    assert_eq!(recent_window(&us(), d(9, 8), 1), (d(9, 4), d(9, 8)));
+}
+
 fn bar(day: i64) -> Candle {
     Candle { time: (day * 86_400) as f64, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0 }
 }
@@ -234,6 +282,22 @@ fn archive_keeps_a_relisted_company_across_the_hole() {
     // GHC shape: the only entry is the end of the hole.
     let listing = Listing::new("GHC", None, &[change(2000, "GHC")]);
     assert_eq!(days(&prepend_archive(vec![bar(2002)], archive, 0.0, &listing)), vec![2000, 2001, 2002]);
+}
+
+/// Another security used the symbol before the current listing (DRAM:
+/// Dataram until 2017, an ETF since 2026): its bars are left out of the live
+/// bars as of the archive, hole or not, unless that would leave none.
+#[test]
+fn series_starts_with_the_current_listing() {
+    let old_and_new: Vec<Candle> = [100, 101, 102, 3000, 3001].into_iter().map(bar).collect();
+    let listing = Listing { own_from_sec: Some((3000 * 86_400) as f64), ..Default::default() };
+    assert_eq!(days(&prepend_archive(old_and_new.clone(), old_and_new.clone(), 0.0, &listing)), vec![3000, 3001]);
+    // Live bars of the current listing only, the archive with both.
+    let live: Vec<Candle> = [3001, 3002].into_iter().map(bar).collect();
+    assert_eq!(days(&prepend_archive(live, old_and_new.clone(), 0.0, &listing)), vec![3000, 3001, 3002]);
+    // A start after every bar (an index older than the bars) cuts nothing.
+    let later = Listing { own_from_sec: Some((5000 * 86_400) as f64), ..Default::default() };
+    assert_eq!(days(&prepend_archive(old_and_new[..3].to_vec(), Vec::new(), 0.0, &later)), vec![100, 101, 102]);
 }
 
 /// A company that moved to the symbol from another one: the bars before
@@ -538,6 +602,16 @@ fn second_windows_one_session_each() {
     assert_eq!(span::chunk_windows(&us(), d(8), d(8), 1), vec![(d(8), d(8))]);
 }
 
+/// Chunks that overlap (both reaching today's session) give each bar once, in time order.
+#[test]
+fn overlapping_chunks_join_once() {
+    let pages = vec![vec![bar(1), bar(2)], vec![bar(3), bar(4)], vec![bar(3), bar(4)]];
+    let joined = span::join_pages(pages);
+    assert_eq!(joined.iter().map(|b| b.time).collect::<Vec<_>>(), vec![bar(1).time, bar(2).time, bar(3).time, bar(4).time]);
+    let ordered = vec![vec![bar(1)], vec![bar(2)]];
+    assert_eq!(span::join_pages(ordered).len(), 2);
+}
+
 /// 10-second bars of the last `OT_SESSIONS` (10) sessions of `OT_TICKERS`
 /// (SPY): every session comes back whole (first bar before 14:00 UTC, last
 /// after 20:00 UTC: 09:00-10:00 and 15:00-16:00 New York), not only the newest
@@ -579,4 +653,38 @@ fn bars_before_refuse_days_without_asking() {
     let run = get_aggregates_before(&provider, "NASDAQ:AAPL".into(), BarUnit::Day, 1, 1.7e9, 1, true);
     let got = tokio::runtime::Runtime::new().unwrap().block_on(run);
     assert!(matches!(got, Err(Error::InvalidInput(_))), "{got:?}");
+}
+
+/// A symbol used by two securities (network, the listings index published):
+/// the chart of the symbol starts with its current listing, the closed one is
+/// a symbol of its own with its bars only, daily only, found by the search.
+/// Run with:
+///   OT_TICKERS=DRAM~20170623,SN~20190219 cargo test --lib closed_listings_live -- --nocapture --ignored
+#[tokio::test]
+#[ignore = "hits the gateway; run explicitly"]
+async fn closed_listings_live() {
+    let provider: Provider = Arc::new(GatewayProvider);
+    let day = |s: f64| chrono::DateTime::from_timestamp(s as i64, 0).unwrap().date_naive();
+    for t in std::env::var("OT_TICKERS").unwrap_or_else(|_| "DRAM~20170623,SN~20190219,META~20220128".into()).split(',') {
+        let closed = Symbol::parse(&format!("NASDAQ:{t}"));
+        let (base, last) = closed.closed().unwrap();
+        let now = get_daily_history(&provider, base.to_string(), 20000, false).await.unwrap().bars;
+        let then = get_daily_history(&provider, closed.to_string(), 20000, false).await.unwrap().bars;
+        let start = crate::data::listings::current_start(base.ticker()).await.unwrap();
+        eprintln!(
+            "{base}: {} bars {}..{} (current listing from {start}); {closed}: {} bars {}..{}",
+            now.len(), day(now[0].time), day(now.last().unwrap().time), then.len(), day(then[0].time), day(then.last().unwrap().time),
+        );
+        assert!(now.iter().all(|b| day(b.time) >= start) || !base.ticker().eq("DRAM"));
+        assert_eq!(day(then.last().unwrap().time), last);
+        assert!(get_minute_history(&provider, closed.to_string(), 5, 5, false).await.is_err());
+        let info = provider.ticker_info(&closed).await.unwrap();
+        let snap = provider.ticker_snapshot(&closed).await.unwrap();
+        eprintln!("  {:?} {:?} {:?} closed {:?}; last {} ({:+.2}%)", info.name, info.security_type, info.exchange, info.closed, snap.last, snap.change_percent);
+        assert!((snap.last - then.last().unwrap().close).abs() < 1e-6);
+        let found = crate::data::market_rest::search_tickers(base.ticker(), None).await.unwrap();
+        let rows: Vec<String> = found.iter().filter(|r| r.ticker == base.ticker()).map(|r| format!("{} {:?} {:?}", r.ticker, r.name, r.closed)).collect();
+        eprintln!("  search {}: {rows:?}", base.ticker());
+        assert!(found.iter().any(|r| r.ticker == base.ticker() && r.closed.as_deref() == Some(&last.format("%Y-%m-%d").to_string())));
+    }
 }

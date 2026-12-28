@@ -12,14 +12,15 @@ import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid
 import { Dialog } from "../../components/Dialog";
 import { CATEGORIES, TYPE_FILTERS, type FilteredRow } from "../../data/symbol-search";
 import { ECONOMIC_CATEGORIES } from "../../data/datafeed";
-import { deleteLocalSeries, localSymbol, renameLocalSeries } from "../../data/local-series";
-import { ImportSeriesHost, pickSeriesFiles, pickSeriesFolder } from "./ImportSeriesDialog";
+import { deleteLocalSeries, localSeriesChanged, localSeriesHours, localSeriesList, localSymbol, renameLocalSeries, setLocalSeriesHours } from "../../data/local-series";
+import { TradingHoursField } from "./TradingHoursField";
+import { baseText, ImportSeriesHost, pickSeriesFiles, pickSeriesFolder } from "./ImportSeriesDialog";
 import { showConfirm, showNotice, showRename } from "../../components/Dialogs";
 import { flagUrl } from "../../data/country-flags";
 import { ECONOMIC_DATA_NOTICE } from "../../data/economic-notice";
 import { Tooltip } from "../../components/Tooltip";
 import { isRtl } from "../../components/reading-direction";
-import { CheckBox } from "../../components/form";
+import { CheckBox, CheckField } from "../../components/form";
 import type { ComparePlacement } from "../shell/tabs";
 import { createPopover } from "../../components/popover";
 import { CountryPanel } from "./symbol-search/CountryPanel";
@@ -36,15 +37,21 @@ import {
   setEconCategory,
   setEconCountry,
   setEconSource,
+  symbolParts,
   tokenAt,
 } from "./symbol-search/search-model";
 import type { SymbolSearchProps } from "./symbol-search/types";
+import { SPREAD_OPERATORS, insertOperator, spreadTokenAt } from "../../data/spread-symbol";
+import { IconSvg } from "../../components/Icon";
 
 type Props = SymbolSearchProps;
 
+/** What each operator button shows. */
+const OPERATOR_GLYPHS: Record<string, string> = { "/": "÷", "-": "−", "+": "+", "*": "×", "^": "^", "1/": "1/" };
+
 export function SymbolSearchDialog(props: Props) {
   const s = createSymbolSearch(props);
-  const { category, setCategory, query, setQuery, setCaret, multiMode, searchText, highlightIdx, setHighlightIdx } = s;
+  const { category, setCategory, query, setQuery, caret, setCaret, multiMode, formulaMode, searchText, highlightIdx, setHighlightIdx } = s;
   const { typeCode, setTypeCode, typeMenuOpen, setTypeMenuOpen, typeLabel, searching, economy, sources, setCountryPanel, setCountryQuery } = s;
   const { rows, otherCount, categoryLabel, dialogTitle, compareHome, listRows } = s;
 
@@ -85,11 +92,12 @@ export function SymbolSearchDialog(props: Props) {
   }
 
   /** Comma mode, row click: the row's full name replaces the token under the
-   *  caret (appended when there is none); nothing is added yet. */
+   *  caret (appended when there is none); nothing is added yet. So in a formula, where the token is the symbol
+   *  under the caret ("AAPL/MS" → "AAPL/NYSE:MS"). */
   function insertToken(row: FilteredRow) {
     const text = input.value;
     const pos = input.selectionStart ?? text.length;
-    const tok = tokenAt(text, pos);
+    const tok = formulaMode() ? spreadTokenAt(text, pos) : tokenAt(text, pos);
     const at = tok ? tok.offset : text.length;
     const name = TOKEN_ESCAPE_RE.test(row.symbolName) ? `'${row.symbolName}'` : row.symbolName;
     const next = text.slice(0, at) + name + text.slice(at + (tok ? tok.value.length : 0));
@@ -109,6 +117,31 @@ export function SymbolSearchDialog(props: Props) {
       .map((t) => t.toUpperCase());
     if (names.length) props.watchlist!.addMany(names);
     props.onClose();
+  }
+
+  /** A formula, Enter: the whole formula is the symbol (its legs get their listing, see toFullSymbol). */
+  function submitFormula(shift: boolean) {
+    const text = query().replace(/\s+/g, "").toUpperCase();
+    if (props.compare) addCompare(text, "percent");
+    else if (props.watchlist) {
+      props.watchlist.addMany([text]);
+      afterAction(shift);
+    } else {
+      props.onSelect(text);
+      props.onClose();
+    }
+  }
+
+  /** The spread operators (the reference's calculator button), not kept between openings. */
+  const [showOperators, setShowOperators] = createSignal(false);
+  function putOperator(sign: string) {
+    const next = insertOperator(query(), input.selectionStart ?? caret(), sign);
+    input.focus();
+    if (!next) return;
+    setQuery(next.text);
+    input.value = next.text;
+    input.setSelectionRange(next.caret, next.caret);
+    setCaret(next.caret);
   }
 
   /** Compare mode: add with a placement, clear the query, keep the dialog. */
@@ -135,19 +168,74 @@ export function SymbolSearchDialog(props: Props) {
     });
   }
 
+  /** Local tab: remove an imported series, or some of its bar sizes (#431). */
   function removeSeries(name: string) {
+    const sizes = localSeriesList().find((s) => s.name === name)?.timeframes.map((f) => f.base) ?? [];
+    const [kept, setKept] = createSignal<string[]>([]);
+    const failed = (e: unknown) => showNotice({ title: "Remove series", text: e instanceof Error ? e.message : String(e) });
     showConfirm({
       title: "Remove series",
-      text: translateWith("Do you really want to remove {0}? Its bars are deleted.", localSymbol(name)),
+      text:
+        sizes.length > 1
+          ? translateWith("Do you really want to remove these bars of {0}? They are deleted.", localSymbol(name))
+          : translateWith("Do you really want to remove {0}? Its bars are deleted.", localSymbol(name)),
       mainText: "Remove",
       intent: "danger",
+      body:
+        sizes.length > 1
+          ? () => (
+              <div class="ls-remove-sizes" data-name="remove-bar-sizes">
+                <For each={sizes}>
+                  {(base) => (
+                    <CheckField
+                      variant="settings"
+                      label={baseText(base)}
+                      checked={!kept().includes(base)}
+                      onChange={(on) => setKept((k) => (on ? k.filter((b) => b !== base) : [...k, base]))}
+                    />
+                  )}
+                </For>
+              </div>
+            )
+          : undefined,
       onConfirm: () => {
-        deleteLocalSeries(name).catch((e) => showNotice({ title: "Remove series", text: e instanceof Error ? e.message : String(e) }));
+        const removed = sizes.filter((b) => !kept().includes(b));
+        if (removed.length === 0) return;
+        if (removed.length === sizes.length) return void deleteLocalSeries(name).catch(failed);
+        void Promise.all(removed.map((base) => deleteLocalSeries(name, { base, deferRefresh: true })))
+          .catch(failed)
+          .finally(() => void localSeriesChanged([name]).catch(() => {}));
       },
     });
   }
 
+  /** Local tab: the trading hours of an imported series (#450), those of its bars or set. */
+  function seriesHours(name: string) {
+    const failed = (e: unknown) => showNotice({ title: "Trading hours", text: e instanceof Error ? e.message : String(e) });
+    const zone = localSeriesList().find((s) => s.name === name)?.timezone ?? "UTC";
+    localSeriesHours(name).then(({ set, found }) => {
+      const [hours, setHours] = createSignal(set);
+      showConfirm({
+        title: "Trading hours",
+        text: translateWith("Intraday charts of {0} place their future bars in its trading hours, and the bars built from finer ones start at the open. Time zone: {1}.", localSymbol(name), zone),
+        mainText: "Save",
+        cancelText: "Cancel",
+        intent: "neutral",
+        body: () => (
+          <div class="ls-hours-dialog">
+            <TradingHoursField value={hours()} found={found} onChange={setHours} />
+          </div>
+        ),
+        onConfirm: () => void setLocalSeriesHours(name, hours()).catch(failed),
+      });
+    }, failed);
+  }
+
   function commit(row: FilteredRow | undefined, shift = false) {
+    if (formulaMode()) {
+      if (row) insertToken(row);
+      return;
+    }
     if (props.compare) {
       if (row) addCompare(row.symbolName, "percent");
       return;
@@ -194,6 +282,7 @@ export function SymbolSearchDialog(props: Props) {
       } else if (e.key === "Enter") {
         e.preventDefault();
         if (multiMode()) submitMany();
+        else if (formulaMode()) submitFormula(e.shiftKey);
         else commit(listRows()[highlightIdx()], e.shiftKey);
       }
     };
@@ -201,7 +290,7 @@ export function SymbolSearchDialog(props: Props) {
     onCleanup(() => document.removeEventListener("keydown", onKey, true));
   });
 
-  const ctx: RowContext = { s, props, flashed, commit, addRow, afterAction, addCompare, renameSeries, removeSeries };
+  const ctx: RowContext = { s, props, flashed, commit, addRow, afterAction, addCompare, renameSeries, removeSeries, seriesHours };
 
   return (
     <>
@@ -224,19 +313,7 @@ export function SymbolSearchDialog(props: Props) {
         <div class="symbol-search-input-wrap">
           <div class="symbol-search-input-box">
             <span class="symbol-search-input-icon" aria-hidden="true">
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 28 28"
-                width="28"
-                height="28"
-                fill="none"
-              >
-                <path
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  d="M19.5 19.5 24 24M21 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"
-                />
-              </svg>
+              <IconSvg name="ui-search-28" />
             </span>
             <input
               ref={input}
@@ -266,16 +343,46 @@ export function SymbolSearchDialog(props: Props) {
                     input.focus();
                   }}
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-                    <mask id="symbol-search-clear-knockout">
-                      <rect width="16" height="16" fill="#fff" />
-                      <path d="M5 5l6 6M11 5l-6 6" stroke="#000" stroke-width="1.5" stroke-linecap="round" />
-                    </mask>
-                    <circle cx="8" cy="8" r="8" fill="currentColor" mask="url(#symbol-search-clear-knockout)" />
-                  </svg>
+                  <IconSvg name="ui-x-circle-fill-16" />
                 </button>
               </Tooltip>
             </Show>
+            {/* Spread operators: they go in at the caret (see insertOperator). */}
+            <Show when={showOperators() && query()}>
+              <span class="symbol-search-operators">
+                <For each={[...SPREAD_OPERATORS, ["1/", "Reciprocal"] as const]}>
+                  {([sign, name]) => (
+                    <Tooltip text={name} side="bottom">
+                      <button
+                        type="button"
+                        aria-label={name}
+                        class="symbol-search-operator"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => putOperator(sign)}
+                      >
+                        {OPERATOR_GLYPHS[sign]}
+                      </button>
+                    </Tooltip>
+                  )}
+                </For>
+              </span>
+            </Show>
+            <Tooltip text={showOperators() ? "Hide spread operators" : "Show spread operators"} side="bottom">
+              <button
+                type="button"
+                aria-label={showOperators() ? "Hide spread operators" : "Show spread operators"}
+                aria-pressed={showOperators()}
+                class="symbol-search-operators-toggle"
+                classList={{ "is-active": showOperators() }}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setShowOperators((v) => !v);
+                  input.focus();
+                }}
+              >
+                <IconSvg name="ui-calculator-18" />
+              </button>
+            </Tooltip>
           </div>
         </div>
 
@@ -330,9 +437,7 @@ export function SymbolSearchDialog(props: Props) {
                 onClick={() => setTypeMenuOpen((o) => !o)}
               >
                 <span>{typeLabel()}</span>
-                <svg class="symbol-search-filter-caret" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="12" height="12">
-                  <path fill="currentColor" d="M3 6l5 5 5-5z" />
-                </svg>
+                <IconSvg name="ui-caret-down-fill-12" class="symbol-search-filter-caret" />
               </button>
               <Show when={typeMenuOpen()}>
                 <div class="symbol-search-type-menu" role="listbox">
@@ -400,9 +505,7 @@ export function SymbolSearchDialog(props: Props) {
                 <For each={props.compare!.added()}>
                   {(a) => {
                     const cat = () => rows().find((r) => r.symbolName === a.symbol);
-                    const colon = a.symbol.indexOf(":");
-                    const exchange = colon >= 0 ? a.symbol.slice(0, colon) : "";
-                    const ticker = colon >= 0 ? a.symbol.slice(colon + 1) : a.symbol;
+                    const { exchange, ticker } = symbolParts(a.symbol);
                     return (
                       <div class="symbol-search-row cmp-search-row is-added" data-role="added-symbol-item" data-symbol-name={a.symbol} role="option">
                         {compareInfo(ticker, a.description || cat()?.description || "", cat()?.logoSrc)}

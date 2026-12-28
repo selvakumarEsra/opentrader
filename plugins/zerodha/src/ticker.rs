@@ -6,6 +6,8 @@
  *   index 28 / 32 bytes  token, last, high, low, open, close, change, (exchange time)
  *   quote 44 / full 184  token, last, last qty, average, volume, buy qty, sell qty, open, high, low, close,
  *                        (last trade time, OI, OI high, OI low, exchange time, depth)
+ *   depth @64            10 entries of 12 bytes (quantity int32, price int32, orders int16, 2 bytes padding): the
+ *                        5 best bids, then the 5 best asks; the best of each is the quote's bid and ask
  * `close` is the previous session's close. One-byte frames are heartbeats.
  */
 use crate::Zerodha;
@@ -27,6 +29,9 @@ pub struct Packet {
     pub close: Option<f64>,
     /// Last trade time, else exchange time (UNIX seconds), when given.
     pub time: Option<i64>,
+    /// The best bid and ask (price, quantity) of a full packet's depth; None when the side is empty.
+    pub bid: Option<(f64, f64)>,
+    pub ask: Option<(f64, f64)>,
 }
 
 /// The packets of a binary frame.
@@ -73,6 +78,11 @@ pub fn parse(p: &[u8], divisor: impl Fn(u32) -> f64) -> Option<Packet> {
     let d = divisor(token);
     let price = |at: usize| i32_at(p, at).map(|v| v as f64 / d);
     let positive = |t: Option<i64>| t.filter(|t| *t > 0);
+    // A depth entry at `at`: its price and quantity, when it holds an order.
+    let level = |at: usize| match (price(at + 4), i32_at(p, at)) {
+        (Some(px), Some(qty)) if px > 0.0 => Some((px, qty.max(0) as f64)),
+        _ => None,
+    };
     Some(match p.len() {
         8 => Packet { token, price: price(4)?, ..Default::default() },
         28 | 32 => Packet {
@@ -83,7 +93,7 @@ pub fn parse(p: &[u8], divisor: impl Fn(u32) -> f64) -> Option<Packet> {
             open: price(16),
             close: price(20),
             time: if p.len() == 32 { positive(i32_at(p, 28)) } else { None },
-            volume: None,
+            ..Default::default()
         },
         n if n >= 44 => Packet {
             token,
@@ -94,6 +104,8 @@ pub fn parse(p: &[u8], divisor: impl Fn(u32) -> f64) -> Option<Packet> {
             low: price(36),
             close: price(40),
             time: if n >= 64 { positive(i32_at(p, 44)).or(positive(i32_at(p, 60))) } else { None },
+            bid: if n >= 184 { level(64) } else { None },
+            ask: if n >= 184 { level(124) } else { None },
         },
         _ => return None,
     })
@@ -111,6 +123,10 @@ pub fn tick_of(p: &Packet, inst: &Instrument, now: i64) -> Tick {
         high: positive(p.high),
         low: positive(p.low),
         prev_close: positive(p.close),
+        bid: p.bid.map(|(px, _)| px),
+        ask: p.ask.map(|(px, _)| px),
+        bid_size: p.bid.map(|(_, q)| q),
+        ask_size: p.ask.map(|(_, q)| q),
     }
 }
 
@@ -217,9 +233,36 @@ mod tests {
                 high: Some(2510.0),
                 low: Some(2475.0),
                 close: Some(2460.0),
-                time: Some(1_763_017_230)
+                time: Some(1_763_017_230),
+                bid: None,
+                ask: None,
             }
         );
+    }
+
+    // specs/upstream-sync.md REQ-UPS-003.A3
+    #[test]
+    fn a_full_packets_depth_gives_the_best_bid_and_ask() {
+        let mut p = full_packet(738_561);
+        let entry = |qty: i32, price: i32| {
+            let mut e = be(qty).to_vec();
+            e.extend(be(price));
+            e.extend([0, 3, 0, 0]);
+            e
+        };
+        p.splice(64..76, entry(150, 250_000));
+        p.splice(76..88, entry(90, 249_995));
+        p.splice(124..136, entry(75, 250_010));
+        let got = parse(&p, |_| 100.0).unwrap();
+        assert_eq!((got.bid, got.ask), (Some((2500.0, 150.0)), Some((2500.1, 75.0))));
+        let inst = Instrument { symbol: "NSE:RELIANCE".into(), ..Default::default() };
+        let t = tick_of(&got, &inst, 9);
+        assert_eq!((t.bid, t.ask, t.bid_size, t.ask_size), (Some(2500.0), Some(2500.1), Some(150.0), Some(75.0)));
+        // A quote packet has no depth; an empty side gives none.
+        let q = parse(&p[..44], |_| 100.0).unwrap();
+        assert_eq!((q.bid, q.ask), (None, None));
+        p.splice(124..136, entry(0, 0));
+        assert_eq!(parse(&p, |_| 100.0).unwrap().ask, None);
     }
 
     #[test]

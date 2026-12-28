@@ -48,7 +48,7 @@ removes it or turns it off, it stays that way.
   `/v2/charts/historical`, asked only for what the store is missing, paced to 4 requests a second. Resolutions
   `1, 5, 15, 60, 1D`; the app builds the others.
 - **Live** (`src/feed.rs`): Dhan's market feed (binary, little-endian) in full mode, up to 100 instruments a
-  message; ticks become live prices and stored 1-minute bars. A disconnect for an expired token (807) makes a new one.
+  message; ticks become live prices (with the depth's best bid and ask) and stored 1-minute bars. A disconnect for an expired token (807) makes a new one.
 - **Screener** (`src/screen.rs`): the Stock Screener's India market (`data.screen`, `IN`): every NSE and BSE cash
   listing and index, priced by `/v2/marketfeed/quote` (1,000 instruments a call, one call a second), with the
   technical columns and the Trend from the store (plugins/kit).

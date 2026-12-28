@@ -1,13 +1,15 @@
 /*
  * Dhan's live market feed (wss://api-feed.dhan.co?version=2&token=&clientId=&authType=2): JSON subscriptions of
- * at most 100 instruments (`RequestCode` 17 quote, 18 unsubscribe), binary little-endian packets back, each an
+ * at most 100 instruments (`RequestCode` 21 full, 22 unsubscribe: full packets carry the depth, whose best level is
+ * the quote's bid and ask), binary little-endian packets back, each an
  * 8-byte header (response code, message length int16, exchange segment, security id int32) and its fields:
  *   1 index, 2 ticker  LTP float32 @8, LTT int32 @12
  *   4 quote            LTP @8, LTQ int16 @12, LTT @14, ATP @18, volume int32 @22, sell qty @26, buy qty @30,
  *                      open @34, close @38 (after the close), high @42, low @46
  *   6 prev close       previous close float32 @8, previous OI int32 @12
  *   8 full             LTP @8, LTQ @12, LTT @14, ATP @18, volume @22, sell @26, buy @30, OI @34, OI high @38,
- *                      OI low @42, open @46, close @50, high @54, low @58, depth @62 (5 × 20 bytes)
+ *                      OI low @42, open @46, close @50, high @54, low @58, depth @62 (5 × 20 bytes: bid qty int32,
+ *                      ask qty int32, bid orders int16, ask orders int16, bid price float32, ask price float32)
  *   50 disconnect      reason int16 @8
  */
 use crate::Dhan;
@@ -20,7 +22,18 @@ use tokio::sync::Notify;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Packet {
-    Trade { key: String, price: f64, time: i64, volume: Option<f64>, open: Option<f64>, high: Option<f64>, low: Option<f64> },
+    /// `bid` and `ask`: the best level of a full packet's depth (price, quantity), None for an empty side.
+    Trade {
+        key: String,
+        price: f64,
+        time: i64,
+        volume: Option<f64>,
+        open: Option<f64>,
+        high: Option<f64>,
+        low: Option<f64>,
+        bid: Option<(f64, f64)>,
+        ask: Option<(f64, f64)>,
+    },
     PrevClose { key: String, close: f64 },
     Disconnect { reason: i64 },
 }
@@ -62,10 +75,14 @@ pub fn parse(msg: &[u8]) -> Vec<Packet> {
         let p = &b[..len];
         let key = format!("{}|{}", p[3], i32_at(p, 4).unwrap_or(0));
         let positive = |v: Option<f64>| v.filter(|v| *v > 0.0);
+        let level = |price: Option<f64>, qty: Option<i64>| match (positive(price), qty) {
+            (Some(px), Some(q)) => Some((px, q.max(0) as f64)),
+            _ => None,
+        };
         match code {
             1 | 2 => {
                 if let (Some(price), Some(time)) = (f32_at(p, 8), i32_at(p, 12)) {
-                    out.push(Packet::Trade { key, price, time, volume: None, open: None, high: None, low: None });
+                    out.push(Packet::Trade { key, price, time, volume: None, open: None, high: None, low: None, bid: None, ask: None });
                 }
             }
             4 => {
@@ -78,6 +95,8 @@ pub fn parse(msg: &[u8]) -> Vec<Packet> {
                         open: positive(f32_at(p, 34)),
                         high: positive(f32_at(p, 42)),
                         low: positive(f32_at(p, 46)),
+                        bid: None,
+                        ask: None,
                     });
                 }
             }
@@ -91,6 +110,8 @@ pub fn parse(msg: &[u8]) -> Vec<Packet> {
                         open: positive(f32_at(p, 46)),
                         high: positive(f32_at(p, 54)),
                         low: positive(f32_at(p, 58)),
+                        bid: level(f32_at(p, 74), i32_at(p, 62)),
+                        ask: level(f32_at(p, 78), i32_at(p, 66)),
                     });
                 }
             }
@@ -118,7 +139,7 @@ pub fn unix_of(ltt: i64, now: i64) -> i64 {
     }
 }
 
-/// The subscribe (17) or unsubscribe (18) messages of `list`, 100 instruments each.
+/// The subscribe (21, full) or unsubscribe (22) messages of `list`, 100 instruments each.
 pub fn requests(code: u8, list: &[&Instrument]) -> Vec<String> {
     list.chunks(100)
         .map(|chunk| {
@@ -155,7 +176,7 @@ impl Broker for Dhan {
     }
 
     fn subscribe(&self, new: &[&Instrument], gone: &[&Instrument]) -> Vec<String> {
-        requests(18, gone).into_iter().chain(requests(17, new)).collect()
+        requests(22, gone).into_iter().chain(requests(21, new)).collect()
     }
 
     fn goodbye(&self) -> Vec<String> {
@@ -175,10 +196,23 @@ impl Broker for Dhan {
                 Packet::PrevClose { key, close } => {
                     prev_close.insert(key, close);
                 }
-                Packet::Trade { key, price, time, volume, open, high, low } => {
+                Packet::Trade { key, price, time, volume, open, high, low, bid, ask } => {
                     let Some(inst) = held.get(&key) else { continue };
                     let prev_close = prev_close.get(&key).copied();
-                    ticks.push(Tick { symbol: inst.symbol.clone(), time: unix_of(time, now), price, day_volume: volume, open, high, low, prev_close });
+                    ticks.push(Tick {
+                        symbol: inst.symbol.clone(),
+                        time: unix_of(time, now),
+                        price,
+                        day_volume: volume,
+                        open,
+                        high,
+                        low,
+                        prev_close,
+                        bid: bid.map(|(px, _)| px),
+                        ask: ask.map(|(px, _)| px),
+                        bid_size: bid.map(|(_, q)| q),
+                        ask_size: ask.map(|(_, q)| q),
+                    });
                 }
                 Packet::Disconnect { reason } => {
                     println!("[warn] Dhan closed the feed (code {reason})");
@@ -240,7 +274,9 @@ mod tests {
                     volume: Some(12_345.0),
                     open: Some(1490.0),
                     high: Some(1510.0),
-                    low: Some(1485.0)
+                    low: Some(1485.0),
+                    bid: None,
+                    ask: None,
                 },
             ]
         );
@@ -255,7 +291,7 @@ mod tests {
         d.extend(807i16.to_le_bytes());
         t.extend(d);
         let got = parse(&t);
-        assert_eq!(got[0], Packet::Trade { key: "0|13".into(), price: 24_000.5, time: 1_763_005_530, volume: None, open: None, high: None, low: None });
+        assert_eq!(got[0], Packet::Trade { key: "0|13".into(), price: 24_000.5, time: 1_763_005_530, volume: None, open: None, high: None, low: None, bid: None, ask: None });
         assert_eq!(got[1], Packet::Disconnect { reason: 807 });
         // An IST wall time read as UTC is brought back.
         assert_eq!(unix_of(1_763_005_530 + 19_800, 1_763_005_531), 1_763_005_530);
@@ -263,14 +299,59 @@ mod tests {
         assert_eq!(unix_of(0, 5), 5);
     }
 
+    /// A full packet (code 8, 162 bytes) with `bid` and `ask` (price, quantity) as its best depth level.
+    pub fn full(segment: u8, id: i32, price: f32, ltt: i32, bid: (f32, i32), ask: (f32, i32)) -> Vec<u8> {
+        let mut p = header(8, 162, segment, id);
+        p.extend(price.to_le_bytes());
+        p.extend(7i16.to_le_bytes());
+        p.extend(ltt.to_le_bytes());
+        p.extend(price.to_le_bytes()); // ATP
+        p.extend(4321i32.to_le_bytes()); // volume @22
+        p.extend([0u8; 20]); // sell, buy, OI, OI high, OI low
+        for v in [1490.0f32, 1480.0, 1510.0, 1485.0] {
+            p.extend(v.to_le_bytes()); // open @46, close, high, low
+        }
+        p.extend(bid.1.to_le_bytes());
+        p.extend(ask.1.to_le_bytes());
+        p.extend(3i16.to_le_bytes());
+        p.extend(2i16.to_le_bytes());
+        p.extend(bid.0.to_le_bytes());
+        p.extend(ask.0.to_le_bytes());
+        p.resize(162, 0);
+        p
+    }
+
+    // specs/upstream-sync.md REQ-UPS-003.A3
+    #[test]
+    fn a_full_packets_depth_gives_the_best_bid_and_ask() {
+        let got = parse(&full(1, 2885, 1502.5, 1_763_005_530, (1502.25, 40), (1502.75, 25)));
+        assert_eq!(
+            got,
+            vec![Packet::Trade {
+                key: "1|2885".into(),
+                price: 1502.5,
+                time: 1_763_005_530,
+                volume: Some(4321.0),
+                open: Some(1490.0),
+                high: Some(1510.0),
+                low: Some(1485.0),
+                bid: Some((1502.25, 40.0)),
+                ask: Some((1502.75, 25.0)),
+            }]
+        );
+        // An empty side gives none.
+        let got = parse(&full(1, 2885, 1502.5, 1_763_005_530, (0.0, 0), (1502.75, 25)));
+        assert!(matches!(&got[0], Packet::Trade { bid: None, ask: Some(_), .. }), "{got:?}");
+    }
+
     #[test]
     fn subscriptions_go_100_at_a_time() {
         let list: Vec<Instrument> = (0..150).map(|n| Instrument { id: n.to_string(), segment: "NSE_EQ".into(), ..Default::default() }).collect();
         let refs: Vec<&Instrument> = list.iter().collect();
-        let msgs = requests(17, &refs);
+        let msgs = requests(21, &refs);
         assert_eq!(msgs.len(), 2);
         let first: Value = serde_json::from_str(&msgs[0]).unwrap();
-        assert_eq!((first["RequestCode"].as_u64(), first["InstrumentCount"].as_u64()), (Some(17), Some(100)));
+        assert_eq!((first["RequestCode"].as_u64(), first["InstrumentCount"].as_u64()), (Some(21), Some(100)));
         assert_eq!(first["InstrumentList"][0], json!({"ExchangeSegment":"NSE_EQ","SecurityId":"0"}));
     }
 }

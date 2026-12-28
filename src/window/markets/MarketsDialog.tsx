@@ -4,7 +4,9 @@
  * page in the chart's place.
  */
 import { createMemo, createResource, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
-import { commands, type HubFailure, type HubListedCompany } from "../../bindings";
+import type { HubFailure, HubListedCompany } from "../../bindings";
+import { fundamentalsCompanies } from "../../data/hub/fundamentals";
+import { sessionAccount, signIn } from "../company/sign-in";
 import { Dialog } from "../../components/Dialog";
 import { Icon } from "../../components/Icon";
 import { croreText, openCompanyPage } from "../../data/company-page";
@@ -16,15 +18,16 @@ import { setAppSettingsTab } from "../shell/app-dialogs";
 
 type Loaded = { ok: true; list: HubListedCompany[] } | { ok: false; failure: HubFailure };
 
-async function load(address: string): Promise<Loaded> {
-  const r = await commands.hubFundamentalsCompanies(address);
-  return r.status === "ok" ? { ok: true, list: r.data } : { ok: false, failure: r.error };
+/** Read through the hub sign-in (REQ-FUND-VIEW-014); again when the address or the signed-in account changes. */
+async function load(_key: { address: string; account: string }): Promise<Loaded> {
+  const r = await fundamentalsCompanies();
+  return r.ok ? { ok: true, list: r.data } : { ok: false, failure: r.failure };
 }
 
 export function MarketsDialog() {
   const [market, setMarket] = createSignal<string>(MARKETS[0].id);
   const [query, setQuery] = createSignal("");
-  const [res] = createResource(() => settings.hubAddress, load);
+  const [res] = createResource(() => ({ address: settings.hubAddress, account: sessionAccount() }), load);
   const list = () => {
     const r = res();
     return r?.ok ? r.list : [];
@@ -90,6 +93,10 @@ export function MarketsDialog() {
                   <Match when={f().code === "not_configured" || f().code === "token_rejected"}>
                     <span>{f().code === "not_configured" ? translate("Company fundamentals come from your market data hub. Set its address and token in Settings.") : translate("The market data hub refused the token. Replace it in Settings.")}</span>
                     <button type="button" class="ot-company-btn is-primary" onClick={() => { closeMarkets(); setAppSettingsTab("hub"); }}>{translate("Open Settings")}</button>
+                  </Match>
+                  <Match when={f().code === "signed_out"}>
+                    <span>{translate("Sign in to your market data hub to see company fundamentals.")}</span>
+                    <button type="button" class="ot-company-btn is-primary" data-name="markets-sign-in" onClick={() => { closeMarkets(); signIn(); }}>{translate("Sign in")}</button>
                   </Match>
                   <Match when={f().code === "no_data"}>
                     <span>{translate("No companies with stored fundamentals.")}</span>

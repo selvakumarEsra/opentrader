@@ -31,10 +31,12 @@ import {
   LOAD_MORE_THRESHOLD,
   MIN_VISIBLE_BARS,
   SYNC_MIN_BARS,
+  MAX_FUTURE_SHARE,
   SYNC_LOAD_MAX_BARS,
   GOTO_WINDOW_PAGES,
   INDICATOR_RENDER_DEBOUNCE_MS,
   SYNC_LOAD_QUIET_MS,
+  barsSpan,
 } from "./helpers";
 import { type ChartCx } from "./context";
 import { emitAppEvent } from "../../../data/app-events";
@@ -43,6 +45,10 @@ import type { SessionId } from "../../../data/session";
 import { lastAtOrBefore, lowerBound } from "../time-search";
 import { pendingRange } from "../pending-range";
 import { shownRangeStart, tradingDaysBetween, wantsPastWindow } from "../past-window";
+import { serverNow } from "../../../data/server-clock";
+
+/** How often a window of past bars looks whether the view needs its next newer page. */
+const NEWER_CHECK_MS = 100;
 
 export type GotoOpts = {
   /** Centre the target even when it is already in view (the reference app Go to). */
@@ -52,6 +58,9 @@ export type GotoOpts = {
   driver?: boolean;
   /** Bar index of the target (default: the sync rule). */
   index?: (sec: number) => number;
+  /** Put the target bar at this edge of the view at `barSpacing` instead of
+   *  centring it at the current one (an interval switch keeping its date). */
+  edge?: { side: "left" | "right"; barSpacing: number };
 };
 
 /** What createHistory adds to the chart context. */
@@ -65,7 +74,6 @@ export interface HistoryApi {
   historyExhausted: boolean;
   holdLinkQuiet: () => void;
   loadingMore: boolean;
-  maybeLoadNewer: () => void;
   maybeLoadOlder: () => void;
   /** A load's bars are set: the window of past bars handed to it, or the latest bars. */
   loadLanded: () => void;
@@ -83,7 +91,7 @@ export interface HistoryApi {
     beforeSec: number;
     rows: Promise<Candle[] | null>;
   } | null;
-  queueSyncRange: (from: number, to: number) => void;
+  queueSyncRange: (from: number, to: number, future?: number) => void;
   scheduleSyncRun: (delayMs: number) => void;
   startPrefetch: (sym: string, int: string, gen: number, beforeSec: number) => void;
   suppressCrosshairBroadcast: boolean;
@@ -91,6 +99,7 @@ export interface HistoryApi {
   readonly syncTarget: {
     from: number;
     to: number;
+    future: number;
   } | null;
   updateHistoryEnd: () => void;
 }
@@ -108,7 +117,7 @@ export function createHistory(cx: ChartCx): HistoryApi {
   // Whole-bar key (first/last visible bar times) of the last broadcast.
   let lastRangeKey = "";
   // Latest inbound target; a newer one replaces it before it is applied.
-  let syncTarget: { from: number; to: number } | null = null;
+  let syncTarget: { from: number; to: number; future: number } | null = null;
   let syncTimer: number | undefined;
   // When the latest target arrived (history loads wait for a still driver).
   let syncTargetAt = 0;
@@ -154,8 +163,10 @@ export function createHistory(cx: ChartCx): HistoryApi {
   /** See HistoryApi.pastWindowEnd. Live bars wait while it is set: they would
    *  follow the window's last bar with a gap. */
   let pastWindowEnd: number | null = null;
+  /** Looks for a newer page while a window of past bars is shown (setPastWindowEnd). */
+  let newerWatch: ReturnType<typeof setInterval> | undefined;
   /** Read-ahead of the next newer page of a window of past bars. */
-  let newerPrefetch: { gen: number; from: number; to: number; rows: Promise<Candle[] | null> } | null = null;
+  let newerPrefetch: { gen: number; from: number; to: number; toNow: boolean; rows: Promise<Candle[] | null> } | null = null;
   /** Run once the latest bars are back (returnToLive). */
   let afterLive: (() => void) | null = null;
   /** A window of past bars handed to the next load (series key, end, null when it reaches now), told when applied. */
@@ -350,26 +361,54 @@ export function createHistory(cx: ChartCx): HistoryApi {
       .finally(() => {
         loadingMore = false;
         updateHistoryEnd();
-        // The newer side of a window of past bars waited for this page.
-        maybeLoadNewer();
       });
   }
 
-  /** Newer page of a window of past bars: [from, to), `to` at most now. */
+  /** End of a whole newer page starting at `from`. */
+  const newerPageEnd = (int: string, from: number) => from + Math.ceil((historyPageDays(int) * 7) / 5 + 1) * 86400;
+
+  /** Newer page of a window of past bars: [from, to), `to` at most now (`toNow`: the page asked every bar up to the
+   *  moment of the request, the clock has moved on when it lands). */
   function newerPage(sym: string, int: string, gen: number, from: number) {
-    const to = Math.min(Date.now() / 1000, from + Math.ceil((historyPageDays(int) * 7) / 5 + 1) * 86400);
     if (!newerPrefetch || newerPrefetch.gen !== gen || newerPrefetch.from !== from) {
+      const now = serverNow() / 1000;
+      const end = newerPageEnd(int, from);
+      const toNow = end >= now;
+      const to = toNow ? now : end;
       // The trading days from `from`'s day on, holidays counted in.
-      newerPrefetch = { gen, from, to, rows: fetchOlder(sym, int, to, tradingDaysBetween(from, to)) };
+      newerPrefetch = { gen, from, to, toNow, rows: fetchOlder(sym, int, to, tradingDaysBetween(from, to)) };
     }
     return newerPrefetch;
   }
 
-  /** Scroll forward in a window of past bars: when the view nears its last
-   *  bar, the next newer page is appended (the view stays on the same bars)
-   *  and the following one is read ahead. The page that reaches now ends the
-   *  window: live bars come again. */
-  function maybeLoadNewer() {
+  /** Read the newer page from `from` ahead. Not the one that reaches now: the live bars follow it, so it is asked
+   *  when the view gets there (read ahead, it would miss the bars opened since). */
+  function readNewerAhead(gen: number, from: number) {
+    const int = props.interval ?? "1D";
+    if (newerPageEnd(int, from) < serverNow() / 1000) newerPage(props.symbol ?? "", int, gen, from);
+  }
+
+  /** The end of the window of past bars moves (null: the bars run to the latest one). The only place that sets it,
+   *  and that decides when a newer page is looked for: all the time while the window is shown, by the view as it is
+   *  then. Not on the view's changes: at the chart's right limit there are none (a landing page's view put back and a
+   *  turn of the wheel in the same frame leave the chart at the limit it was at), and a check missed for any reason
+   *  (another load under way, a view not drawn yet) was missed for good. */
+  function setPastWindowEnd(end: number | null) {
+    pastWindowEnd = end;
+    if (end === null) {
+      clearInterval(newerWatch);
+      newerWatch = undefined;
+    } else newerWatch ??= setInterval(loadNewerIfNeeded, NEWER_CHECK_MS);
+  }
+  onCleanup(() => clearInterval(newerWatch));
+
+  /** Scroll forward in a window of past bars: when the view is near its last
+   *  bar or past it, the next newer page is appended (the view stays on the
+   *  same bars) and the following one is read ahead, one at a time. The page
+   *  that reaches now ends the window: live bars come again. Called by the
+   *  watch of setPastWindowEnd alone. */
+  function loadNewerIfNeeded() {
+    if (cx.hidden() || newerWait?.gen === fetchGen) return;
     if (pastWindowEnd === null || !cx.chart || !cx.series || loadingMore || landing || cx.history.loading) return;
     if (cx.replayActive || cx.raw.length === 0) return;
     // Newer bars are loaded already: the slice moves to them (followSlice).
@@ -379,34 +418,46 @@ export function createHistory(cx: ChartCx): HistoryApi {
     loadingMore = true;
     const gen = fetchGen;
     const page = newerPage(props.symbol ?? "", props.interval ?? "1D", gen, pastWindowEnd);
-    let empty = false;
     void page.rows
       .then((rows) => {
         if (gen !== fetchGen || pastWindowEnd !== page.from || !cx.chart || !cx.series) return;
-        if (rows === null) return; // transient error: the next scroll tries again
-        empty = !landNewer(page, rows);
+        if (rows === null) {
+          // Transient error: asked again after a wait.
+          newerPrefetch = null;
+          const wait = (newerWait = { gen });
+          void waitBeforeRetry(newerFailures++).then(() => {
+            if (newerWait === wait) newerWait = null;
+          });
+          return;
+        }
+        newerFailures = 0;
+        landNewer(page, rows);
       })
       .finally(() => {
         loadingMore = false;
-        // A page without bars (holidays): the next one, the view is still at
-        // the end. Else the older side, which waited for this page.
-        if (empty) maybeLoadNewer();
-        else maybeLoadOlder();
+        // The older side waited for this page.
+        maybeLoadOlder();
       });
   }
 
+  /** Newer pages that failed in a row, and the wait before the next try. */
+  let newerFailures = 0;
+  let newerWait: { gen: number } | null = null;
+
   /** A newer page of the window of past bars landed: its bars go at the end,
    *  and the window ends once a page reaches now (live bars come again), else
-   *  the following page is read ahead. False when the page had no new bars. */
-  function landNewer(page: { gen: number; to: number }, rows: Candle[]): boolean {
+   *  the following page is read ahead. */
+  function landNewer(page: { gen: number; to: number; toNow: boolean }, rows: Candle[]): void {
     newerPrefetch = null;
     const lastSec = cx.allBars[cx.allBars.length - 1].time as number;
     const newer = rows.filter((r) => (r.time as number) > lastSec);
-    pastWindowEnd = page.to < Date.now() / 1000 ? page.to : null;
+    // As asked, not by the clock now: the request took time, and no page would ever reach now.
+    setPastWindowEnd(page.toNow ? null : page.to);
     if (newer.length > 0) appendNewer(newer);
-    if (pastWindowEnd === null) cx.refreshControlBars();
-    else newerPage(props.symbol ?? "", props.interval ?? "1D", page.gen, pastWindowEnd);
-    return newer.length > 0;
+    if (pastWindowEnd === null) {
+      cx.refreshControlBars();
+      cx.updateCountdown();
+    } else readNewerAhead(page.gen, pastWindowEnd);
   }
 
   /** Put `newer` (display bars after every loaded one) at the end of the
@@ -571,13 +622,27 @@ export function createHistory(cx: ChartCx): HistoryApi {
     if (!toLayout && !toLink) return;
     const r = cx.chart.timeScale().getVisibleRange();
     if (!r) return;
-    const key = `${r.from}:${r.to}`;
+    const future = futureShare();
+    const key = `${r.from}:${r.to}:${future.toFixed(2)}`;
     if (!force && key === lastRangeKey) return;
     lastRangeKey = key;
     if (toLayout) {
-      emitAppEvent("chart-sync-range", { from: r.from as number, to: r.to as number, sourceId: paneId });
+      emitAppEvent("chart-sync-range", { from: r.from as number, to: r.to as number, future, sourceId: paneId });
     }
-    if (toLink) postLinkRange(r.from as number, r.to as number);
+    if (toLink) postLinkRange(r.from as number, r.to as number, future);
+  }
+  /** Share of this pane's width after its newest bar (0 when the newest bar is
+   *  not in view). The visible dates stop at that bar, so without it a pane
+   *  scrolled into that space made the others stretch to their newest bar
+   *  instead of scrolling with it. */
+  function futureShare(): number {
+    const lr = cx.chart?.timeScale().getVisibleLogicalRange();
+    const last = cx.raw.length - 1;
+    const all = loaded();
+    if (!lr || last < 0 || cx.raw[last].time !== all[all.length - 1]?.time) return 0;
+    const span = lr.to - lr.from;
+    const after = lr.to - (last + 0.5);
+    return span > 0 && after > 0 ? Math.min(MAX_FUTURE_SHARE, after / span) : 0;
   }
   // Every chart re-syncs to the newly active chart's range when the active
   // chart changes or date-range sync is switched on. Memos, so only a real
@@ -596,8 +661,8 @@ export function createHistory(cx: ChartCx): HistoryApi {
   /** Queue an inbound date-range target. Only the latest target is kept, and
    *  it is applied in a later task so the driving pane's gesture never waits
    *  on its followers (a newer target supersedes the previous request). */
-  function queueSyncRange(from: number, to: number) {
-    syncTarget = { from, to };
+  function queueSyncRange(from: number, to: number, future = 0) {
+    syncTarget = { from, to, future };
     syncTargetAt = performance.now();
     scheduleSyncRun(0);
   }
@@ -670,6 +735,8 @@ export function createHistory(cx: ChartCx): HistoryApi {
         }
         if (reqGen !== fetchGen || !cx.chart || !cx.series) return false;
         if (page === null) break; // transient error: frame what is loaded
+        // Other bars took the chart meanwhile (another prepend): the page would land out of place.
+        if ((cx.rawDaily[0]?.time as number | undefined) !== before) break;
         const olderDays = page.filter((r) => (r.time as number) < before);
         if (olderDays.length === 0) {
           historyExhausted = true;
@@ -697,6 +764,10 @@ export function createHistory(cx: ChartCx): HistoryApi {
       }
       if (reqGen !== fetchGen || !cx.chart || !cx.series) return false;
       if (rows === null) break; // transient error: frame what is loaded
+      // Other bars took the chart meanwhile (Bar Replay started on a window of bars around its time, or another
+      // prepend landed first): the page, older than the bars it was asked for, would land in front of newer or
+      // overlapping ones (reports of bars out of time order, then "Cannot update oldest data" in the replay).
+      if ((loaded()[0]?.time as number | undefined) !== beforeSec) break;
       const older = rows.filter((r) => (r.time as number) < beforeSec);
       if (older.length === 0) {
         historyExhausted = true;
@@ -777,7 +848,7 @@ export function createHistory(cx: ChartCx): HistoryApi {
       return;
     }
     syncTarget = null;
-    applySyncRange(from, target.to);
+    applySyncRange(from, target.to, false, syncIndex, target.future);
   }
 
   /** Start of the part of [fromSec, toSec] this pane can show (shownRangeStart):
@@ -801,8 +872,10 @@ export function createHistory(cx: ChartCx): HistoryApi {
    *  the same dates as the driving pane, bar spacing adapting to fit (the
    *  library's min bar spacing then keeps the right edge). `driver`: the
    *  user's own move (Go to custom range), not guarded like an inbound sync.
-   *  `indexOf`: bar index of a time (default: the sync rule). */
-  function applySyncRange(fromSec: number, toSec: number, driver = false, indexOf: (sec: number) => number = syncIndex) {
+   *  `indexOf`: bar index of a time (default: the sync rule). `future`: share
+   *  of the driving pane's width after its newest bar, kept here so the panes
+   *  scroll together into that space. */
+  function applySyncRange(fromSec: number, toSec: number, driver = false, indexOf: (sec: number) => number = syncIndex, future = 0) {
     const guard = () => { if (!driver) holdSyncGuard(); };
     if (!cx.chart || cx.raw.length === 0) return;
     // The chart is given the loaded bars of the range (a slice elsewhere: bar-slice.ts).
@@ -822,6 +895,11 @@ export function createHistory(cx: ChartCx): HistoryApi {
     const i = indexOf(fromSec);
     let l = Math.max(i, indexOf(toSec));
     if (l - i + 1 < SYNC_MIN_BARS) l = i + SYNC_MIN_BARS - 1;
+    if (future > 0) {
+      guard();
+      ts.setVisibleLogicalRange({ from: i - 0.5, to: i - 0.5 + (l - i + 1) / (1 - future) });
+      return;
+    }
     // A range reaching the latest bar keeps the pane's right margin.
     if (l >= last) l = Math.max(l, last + (ts.options().rightOffset ?? 0));
     guard();
@@ -872,7 +950,10 @@ export function createHistory(cx: ChartCx): HistoryApi {
         loadingMore = false;
       }
       if (gen !== fetchGen || !cx.chart || !cx.series) return false;
-      if (rows === null) break; // transient error: frame what is loaded
+      if (rows === null) {
+        newerPrefetch = null; // transient error: frame what is loaded, the watch asks again
+        break;
+      }
       if (pastWindowEnd === page.from) landNewer(page, rows);
     }
     return true;
@@ -895,7 +976,7 @@ export function createHistory(cx: ChartCx): HistoryApi {
 
   /** Replace the bars by a window around [fromSec, toSec], half a page of the
    *  interval on each side, in one request. Older bars come with the
-   *  scroll-back pager, newer ones with maybeLoadNewer; a window that reaches
+   *  scroll-back pager, newer ones with loadNewerIfNeeded; a window that reaches
    *  now is the live series again. False when the series changed underneath or
    *  a newer jump took over. */
   async function loadPastWindow(fromSec: number, toSec: number, wanted: () => boolean): Promise<boolean> {
@@ -904,7 +985,7 @@ export function createHistory(cx: ChartCx): HistoryApi {
     const gen = fetchGen;
     // Half a page of the interval on each side: about the bars of a first load.
     const side = Math.ceil(historyPageDays(int) / 2);
-    const now = Date.now() / 1000;
+    const now = serverNow() / 1000;
     const end = Math.min(now, toSec + Math.ceil((side * 7) / 5) * 86400);
     const rangeDays = Math.ceil(((toSec - fromSec) / 86400) * (5 / 7));
     loadingMore = true;
@@ -970,15 +1051,18 @@ export function createHistory(cx: ChartCx): HistoryApi {
   let landedWindow = false;
   function loadLanded() {
     landedWindow = pendingLoad !== null && pendingLoad.series === seriesKey();
-    pastWindowEnd = landedWindow ? pendingLoad!.end : null;
+    setPastWindowEnd(landedWindow ? pendingLoad!.end : null);
+    newerFailures = 0;
     newerPrefetch = null;
   }
 
   function loadApplied() {
     const load = pendingLoad;
     pendingLoad = null;
-    if (pastWindowEnd !== null) newerPage(props.symbol ?? "", props.interval ?? "1D", fetchGen, pastWindowEnd);
+    if (pastWindowEnd !== null) readNewerAhead(fetchGen, pastWindowEnd);
     cx.refreshControlBars();
+    // The last price of a window of past bars is not the present's.
+    cx.updateCountdown();
     load?.resolve(landedWindow);
     // The Go to frames the date right after (its awaited continuation), painted in the next frame.
     // Then a view wider than the window (a thin symbol) pages in what it lacks on either side.
@@ -987,7 +1071,6 @@ export function createHistory(cx: ChartCx): HistoryApi {
         requestAnimationFrame(() => {
           landing = false;
           maybeLoadOlder();
-          maybeLoadNewer();
         }),
       );
     }
@@ -1022,7 +1105,8 @@ export function createHistory(cx: ChartCx): HistoryApi {
   async function goToTime(targetSec: number, opts: GotoOpts = {}) {
     if (!cx.chart || !cx.series || cx.raw.length === 0) return;
     const ts = cx.chart.timeScale();
-    const indexOf = opts.index ?? syncIndex;
+    // An edge takes the bar holding the time at the right, the first bar from it at the left.
+    const indexOf = opts.index ?? (opts.edge ? (opts.edge.side === "right" ? indexAtOrBefore : indexAtOrAfter) : syncIndex);
     const isLoaded = (loaded()[0].time as number) <= targetSec || dailyWhole() || historyExhausted;
     const cur = viewRange();
     const onChart = targetSec >= (cx.raw[0].time as number) && targetSec <= (cx.raw[cx.raw.length - 1].time as number);
@@ -1047,10 +1131,18 @@ export function createHistory(cx: ChartCx): HistoryApi {
       if (myGoto !== gotoGen || !cx.chart) return;
       // The chart is given the loaded bars around the date (a slice elsewhere: bar-slice.ts).
       cx.sliceAround(targetSec);
-      const r = viewRange();
-      const span = r ? r.to - r.from : 120;
       const idx = indexOf(targetSec);
       if (!opts.driver) holdSyncGuard();
+      if (opts.edge) {
+        const span = barsSpan(ts.width(), opts.edge.barSpacing);
+        // A right edge older than the history (its floor): the oldest bars show from the left.
+        const before = opts.edge.side === "right" && targetSec < (cx.raw[0].time as number);
+        const from = opts.edge.side === "left" || before ? (before ? 0 : idx) - 0.5 : idx + 0.5 - span;
+        ts.setVisibleLogicalRange({ from, to: from + span });
+        return;
+      }
+      const r = viewRange();
+      const span = r ? r.to - r.from : 120;
       ts.setVisibleLogicalRange({ from: idx - span / 2, to: idx + span / 2 });
     } finally {
       if (!opts.driver) inboundLoads--;
@@ -1112,7 +1204,6 @@ export function createHistory(cx: ChartCx): HistoryApi {
     },
     loadApplied,
     loadLanded,
-    maybeLoadNewer,
     maybeLoadOlder,
     openHistoryEndDialog,
     get pastWindowEnd() {

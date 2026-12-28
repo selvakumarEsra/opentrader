@@ -4,6 +4,7 @@
  * Trades are the newest the plugin keeps (1000 from moomoo) when the tab opens, and every trade after that.
  */
 import { translateWith } from "../../../i18n/translator";
+import { SelectControl } from "../../../components/form/Select";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { getBarsBefore } from "../../../data/datafeed";
 import { quoteFor } from "../../../data/quotes";
@@ -26,6 +27,7 @@ import {
   type Range,
   type SummaryKey,
 } from "./price-summary";
+import { serverNow } from "../../../data/server-clock";
 
 type Props = { symbol: string; prevClose: number | null; onOpen: (symbol: string) => void };
 
@@ -62,7 +64,7 @@ function MiniChart(props: { symbol: string; onOpen: (symbol: string) => void }) 
       setState("loading");
       setZoom(1);
       let alive = true;
-      const now = Math.floor(Date.now() / 1000);
+      const now = Math.floor(serverNow(sym) / 1000);
       const res = s === "1" ? "1" : s === "5" ? "5" : "1D";
       getBarsBefore(sym, res, now + 86_400, "ETH", daysOf(r, now))
         .then((rows) => {
@@ -115,9 +117,15 @@ function MiniChart(props: { symbol: string; onOpen: (symbol: string) => void }) 
             </button>
           )}
         </For>
-        <select class="stock-select" aria-label="Bar size" value={size()} onChange={(e) => setSize(e.currentTarget.value as BarSize)}>
-          <For each={sizesOf(range())}>{(s) => <option value={s}>{s === "1" ? "1m" : s === "5" ? "5m" : s}</option>}</For>
-        </select>
+        <SelectControl
+          class="stock-select"
+          ariaLabel="Bar size"
+          value={size()}
+          options={sizesOf(range())}
+          data
+          labelOf={(s) => (s === "1" ? "1m" : s === "5" ? "5m" : s)}
+          onPick={(v) => setSize(v as BarSize)}
+        />
         <span class="stock-spacer" />
         <button type="button" class="stock-icon-btn" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(8, z * 1.5))}>＋</button>
         <button type="button" class="stock-icon-btn" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(1, z / 1.5))}>－</button>

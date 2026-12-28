@@ -12,6 +12,7 @@ import type { LinkChannel, LinkColor } from "./tab-linking";
 import type { AppTabs } from "./app-tabs";
 import { groupChannels, linkGroup, LINK_CHANNELS_DEFAULT, setGroupValue, setLinkGroup, toggleGroupChannel } from "../../data/link-groups";
 import { initLinkBus, onLinkChannelData, postIntervalLink, postSymbolLink, setActiveLink } from "../../data/tab-link-bus";
+import { initReplayLink } from "../../data/replay-link";
 import { isChartableResolution } from "../../data/datafeed";
 
 export function createTabLinkSync(t: Pick<AppTabs, "tabs" | "setTabs" | "activeTab" | "activeTabId">, windowLabel: string) {
@@ -43,14 +44,24 @@ export function createTabLinkSync(t: Pick<AppTabs, "tabs" | "setTabs" | "activeT
     else postIntervalLink(link.color, value);
   }
 
+  /** A symbol set by a view that is not a tab's chart (a Scalping Desk window of this colour): the group's value,
+   *  on the colour's tabs here and in the other windows. */
+  function pushLinkSymbol(color: LinkColor, value: string) {
+    setGroupValue(color, "symbol", value);
+    if (!groupChannels(color).symbol) return;
+    applyLinkChannel(color, "symbol", value);
+    postSymbolLink(color, value);
+  }
+
   // Link tag mutators (driven by the tab right-click → Tab syncing widget).
   // Linker join: a tab joining a group with members takes the group values;
   // joining an empty group starts it (Symbol channel only) with the tab's values.
   const linkTab = (id: string, color: LinkColor) => {
     const tab = tabs().find((x) => x.id === id);
     if (!tab) return;
+    // A Scalping Desk's windows of the colour are members too: the tab takes their symbol.
     const members =
-      tabs().filter((x) => x.id !== id && x.link?.color === color).length +
+      tabs().filter((x) => x.id !== id && (x.link?.color === color || (x.screen?.kind === "desk" && x.screen.desk.windows.some((w) => w.link === color)))).length +
       linkedTabCountInOtherWindows(color, windowLabel);
     const group = linkGroup(color);
     let next: TabChart = { ...tab, link: { color } };
@@ -84,11 +95,13 @@ export function createTabLinkSync(t: Pick<AppTabs, "tabs" | "setTabs" | "activeT
       activeId: activeTabId,
     });
     const unsub = onLinkChannelData((m) => applyLinkChannel(m.color, m.kind, m.value));
+    const disposeReplay = initReplayLink({ tabs: () => tabs().map((x) => ({ id: x.id, color: x.link?.color })), win: windowLabel });
     onCleanup(() => {
+      disposeReplay();
       disposeBus();
       unsub();
     });
   });
 
-  return { broadcastLink, linkTab, unlinkTab, toggleLinkChannel };
+  return { broadcastLink, pushLinkSymbol, linkTab, unlinkTab, toggleLinkChannel };
 }

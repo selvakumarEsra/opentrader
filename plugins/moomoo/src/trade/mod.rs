@@ -219,10 +219,21 @@ impl Broker {
         Ok(json!({ "orderId": id }))
     }
 
+    /// A change of a working order. moomoo's quantity is the order's whole quantity, as `qty` of `broker.modify`; the
+    /// order as OpenD has it now decides a partly filled one (map::modify_qty, REQ-UPS-013).
     async fn modify(&self, method: &str, p: Value) -> Result<Value, RpcError> {
         let p: ModifyParams = params(method, p)?;
         let account = self.selected()?;
-        let c2s = map::modify_request(&account, order_id(&p.order_id)?, &p.ticket, self.packet()?)?;
+        let id = order_id(&p.order_id)?;
+        let s2c = self.client.request(proto::TRD_GET_ORDER_LIST, json!({ "header": account.header() })).await?;
+        let order = s2c
+            .get("orderList")
+            .and_then(Value::as_array)
+            .and_then(|list| list.iter().find(|o| map::order_of(o, None).is_some_and(|x| x["id"] == p.order_id.trim())))
+            .cloned()
+            .ok_or_else(|| RpcError::from(format!("No working moomoo order {}", p.order_id)))?;
+        let qty = map::modify_qty(&p.ticket, &order)?;
+        let c2s = map::modify_request(&account, id, &Ticket { qty, ..p.ticket }, self.packet()?)?;
         self.client.request(proto::TRD_MODIFY_ORDER, c2s).await?;
         self.send_state().await;
         Ok(json!({}))

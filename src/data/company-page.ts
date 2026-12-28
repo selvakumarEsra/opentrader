@@ -33,13 +33,15 @@ export function nameOpensCompany(market: string | null | undefined): boolean {
 }
 
 /** What the page says for an outcome of REQ-FUND-VIEW-002 (REQ-FUND-VIEW-003.A4): its text, whether it offers the
- *  hub's Settings section, and the hub's reference to show with it. */
-export type FailureNote = { text: string; settings: "primary" | "secondary" | null; reference: string | null };
+ *  hub's Settings section or Sign in (REQ-FUND-VIEW-014), and the hub's reference to show with it. */
+export type FailureNote = { text: string; settings: "primary" | "secondary" | null; signIn?: boolean; reference: string | null };
 
 export function failureNote(failure: { code: string; detail?: string | null }): FailureNote {
   switch (failure.code) {
     case "not_configured":
       return { text: "Company fundamentals come from your market data hub. Set its address and token in Settings.", settings: "primary", reference: null };
+    case "signed_out":
+      return { text: "Sign in to your market data hub to see company fundamentals.", settings: null, signIn: true, reference: null };
     case "token_rejected":
       return { text: "The market data hub refused the token. Replace it in Settings.", settings: "secondary", reference: null };
     case "no_data":

@@ -14,9 +14,13 @@
  *   Add {SYM} to compare                 the symbol joins the chart as a
  *                                        compared symbol, on the % scale
  *   Add note for {SYM}
+ *   Rename… / Remove name                a basket (a formula) only: the name
+ *                                        it is shown under
  *   ─
  *   Add section                          (these two: not in "Deleted symbols")
  *   Add symbol
+ *   ─
+ *   Collapse all sections / Expand all sections
  * With several items selected and the click on one of them, the first row is
  * "Flag/Unflag all selected", the submenu "Add all selected to" (a list
  * holding only some of the symbols shows a dash), the compare row "Add all
@@ -24,15 +28,21 @@
  * no note row. A right-click on a section header that is part of such a
  * selection opens this same menu: the header counts as an item for the list
  * submenu (added to / removed from the target list with the symbols).
- * NO Remove / Copy / per-symbol alert here — row removal stays on the
- * hover ×. No "Financials…" row: its subsystem is not in this app, so the
+ * NO Remove / per-symbol alert here — row removal stays on the hover ×. No "Financials…" row: its subsystem is not in this app, so the
  * row is omitted rather than dead.
  *
- * Section header menu (160×121): Rename / Remove section / Add symbol.
+ * A right-click in the space under the last row (`row` and `selected` null)
+ * opens this menu without the symbol items: Unflag all symbols, then Add
+ * section / Add symbol at the end of the list.
+ *
+ * Section header menu: Rename / Remove section, Add section / Add symbol, Collapse all sections / Expand all
+ * sections. A section becomes a subsection by dragging it onto another one, and leaves it dragged to the start edge.
  */
 import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { FLAG_HEX, type FlagColor, type Row } from "../../data/watchlist";
 import { WL_ICONS } from "./watchlist/ui";
+import { iconMarkup } from "../../components/Icon";
+import { iconNode } from "../chart/inline-icon";
 import type { WatchList } from "../../data/watchlist-store";
 
 /** The 7 flag colours, in `data-color` order. */
@@ -41,20 +51,16 @@ import { createPopover } from "../../components/popover";
 import { isRtl, menuLeftAt } from "../../components/reading-direction";
 import { translateWith } from "../../i18n/translator";
 
-const ICON_PLUS =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path fill="currentColor" d="M8.5 4h1v4.5H14v1H9.5V14h-1V9.5H4v-1h4.5V4Z"></path></svg>';
-// Folder-with-plus — the "Add section" grouping action.
-const ICON_SECTION =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path fill="currentColor" d="M3 4.5C3 3.67 3.67 3 4.5 3h2.38c.4 0 .78.16 1.06.44L9 4.5h4.5c.83 0 1.5.67 1.5 1.5v.5h-1V6a.5.5 0 0 0-.5-.5H8.6L7.23 4.15A.5.5 0 0 0 6.88 4H4.5a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5H9v1H4.5C3.67 13.5 3 12.83 3 12V4.5Zm9.5 3h1V10H16v1h-2.5v2.5h-1V11H10v-1h2.5V7.5Z"></path></svg>';
-// Note / pencil-on-card — the "Add note" action.
-const ICON_NOTE =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path fill="currentColor" d="M4.5 3C3.67 3 3 3.67 3 4.5v9c0 .83.67 1.5 1.5 1.5h9c.83 0 1.5-.67 1.5-1.5V9h-1v4.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-9a.5.5 0 0 1 .5-.5H9V3H4.5Zm9.85.65a1.2 1.2 0 0 0-1.7 0L7.5 8.79V10.5h1.71l5.14-5.15a1.2 1.2 0 0 0 0-1.7ZM8.5 9.5v-.3l4.85-4.85a.2.2 0 0 1 .3.3L8.79 9.5H8.5Z"></path></svg>';
+// The row icons (names of src/assets/icons; the menu's CSS draws them 16 px).
+const ICON_PLUS = iconMarkup("glyph-plus-sm-18");
+// Rows with a plus — the "Add section" grouping action.
+const ICON_SECTION = iconMarkup("glyph-rows-plus-18");
+// Note with a pencil — the "Add note" action.
+const ICON_NOTE = iconMarkup("glyph-note-pencil-18");
 // Plus in a circle — the "Add … to compare" action.
-const ICON_COMPARE =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path fill="currentColor" d="M9 3a6 6 0 1 0 0 12A6 6 0 0 0 9 3ZM2 9a7 7 0 1 1 14 0A7 7 0 0 1 2 9Z"></path><path fill="currentColor" d="M8.5 6h1v2.5H12v1H9.5V12h-1V9.5H6v-1h2.5V6Z"></path></svg>';
+const ICON_COMPARE = iconMarkup("glyph-plus-circle-18");
 // Plus-in-list — the "Add … to watchlist" action.
-const ICON_LIST_ADD =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path fill="currentColor" d="M3 4h12v1H3V4Zm0 4h12v1H3V8Zm0 4h6v1H3v-1Zm9.5-1.5h1V9h1.5v1h-1.5v1.5h-1V10H11V9h1.5V8.5Z"></path></svg>';
+const ICON_LIST_ADD = iconMarkup("glyph-list-plus-18");
 
 /** Shared dismiss + viewport-flip behaviour for a fixed-position menu. */
 function useMenuShell(
@@ -85,7 +91,7 @@ function useMenuShell(
 
 type Props = {
   /** The clicked symbol; null = the click was on a section header of the
-   *  selection. */
+   *  selection (`selected` set) or under the last row (`selected` null). */
   row: Row | null;
   /** The selected symbols, when the menu acts on a selection of several
    *  items; null = `row` alone. */
@@ -110,6 +116,13 @@ type Props = {
   canCompare: boolean;
   onAddCompare: (rows: Row[]) => void;
   onAddNote: (row: Row) => void;
+  /** A basket's row alone: "Rename…" (null = no such row) and, once named, "Remove name". */
+  onRenameRow: ((row: Row) => void) | null;
+  onRemoveRowName: (row: Row) => void;
+  canCollapseAll: boolean;
+  canExpandAll: boolean;
+  /** Collapse (true) or expand (false) every section. */
+  onCollapseAll: (value: boolean) => void;
   /** False = no "Add section" / "Add symbol" rows ("Deleted symbols"). */
   canAdd: boolean;
   onAddSection: () => void;
@@ -127,8 +140,11 @@ export function WatchlistContextMenu(props: Props) {
   // (the end side) unless that would leave the viewport.
   const [listsLeft, setListsLeft] = createSignal(false);
 
-  const sym = () => props.row?.short ?? "";
+  // A named row (a basket) by its name.
+  const sym = () => props.row?.name || props.row?.short || "";
   const multi = () => props.selected != null;
+  // Under the last row: no symbol to act on.
+  const blank = () => !props.row && !multi();
   const rows = () => props.selected ?? (props.row ? [props.row] : []);
   const flag = () => (!multi() && props.row ? flagOf(props.row.ticker) : null);
   const run = (fn: () => void) => { fn(); props.onClose(); };
@@ -146,104 +162,108 @@ export function WatchlistContextMenu(props: Props) {
       aria-label={multi() ? "Selection actions" : `${sym()} actions`}
       style={{ position: "fixed", left: `${pos().left}px`, top: `${pos().top}px`, "z-index": 1000 }}
     >
-      <button type="button" role="menuitem" class="ot-menu-item" onClick={() => run(() => props.onToggleFlag(rows()))}>
-        <span class="ot-menu-item__icon" aria-hidden="true" />
-        <span class="ot-menu-item__label">{multi() ? "Flag/Unflag all selected" : translateWith("Flag/Unflag {0}", sym())}</span>
-        <span class="ot-menu-item__hotkey" data-no-translate>Alt + ↵</span>
-      </button>
+      <Show when={!blank()}>
+        <button type="button" role="menuitem" class="ot-menu-item" onClick={() => run(() => props.onToggleFlag(rows()))}>
+          <span class="ot-menu-item__icon" aria-hidden="true" />
+          <span class="ot-menu-item__label">{multi() ? "Flag/Unflag all selected" : translateWith("Flag/Unflag {0}", sym())}</span>
+          <span class="ot-menu-item__hotkey" data-no-translate>Alt + ↵</span>
+        </button>
 
-      {/* Inline flag-colour row — the 7 swatches render as a menu row. */}
-      <div class="watchlist-ctx-flag-row" role="group" aria-label="Flag colour">
-        <For each={FLAG_COLORS}>
-          {(c) => (
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={flag() === c}
-              class="watchlist-ctx-flag-swatch"
-              classList={{ selected: flag() === c }}
-              aria-label={`Set ${c} flag`}
-              onClick={() => run(() => props.onSetFlag(rows(), c))}
-            >
-              <span class="watchlist-ctx-flag-dot" style={{ "background-color": FLAG_HEX[c] }} />
-            </button>
-          )}
-        </For>
-      </div>
+        {/* Inline flag-colour row — the 7 swatches render as a menu row. */}
+        <div class="watchlist-ctx-flag-row" role="group" aria-label="Flag colour">
+          <For each={FLAG_COLORS}>
+            {(c) => (
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={flag() === c}
+                class="watchlist-ctx-flag-swatch"
+                classList={{ selected: flag() === c }}
+                aria-label={`Set ${c} flag`}
+                onClick={() => run(() => props.onSetFlag(rows(), c))}
+              >
+                <span class="watchlist-ctx-flag-dot" style={{ "background-color": FLAG_HEX[c] }} />
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
 
       <button type="button" role="menuitem" class="ot-menu-item" onClick={() => run(props.onUnflagAll)}>
         <span class="ot-menu-item__icon" aria-hidden="true" />
         <span class="ot-menu-item__label">Unflag all symbols</span>
       </button>
 
-      <div class="ot-popover__divider" />
+      <Show when={!blank()}>
+        <div class="ot-popover__divider" />
 
-      {/* Add to watchlist — submenu of the lists + "Create new list…". */}
-      <div
-        class="watchlist-ctx-submenu"
-        onPointerEnter={(e) => {
-          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-          setListsLeft(isRtl() ? r.left - 320 >= 4 : r.right + 320 > window.innerWidth - 4);
-          setListsOpen(true);
-        }}
-        onPointerLeave={() => setListsOpen(false)}
-      >
-        <button
-          type="button"
-          role="menuitem"
-          class="ot-menu-item"
-          aria-haspopup="menu"
-          aria-expanded={listsOpen()}
-          onClick={() => setListsOpen((o) => !o)}
+        {/* Add to watchlist — submenu of the lists + "Create new list…". */}
+        <div
+          class="watchlist-ctx-submenu"
+          onPointerEnter={(e) => {
+            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            setListsLeft(isRtl() ? r.left - 320 >= 4 : r.right + 320 > window.innerWidth - 4);
+            setListsOpen(true);
+          }}
+          onPointerLeave={() => setListsOpen(false)}
         >
-          <span class="ot-menu-item__icon" aria-hidden="true" innerHTML={ICON_LIST_ADD} />
-          <span class="ot-menu-item__label">{multi() ? "Add all selected to" : translateWith("Add {0} to watchlist", sym())}</span>
-          <span class="ot-menu-item__submenu-arrow ot-flip-rtl" aria-hidden="true" innerHTML={WL_ICONS.menuArrow} />
-        </button>
-        <Show when={listsOpen()}>
-          <div
-            class="ot-popover watchlist-ctx-lists"
-            classList={{ "opens-left": listsLeft() }}
-            role="menu"
-            aria-label="Target watchlist"
+          <button
+            type="button"
+            role="menuitem"
+            class="ot-menu-item"
+            aria-haspopup="menu"
+            aria-expanded={listsOpen()}
+            onClick={() => setListsOpen((o) => !o)}
           >
-            <For each={props.lists}>
-              {(l) => (
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={held(l) === "some" ? "mixed" : held(l) === "all"}
-                  class="ot-menu-item watchlist-ctx-list-row"
-                  data-list-id={l.id}
-                  onClick={() => props.onToggleList(l.id)}
-                >
-                  <span class="watchlist-ctx-check" classList={{ "is-checked": held(l) !== "none" }} aria-hidden="true">
-                    <Show when={held(l) === "all"}>
-                      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" width="11" height="9" fill="none"><path stroke="currentColor" stroke-width="2" d="M0.999878 4L3.99988 7L9.99988 1" /></svg>
-                    </Show>
-                    <Show when={held(l) === "some"}>
-                      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 2" width="10" height="2"><path fill="currentColor" d="M0 0h10v2H0z" /></svg>
-                    </Show>
-                  </span>
-                  <span class="ot-menu-item__label">{l.emoji ? `${l.emoji} ${l.name}` : l.name}</span>
-                </button>
-              )}
-            </For>
-            <Show when={props.lists.length > 0}>
-              <div class="ot-popover__divider" />
-            </Show>
-            <button type="button" role="menuitem" class="ot-menu-item watchlist-ctx-list-row" onClick={() => run(props.onCreateListWith)}>
-              <span class="ot-menu-item__label">Create new list…</span>
-            </button>
-          </div>
-        </Show>
-      </div>
+            <span class="ot-menu-item__icon" aria-hidden="true" innerHTML={ICON_LIST_ADD} />
+            <span class="ot-menu-item__label">{multi() ? "Add all selected to" : translateWith("Add {0} to watchlist", sym())}</span>
+            <span class="ot-menu-item__submenu-arrow ot-flip-rtl" aria-hidden="true" innerHTML={WL_ICONS.menuArrow} />
+          </button>
+          <Show when={listsOpen()}>
+            <div
+              class="ot-popover watchlist-ctx-lists"
+              classList={{ "opens-left": listsLeft() }}
+              role="menu"
+              aria-label="Target watchlist"
+            >
+              <For each={props.lists}>
+                {(l) => (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={held(l) === "some" ? "mixed" : held(l) === "all"}
+                    class="ot-menu-item watchlist-ctx-list-row"
+                    data-list-id={l.id}
+                    onClick={() => props.onToggleList(l.id)}
+                  >
+                    <span class="watchlist-ctx-check" classList={{ "is-checked": held(l) !== "none" }} aria-hidden="true">
+                      <Show when={held(l) === "all"}>
+                        {iconNode("glyph-check-11x9")}
+                      </Show>
+                      <Show when={held(l) === "some"}>
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 2" width="10" height="2"><path fill="currentColor" d="M0 0h10v2H0z" /></svg>
+                      </Show>
+                    </span>
+                    <span class="ot-menu-item__label">{l.emoji ? `${l.emoji} ${l.name}` : l.name}</span>
+                  </button>
+                )}
+              </For>
+              <Show when={props.lists.length > 0}>
+                <div class="ot-popover__divider" />
+              </Show>
+              <button type="button" role="menuitem" class="ot-menu-item watchlist-ctx-list-row" onClick={() => run(props.onCreateListWith)}>
+                <span class="ot-menu-item__label">Create new list…</span>
+              </button>
+            </div>
+          </Show>
+        </div>
 
-      <Show when={props.canCompare}>
-        <button type="button" role="menuitem" class="ot-menu-item" data-name="add-to-compare" onClick={() => run(() => props.onAddCompare(rows()))}>
-          <span class="ot-menu-item__icon" aria-hidden="true" innerHTML={ICON_COMPARE} />
-          <span class="ot-menu-item__label">{multi() ? "Add all selected to compare" : translateWith("Add {0} to compare", sym())}</span>
-        </button>
+        <Show when={props.canCompare}>
+          <button type="button" role="menuitem" class="ot-menu-item" data-name="add-to-compare" onClick={() => run(() => props.onAddCompare(rows()))}>
+            <span class="ot-menu-item__icon" aria-hidden="true" innerHTML={ICON_COMPARE} />
+            <span class="ot-menu-item__label">{multi() ? "Add all selected to compare" : translateWith("Add {0} to compare", sym())}</span>
+          </button>
+        </Show>
       </Show>
 
       <Show when={!multi() && props.row}>
@@ -252,6 +272,24 @@ export function WatchlistContextMenu(props: Props) {
           <span class="ot-menu-item__label">{translateWith("Add note for {0}", sym())}</span>
         </button>
       </Show>
+
+      <Show when={props.row && props.onRenameRow}>
+        {(rename) => (
+          <>
+            <button type="button" role="menuitem" class="ot-menu-item" onClick={() => run(() => rename()(props.row!))}>
+              <span class="ot-menu-item__icon" aria-hidden="true" />
+              <span class="ot-menu-item__label">Rename…</span>
+            </button>
+            <Show when={props.row!.name}>
+              <button type="button" role="menuitem" class="ot-menu-item" onClick={() => run(() => props.onRemoveRowName(props.row!))}>
+                <span class="ot-menu-item__icon" aria-hidden="true" />
+                <span class="ot-menu-item__label">Remove name</span>
+              </button>
+            </Show>
+          </>
+        )}
+      </Show>
+
 
       <Show when={props.canAdd}>
         <div class="ot-popover__divider" />
@@ -266,7 +304,30 @@ export function WatchlistContextMenu(props: Props) {
           <span class="ot-menu-item__label">Add symbol</span>
         </button>
       </Show>
+
+      <CollapseRows canCollapse={props.canCollapseAll} canExpand={props.canExpandAll} onCollapseAll={props.onCollapseAll} run={run} />
     </div>
+  );
+}
+
+/** "Collapse all sections" / "Expand all sections" after a divider, each when it changes something. */
+function CollapseRows(props: { canCollapse: boolean; canExpand: boolean; onCollapseAll: (value: boolean) => void; run: (fn: () => void) => void }) {
+  return (
+    <Show when={props.canCollapse || props.canExpand}>
+      <div class="ot-popover__divider" />
+      <Show when={props.canCollapse}>
+        <button type="button" role="menuitem" class="ot-menu-item" onClick={() => props.run(() => props.onCollapseAll(true))}>
+          <span class="ot-menu-item__icon" aria-hidden="true" />
+          <span class="ot-menu-item__label">Collapse all sections</span>
+        </button>
+      </Show>
+      <Show when={props.canExpand}>
+        <button type="button" role="menuitem" class="ot-menu-item" onClick={() => props.run(() => props.onCollapseAll(false))}>
+          <span class="ot-menu-item__icon" aria-hidden="true" />
+          <span class="ot-menu-item__label">Expand all sections</span>
+        </button>
+      </Show>
+    </Show>
   );
 }
 
@@ -278,11 +339,16 @@ type SectionProps = {
   /** False on a collapsed section: no "Remove section" row. */
   canRemove: boolean;
   onRemove: (name: string) => void;
+  canCollapseAll: boolean;
+  canExpandAll: boolean;
+  onCollapseAll: (value: boolean) => void;
+  /** An empty section in front of this one. */
+  onAddSection: () => void;
   onAddSymbol: () => void;
   onClose: () => void;
 };
 
-/** Right-click menu on a section header (Rename / Remove section / Add symbol). */
+/** Right-click menu on a section header (see the file's head). */
 export function SectionContextMenu(props: SectionProps) {
   let root!: HTMLDivElement;
   const pos = useMenuShell(() => ({ x: props.x, y: props.y }), () => props.onClose(), () => root);
@@ -307,10 +373,15 @@ export function SectionContextMenu(props: SectionProps) {
         </button>
       </Show>
       <div class="ot-popover__divider" />
+      <button type="button" role="menuitem" class="ot-menu-item" onClick={() => run(props.onAddSection)}>
+        <span class="ot-menu-item__icon" aria-hidden="true" innerHTML={ICON_SECTION} />
+        <span class="ot-menu-item__label">Add section</span>
+      </button>
       <button type="button" role="menuitem" class="ot-menu-item" onClick={() => run(props.onAddSymbol)}>
         <span class="ot-menu-item__icon" aria-hidden="true" innerHTML={ICON_PLUS} />
         <span class="ot-menu-item__label">Add symbol</span>
       </button>
+      <CollapseRows canCollapse={props.canCollapseAll} canExpand={props.canExpandAll} onCollapseAll={props.onCollapseAll} run={run} />
     </div>
   );
 }

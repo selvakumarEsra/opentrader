@@ -20,9 +20,9 @@ import * as oakScript from "oakscriptjs/script";
 // built-in runs as a user script with the same module.
 import * as indicatorHelpers from "lightweight-charts-indicators/helpers";
 import type { OakCompiledMeta, OakRequest, OakResponse, OakScriptError } from "./engine-types";
-import { isConventionStyle, SCRIPT_LINE_OFFSET, wrapScriptStyle } from "./script-transform";
+import { isConventionStyle, readsVisibleRange, SCRIPT_LINE_OFFSET, syntaxErrorPlace, wrapScriptStyle } from "./script-transform";
 import { StrategyRuntimeError } from "../../backtester/broker";
-import { BrokerEngine, brokerProperties, chartWithSymbols, DECLARATION_CHART } from "../../backtester/oakscript";
+import { BrokerEngine, brokerProperties, chartWithSymbols, DECLARATION_CHART, drawnResult } from "../../backtester/oakscript";
 import { DEFAULT_SYMBOL } from "../../backtester/types";
 import { KeptRuns, type KeptStrategy } from "../../backtester/live-runs";
 import { runScriptRequest } from "../../backtester/script-request";
@@ -87,11 +87,14 @@ function blobFrame(stack: string): { line: number; col: number } | undefined {
 }
 
 /** Best-effort mapping of a thrown value to user-source coordinates.
- *  `lineOffset` subtracts the wrap transform's shift for script-style code. */
-function toScriptError(err: unknown, lineOffset = 0): OakScriptError {
+ *  `lineOffset` subtracts the wrap transform's shift for script-style code. A syntax error's stack has no frame in
+ *  the script: `source` (the user's own, when compiling) gives its place. */
+function toScriptError(err: unknown, lineOffset = 0, source?: string): OakScriptError {
   const message = err instanceof Error ? err.message : String(err);
   const frame = blobFrame(err instanceof Error ? (err.stack ?? "") : "");
   if (frame) return { message, line: Math.max(1, frame.line - lineOffset), col: frame.col };
+  const place = source !== undefined && err instanceof SyntaxError ? syntaxErrorPlace(source) : undefined;
+  if (place) return { message, ...place };
   return { message };
 }
 
@@ -103,6 +106,15 @@ oakScript.setLogLineResolver((stack) => {
 });
 
 const compiled = new Map<string, Compiled>();
+/** The margins a declaration gives (`scale_margins`, fractions of the pane), else undefined. */
+function declaredMargins(m: unknown): OakCompiledMeta["scaleMargins"] {
+  if (!m || typeof m !== "object") return undefined;
+  const side = (v: unknown) => (typeof v === "number" && v >= 0 && v < 1 ? v : undefined);
+  const top = side((m as { top?: unknown }).top);
+  const bottom = side((m as { bottom?: unknown }).bottom);
+  return top === undefined && bottom === undefined ? undefined : { top, bottom };
+}
+
 /** The runs of the studies and strategies on the charts, by script and run key (see live-runs.ts). */
 const liveScripts = new KeptRuns<LiveScript>();
 const liveStrategies = new KeptRuns<KeptStrategy | null>();
@@ -113,7 +125,9 @@ function resend(id: number, type: "run" | "backtest"): OakResponse {
   return { id, type, ok: false, resend: true, error: { message: "The worker no longer has the bars of this run." } };
 }
 
-function metaOf(mod: UserModule): OakCompiledMeta {
+/** The meta of a calculate() module; `source`: its source (a module says whether it reads the visible range, as the
+ *  built-ins do, else its source tells). */
+function metaOf(mod: UserModule, source: string): OakCompiledMeta {
   const md = (mod.metadata ?? {}) as Record<string, unknown>;
   return {
     title: typeof md.title === "string" ? md.title : "Untitled",
@@ -134,7 +148,15 @@ function metaOf(mod: UserModule): OakCompiledMeta {
         ? (mod.defaultInputs as Record<string, unknown>)
         : undefined,
     hasAlertFunction: mod.hasAlertFunction === true || undefined,
+    usesVisibleRange: (typeof mod.usesVisibleRange === "boolean" ? mod.usesVisibleRange : readsVisibleRange(source)) || undefined,
+    scale: declaredScale(md.scale),
+    scaleMargins: declaredMargins(md.scaleMargins),
   };
+}
+
+/** The price scale of a declaration (`scale.left`, `scale.right`, `scale.none`), else undefined. */
+function declaredScale(scale: unknown): OakCompiledMeta["scale"] {
+  return scale === "left" || scale === "right" || scale === "none" ? scale : undefined;
 }
 
 /** The source calls alert() (comments, strings and member calls such as `x.alert(` left out): known before any bar
@@ -171,6 +193,9 @@ function scriptMetaOf(run: oakScript.ScriptRunResult, source: string): OakCompil
     // A strategy's alert() calls: its conditions "Order fills and alert() function calls" and "alert() function
     // calls only".
     hasAlertFunction: run.hasAlertFunction || callsAlert(source) ? true : undefined,
+    usesVisibleRange: run.usesVisibleRange || readsVisibleRange(source) || undefined,
+    scale: declaredScale(run.metadata.scale),
+    scaleMargins: declaredMargins(run.metadata.scaleMargins),
   };
 }
 
@@ -227,9 +252,9 @@ async function handleCompile(req: Extract<OakRequest, { type: "compile" }>): Pro
     profile?.reset();
     compiled.set(req.scriptId, { kind: "convention", mod, profile });
     dropLiveRuns(req.scriptId);
-    return { id: req.id, type: "compile", ok: true, meta: metaOf(mod) };
+    return { id: req.id, type: "compile", ok: true, meta: metaOf(mod, req.source) };
   } catch (err) {
-    return { id: req.id, type: "compile", ok: false, error: toScriptError(err, lineOffset) };
+    return { id: req.id, type: "compile", ok: false, error: toScriptError(err, lineOffset, req.source) };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -265,15 +290,14 @@ function handleRun(req: Extract<OakRequest, { type: "run" }>): OakResponse {
       }
       if (entry.kind === "script") {
         const run = oakScript.executeScript(entry.run, req.bars as never[], req.inputs ?? {}, chartWithSymbols(req.chart, req.symbols));
-        // The kinds of drawings this run created: the drawing rows of the Style settings.
-        return { id: req.id, type: "run", ok: true, result: run.drawingKinds.length ? { ...run.result, drawingKinds: run.drawingKinds } : run.result };
+        return { id: req.id, type: "run", ok: true, result: drawnResult(run) };
       }
       const result = entry.mod.calculate!(req.bars, req.inputs ?? {}, chartWithSymbols(req.chart, req.symbols));
       return { id: req.id, type: "run", ok: true, result };
     });
   } catch (err) {
     const error = toScriptError(err, entry.kind === "script" ? SCRIPT_LINE_OFFSET : 0);
-    if (err instanceof oakScript.MissingSymbolDataError) error.missing = err.requests.map((r) => ({ symbol: r.symbol, timeframe: r.timeframe }));
+    if (err instanceof oakScript.MissingSymbolDataError) error.missing = err.requests.map((r) => ({ symbol: r.symbol, timeframe: r.timeframe, ...(r.events ? { events: true } : {}) }));
     return { id: req.id, type: "run", ok: false, error };
   } finally {
     setSourceResolver(null);
@@ -321,7 +345,7 @@ function handleBacktest(req: Extract<OakRequest, { type: "backtest" }>): OakResp
       return { id: req.id, type: "backtest", ok: false, error: { message: err.message, code: err.code, bar: err.bar } };
     }
     const error = toScriptError(err, SCRIPT_LINE_OFFSET);
-    if (err instanceof oakScript.MissingSymbolDataError) error.missing = err.requests.map((r) => ({ symbol: r.symbol, timeframe: r.timeframe }));
+    if (err instanceof oakScript.MissingSymbolDataError) error.missing = err.requests.map((r) => ({ symbol: r.symbol, timeframe: r.timeframe, ...(r.events ? { events: true } : {}) }));
     return { id: req.id, type: "backtest", ok: false, error };
   }
 }

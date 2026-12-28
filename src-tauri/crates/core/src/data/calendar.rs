@@ -13,7 +13,7 @@
  * day can hold.
  */
 use crate::data::session::SymbolSession;
-use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone};
 use chrono_tz::Tz;
 use std::collections::HashSet;
 
@@ -158,6 +158,11 @@ impl SessionCalendar {
         local.map_or(utc, |l| (l + self.open.min(0) as i64 * 60).min(utc))
     }
 
+    /// UNIX seconds of the exchange's midnight starting the date `d`.
+    pub fn midnight(&self, d: NaiveDate) -> Option<i64> {
+        Some(self.tz.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).earliest()?.timestamp())
+    }
+
     pub fn is_trading_day(&self, d: NaiveDate) -> bool {
         self.days[d.weekday().num_days_from_monday() as usize] && !self.closed.contains(&d)
     }
@@ -169,7 +174,18 @@ impl SessionCalendar {
 
     /// Exchange-local today.
     pub fn today(&self) -> NaiveDate {
-        Utc::now().with_timezone(&self.tz).date_naive()
+        self.utc().with_timezone(&self.tz).date_naive()
+    }
+
+    /// The server time this calendar's symbols read: an Indian exchange's (India time) the hub's, else the gateway's
+    /// (specs/upstream-sync.md REQ-UPS-006).
+    fn utc(&self) -> chrono::DateTime<chrono::Utc> {
+        crate::clock::utc_for(self.market())
+    }
+
+    /// Whose server time the calendar's symbols read.
+    pub fn market(&self) -> crate::clock::Market {
+        if self.tz == chrono_tz::Asia::Kolkata { crate::clock::Market::India } else { crate::clock::Market::Other }
     }
 
     /// Last date a fetch window should reach: the later of the UTC and the
@@ -177,13 +193,14 @@ impl SessionCalendar {
     /// before) still gets today's bars, and a zone west of UTC keeps the
     /// UTC date it had.
     pub fn window_end(&self) -> NaiveDate {
-        self.today().max(Utc::now().date_naive())
+        self.today().max(self.utc().date_naive())
     }
 
     /// Up to `n` trading days ending at (and including) `end`, ascending.
     /// Stops at `FLOOR_YEAR` (deep look-backs come back shorter).
     pub fn trading_days_before(&self, end: NaiveDate, n: usize) -> Vec<NaiveDate> {
-        let mut out = Vec::with_capacity(n);
+        // No room reserved from `n`: it is a caller's number, the walk stops long before a large one.
+        let mut out = Vec::new();
         let mut cursor = end;
         while out.len() < n && cursor.year() >= FLOOR_YEAR {
             if self.is_trading_day(cursor) {
@@ -235,6 +252,17 @@ mod tests {
             bar_origin: None,
             point_value: None,
         }
+    }
+
+    /// specs/upstream-sync.md REQ-UPS-006.A3: an Indian session's day is read on the hub's time (the Indian symbols'
+    /// clock), a US one's on the gateway's.
+    #[test]
+    fn an_indian_session_reads_the_indian_clock() {
+        let india = SessionCalendar::new(&session("Asia/Kolkata", "0915-1530", "", ""));
+        let us = SessionCalendar::new(&session("America/New_York", "0930-1600", "", ""));
+        assert_eq!((india.market(), us.market()), (crate::clock::Market::India, crate::clock::Market::Other));
+        let expected = crate::clock::utc_for(crate::clock::Market::India).with_timezone(&chrono_tz::Asia::Kolkata).date_naive();
+        assert_eq!(india.today(), expected);
     }
 
     /// With the US session the calendar walks exactly like the US calendar.

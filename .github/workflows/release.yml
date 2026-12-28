@@ -9,6 +9,8 @@ name: Release
 #     the installers as workflow artifacts only. No release is created.
 #   - In selvakumarEsra/opentrader the release also carries the moomoo plugin
 #     (plugin-moomoo.yml: its programs, signed zips, moomoo-SHA256SUMS), the
+#     zerodha, dhan, ibkr and mt5 plugins (plugin-india.yml, plugin-ibkr.yml,
+#     plugin-mt5.yml) and the checked plugin catalog, the
 #     market-data token is optional, and the website is not deployed.
 #
 # Outputs: Windows .exe (NSIS) + .msi, macOS universal .dmg + .app,
@@ -88,9 +90,6 @@ jobs:
       # update.
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      # Anonymous usage statistics (src/data/analytics.ts): the analytics
-      # project key, compiled into the frontend. Without it they are off.
-      VITE_POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
 
     steps:
       # Two checkouts side by side, the layout vite.config.ts expects:
@@ -183,6 +182,23 @@ jobs:
         working-directory: opentrader/src-tauri
         run: cargo test --lib export_bindings
 
+      # With community on, it must be the hub's (<hub>/community), never upstream's server (specs/hub-sign-in.md
+      # REQ-HSI-010): the build stops here otherwise.
+      - name: Check the community settings
+        working-directory: opentrader
+        shell: bash
+        run: node scripts/check-community-env.mjs
+
+      # The .deb and .rpm carry the app's AppStream file: links to the hub's site, and the release notes (hub
+      # specs/public-site.md REQ-SITE-013). Needs the repository variable MDH_PUBLIC_URL (the hub's public origin).
+      - name: AppStream file for the Linux packages
+        if: matrix.platform == 'ubuntu-22.04' && env.TAG != ''
+        working-directory: opentrader
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MDH_PUBLIC_URL: ${{ vars.MDH_PUBLIC_URL }}
+        run: node scripts/linux-metainfo.mjs "$TAG"
+
       # Builds the SolidJS frontend (beforeBuildCommand) then the Tauri bundles.
       # With a tag, tauri-action uploads the installers and latest.json to the
       # draft release. On a manual run releaseId is empty, so it only builds.
@@ -246,15 +262,135 @@ jobs:
       release_tag: ${{ inputs.tag || github.ref_name }}
     secrets: inherit
 
-  # All three installers (and in the fork the plugin) are in: publish, so installed apps get the update.
+  # selvakumarEsra/opentrader: the Interactive Brokers plugin's files (Windows), added to the draft release.
+  plugins-ibkr:
+    needs: draft
+    if: needs.draft.outputs.release_id != '' && github.repository == 'selvakumarEsra/opentrader'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/plugin-ibkr.yml
+    with:
+      release_tag: ${{ inputs.tag || github.ref_name }}
+    secrets: inherit
+
+  # selvakumarEsra/opentrader: the MetaTrader 5 plugin's files (Windows), added to the draft release.
+  plugins-mt5:
+    needs: draft
+    if: needs.draft.outputs.release_id != '' && github.repository == 'selvakumarEsra/opentrader'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/plugin-mt5.yml
+    with:
+      release_tag: ${{ inputs.tag || github.ref_name }}
+    secrets: inherit
+
+  # selvakumarEsra/opentrader: the web server image the hub deploys, ghcr.io/selvakumaresra/opentrader-web:<version>
+  # for linux/arm64 (WEBB-DOC REQ-WEBB-017). A version already published is never overwritten: the job fails, and a
+  # failed image leaves the release a draft, as a failed plugin does.
+  web-image:
+    needs: draft
+    if: needs.draft.outputs.release_id != '' && github.repository == 'selvakumarEsra/opentrader'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/web-image.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+      push: true
+      deploy: false
+    secrets: inherit
+
+  # selvakumarEsra/opentrader: the Community website (`vite build --mode community`, specs/hub-community.md
+  # REQ-COMC-019) as community-site.tar.gz, which the hub's mdh-web image fetches, checks against the sha256 pinned in
+  # its webapp/site/fork.json and serves under <hub>/community (hub REQ-REL-019). The build names no hub: the site reads
+  # its origin in the browser. A failed archive leaves the release a draft, as a failed plugin does.
+  community-site:
+    needs: draft
+    if: needs.draft.outputs.release_id != '' && github.repository == 'selvakumarEsra/opentrader'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write            # upload the archive to the draft release
+    steps:
+      - name: Checkout OpenTrader
+        uses: actions/checkout@v7
+        with:
+          path: opentrader
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Read drawing core ref
+        id: refs
+        working-directory: opentrader
+        run: echo "drawing=$(node -p "require('./package.json').config.drawingRef")" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout drawing core
+        uses: actions/checkout@v7
+        with:
+          repository: deepentropy/lightweight-charts-drawing
+          ref: ${{ steps.refs.outputs.drawing }}
+          path: lightweight-charts-drawing
+
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+          cache-dependency-path: opentrader/package-lock.json
+
+      - name: Install npm dependencies
+        working-directory: opentrader
+        run: npm ci
+
+      - name: Build the Community website
+        working-directory: opentrader
+        run: npm run build:community
+
+      # Files at the archive's root (index.html first-level), owned by root, in a stable order.
+      - name: Package community-site.tar.gz
+        working-directory: opentrader
+        run: |
+          test -f dist-community/index.html
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' -C dist-community -czf community-site.tar.gz .
+          sha256sum community-site.tar.gz | tee community-site.tar.gz.sha256
+
+      - name: Upload to the draft release
+        working-directory: opentrader
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber community-site.tar.gz community-site.tar.gz.sha256
+
+  # All three installers (and in the fork the plugins, the web image and the Community website) are in: publish, so
+  # installed apps get the update.
   publish:
-    needs: [draft, build, plugins, plugins-india]
+    needs: [draft, build, plugins, plugins-india, plugins-ibkr, plugins-mt5, web-image, community-site]
     # Skipped plugins (upstream) do not hold the release back; failed ones do.
-    if: always() && needs.draft.outputs.release_id != '' && needs.build.result == 'success' && (needs.plugins.result == 'success' || needs.plugins.result == 'skipped') && (needs['plugins-india'].result == 'success' || needs['plugins-india'].result == 'skipped')
+    if: >-
+      always() && needs.draft.outputs.release_id != '' && needs.build.result == 'success'
+      && (needs.plugins.result == 'success' || needs.plugins.result == 'skipped')
+      && (needs['plugins-india'].result == 'success' || needs['plugins-india'].result == 'skipped')
+      && (needs['plugins-ibkr'].result == 'success' || needs['plugins-ibkr'].result == 'skipped')
+      && (needs['plugins-mt5'].result == 'success' || needs['plugins-mt5'].result == 'skipped')
+      && (needs['web-image'].result == 'success' || needs['web-image'].result == 'skipped')
+      && (needs['community-site'].result == 'success' || needs['community-site'].result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      # The catalog check (scripts/check-plugin-catalog.mjs) and the release key (src-tauri/tauri.conf.json).
+      - name: Checkout OpenTrader
+        if: github.repository == 'selvakumarEsra/opentrader'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          sparse-checkout: |
+            scripts
+            src-tauri/tauri.conf.json
+          sparse-checkout-cone-mode: false
+
       # The plugin catalog the app reads (releases/latest/download/catalog.json): every signed plugin package of this
       # release, one entry per plugin and platform, merged from the plugin jobs' catalog-entry-*.json.
       - name: Plugin catalog
@@ -275,6 +411,18 @@ jobs:
           fi
           jq -s '{plugins: (sort_by(.id, .platforms[0]))}' entries/*.json > catalog.json
           jq -r '.plugins[] | "\(.id) \(.version) \(.platforms[0]) \(.url)"' catalog.json
+          # Every entry's package, from this (draft) release, for the check below.
+          mkdir -p packages
+          jq -r '.plugins[].url | split("/") | last' catalog.json |
+          while read -r name; do
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate -q ".[] | select(.name == \"$name\") | .id")
+            if [ -n "$id" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H "Accept: application/octet-stream" > "packages/$name"
+            fi
+          done
+          # Before publishing: every url a release of selvakumarEsra/opentrader, every package matching its sha256 and
+          # its signature checking against the app's release key (tauri.conf.json). One failure fails the release.
+          node scripts/check-plugin-catalog.mjs catalog.json packages
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber catalog.json
 
       - name: Publish release

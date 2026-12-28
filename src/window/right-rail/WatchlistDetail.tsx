@@ -14,7 +14,7 @@
  * ticker handles staleness, so a late reply for a previously-selected row
  * can't overwrite the current one.
  */
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
 import {
   exchangeName,
   getLastYearDailyBars,
@@ -23,6 +23,8 @@ import {
   type Snapshot,
   type TickerInfo,
 } from "../../data/datafeed";
+import { iconMarkup } from "../../components/Icon";
+import { iconBody, iconNode } from "../chart/inline-icon";
 import { computeYearRange, type YearRange } from "./ticker-stats";
 import { detailQuote, widenYearRange } from "./detail-quote";
 import { quoteFor } from "../../data/quotes";
@@ -39,43 +41,20 @@ import { createPopover } from "../../components/popover";
 import { translateWith } from "../../i18n/translator";
 import { lastNoteOf } from "../../data/symbol-notes";
 import { AllNotesPage, NotesCard, SymbolNotesPage } from "./notes/SymbolNotes";
+import { serverNow } from "../../data/server-clock";
+import { tickerOf } from "../../data/symbol-name";
+import { DetailClass, DetailMoves, DetailThemes } from "./DetailThemes";
+import { moveSection, reviveOrder, SECTION_IDS, type SectionId, type ToggledSection } from "./detail-sections";
 
 const DASH = "—";
 
 /** Pre/post-market crescent-moon glyph, shown left of the
  *  "Pre-market"/"Post-market" label. */
-const MOON_ICON =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="14" height="14">' +
-  '<path fill="currentColor" d="M12.57 5.5h-.07a3.5 3.5 0 1 0 .07 7A4.98 4.98 0 0 1 4 9a5 5 0 0 1 8.57-3.5z"></path></svg>';
+const MOON_ICON = iconMarkup("glyph-moon-fill-14");
 
-/** Pre-market sun glyph (core disc + 8 rays) — a sun for the morning
- *  pre-market session, vs the moon for after-hours. */
-const SUN_ICON =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="14" height="14">' +
-  '<circle cx="9" cy="9" r="3" fill="currentColor"/>' +
-  '<g stroke="currentColor" stroke-width="1.3" stroke-linecap="round">' +
-  '<line x1="9" y1="1.5" x2="9" y2="3.5"/><line x1="9" y1="14.5" x2="9" y2="16.5"/>' +
-  '<line x1="1.5" y1="9" x2="3.5" y2="9"/><line x1="14.5" y1="9" x2="16.5" y2="9"/>' +
-  '<line x1="3.7" y1="3.7" x2="5.1" y2="5.1"/><line x1="12.9" y1="12.9" x2="14.3" y2="14.3"/>' +
-  '<line x1="3.7" y1="14.3" x2="5.1" y2="12.9"/><line x1="12.9" y1="5.1" x2="14.3" y2="3.7"/>' +
-  '</g></svg>';
-
-/** Title-case a SCREAMING or lower-case label (the reference sector/industry come
- *  through upper-cased, e.g. "ELECTRONIC TECHNOLOGY" → "Electronic Technology").
- *  Small connectives stay lower-case; "&" and tokens with digits pass through. */
-function toTitleCase(s: string | null | undefined): string {
-  if (!s) return DASH;
-  const small = new Set(["and", "or", "the", "of", "for", "to", "in", "on", "a", "an"]);
-  return s
-    .toLowerCase()
-    .split(/\s+/)
-    .map((w, i) => {
-      if (/\d/.test(w) || w === "&") return w;
-      if (i > 0 && small.has(w)) return w;
-      return w.charAt(0).toUpperCase() + w.slice(1);
-    })
-    .join(" ");
-}
+/** Pre-market sun glyph — a sun for the morning pre-market session, vs the
+ *  moon for after-hours. */
+const SUN_ICON = iconMarkup("glyph-sun-fill-14");
 
 /** A price on `symbol`'s tick grid (2 decimals without it, or until its session resolves). */
 function fmtPrice(n: number | null | undefined, symbol?: string): string {
@@ -117,9 +96,7 @@ function fmtDomain(url: string | null | undefined): string {
 }
 function shortFromSymbol(symbol: string | undefined): string {
   if (!symbol) return "";
-  const head = symbol.split(",")[0].trim();
-  const tail = head.includes(":") ? head.slice(head.indexOf(":") + 1) : head;
-  return tail.trim().toUpperCase();
+  return tickerOf(symbol).trim().toUpperCase();
 }
 
 type Props = {
@@ -153,14 +130,25 @@ type QuoteData = {
 const PERIODS = ["1W", "1M", "3M", "6M", "YTD", "1Y"] as const;
 
 // ── Detail-panel preferences (Settings header button) ──
-// Settings toggles which sections show.
+// Settings toggles which sections show; dragging a section's heading orders them (detail-sections.ts).
 const PREFS_KEY = "ot:watchlist:detail-prefs:v1";
 
 type DetailPrefs = {
-  sections: { keyStats: boolean; performance: boolean; profile: boolean };
+  sections: Record<ToggledSection, boolean>;
+  order: SectionId[];
 };
 const DEFAULT_PREFS: DetailPrefs = {
-  sections: { keyStats: true, performance: true, profile: true },
+  sections: { themes: true, moves: true, keyStats: true, performance: true, profile: true },
+  order: reviveOrder(undefined),
+};
+
+/** The sections in the settings menu, by name. */
+const SECTION_LABELS: Record<ToggledSection, string> = {
+  themes: "Themes",
+  moves: "Correlated stocks",
+  keyStats: "Key stats",
+  performance: "Performance",
+  profile: "Profile",
 };
 
 function loadPrefs(): DetailPrefs {
@@ -170,13 +158,23 @@ function loadPrefs(): DetailPrefs {
       const p = JSON.parse(raw) as Partial<DetailPrefs>;
       return {
         sections: { ...DEFAULT_PREFS.sections, ...(p.sections ?? {}) },
+        order: reviveOrder(p.order),
       };
     }
   } catch {
     /* malformed — fall back to defaults */
   }
-  return { sections: { ...DEFAULT_PREFS.sections } };
+  return { sections: { ...DEFAULT_PREFS.sections }, order: DEFAULT_PREFS.order };
 }
+
+/** Pointer travel (px) before a press on a section heading becomes a drag. */
+const DRAG_START = 4;
+/** Distance (px) from the body's top or bottom edge where a drag scrolls it. */
+const DRAG_SCROLL_EDGE = 32;
+
+/** A section being dragged: where the pointer is, the section it will land before (null: last), its heading for the
+ *  ghost and its height for the placeholder. */
+type SectionDrag = { id: SectionId; x: number; y: number; before: SectionId | null; label: string; height: number };
 
 export function WatchlistDetail(props: Props) {
   const short = () => shortFromSymbol(props.activeSymbol);
@@ -220,8 +218,95 @@ export function WatchlistDetail(props: Props) {
     // — we only ever expand here (guarded on props.collapsed), never collapse.
     if (opening && props.collapsed) props.onToggleCollapse?.();
   };
-  const toggleSection = (k: keyof DetailPrefs["sections"]) =>
+  const toggleSection = (k: ToggledSection) =>
     setPrefs((p) => ({ ...p, sections: { ...p.sections, [k]: !p.sections[k] } }));
+
+  // Dragging a section by its heading: the section leaves the flow, a placeholder of its height shows where it lands.
+  let bodyEl: HTMLDivElement | undefined;
+  const [drag, setDrag] = createSignal<SectionDrag | null>(null);
+  let stopDrag: (() => void) | null = null;
+  onCleanup(() => stopDrag?.());
+  /** The order shown: while dragging, the dragged section where it would land. */
+  const shownOrder = () => {
+    const d = drag();
+    return d ? moveSection(prefs().order, d.id, d.before) : prefs().order;
+  };
+  function onSectionPointerDown(e: PointerEvent, id: SectionId) {
+    const heading = (e.target as HTMLElement).closest(".watchlist-detail-section-heading");
+    if (e.button !== 0 || !heading || (e.target as HTMLElement).closest("button, a, input") || !bodyEl) return;
+    e.preventDefault();
+    const body = bodyEl;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let started = false;
+    let lastY = y0;
+    let scrollTop0 = 0;
+    let frame = 0;
+    // The other sections' middles with the dragged one out of the flow, in body-scroll terms.
+    let slots: { id: SectionId; mid: number }[] = [];
+    const place = (y: number): SectionId | null => {
+      const at = y + body.scrollTop - scrollTop0;
+      return slots.find((s) => s.mid > at)?.id ?? null;
+    };
+    const update = (x: number, y: number) => setDrag((d) => (d ? { ...d, x, y, before: place(y) } : d));
+    // Near the body's top or bottom, the body scrolls while the pointer stays.
+    const scroll = () => {
+      const r = body.getBoundingClientRect();
+      const step = lastY < r.top + DRAG_SCROLL_EDGE ? -8 : lastY > r.bottom - DRAG_SCROLL_EDGE ? 8 : 0;
+      if (step) {
+        body.scrollTop += step;
+        const d = drag();
+        if (d) update(d.x, lastY);
+      }
+      frame = requestAnimationFrame(scroll);
+    };
+    const onMove = (ev: PointerEvent) => {
+      lastY = ev.clientY;
+      if (!started) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < DRAG_START) return;
+        started = true;
+        const blocks = [...body.querySelectorAll<HTMLElement>("[data-section]")];
+        const own = blocks.find((b) => b.dataset.section === id);
+        const height = own?.getBoundingClientRect().height ?? 0;
+        const ownTop = own?.getBoundingClientRect().top ?? 0;
+        scrollTop0 = body.scrollTop;
+        slots = blocks
+          .filter((b) => b !== own && b.getBoundingClientRect().height > 0)
+          .map((b) => {
+            const r = b.getBoundingClientRect();
+            const top = r.top > ownTop ? r.top - height : r.top;
+            return { id: b.dataset.section as SectionId, mid: top + r.height / 2 };
+          });
+        document.body.style.cursor = "grabbing";
+        setDrag({ id, x: ev.clientX, y: ev.clientY, before: place(ev.clientY), label: (heading.firstElementChild ?? heading).textContent ?? "", height });
+        frame = requestAnimationFrame(scroll);
+        return;
+      }
+      update(ev.clientX, ev.clientY);
+    };
+    const finish = (commit: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("keydown", onKey, true);
+      cancelAnimationFrame(frame);
+      stopDrag = null;
+      const d = drag();
+      setDrag(null);
+      if (!started) return;
+      document.body.style.cursor = "";
+      if (commit && d) setPrefs((p) => ({ ...p, order: moveSection(p.order, d.id, d.before) }));
+    };
+    const onUp = () => finish(true);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !started) return;
+      ev.stopPropagation();
+      finish(false);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("keydown", onKey, true);
+    stopDrag = () => finish(false);
+  }
 
   // Outside-click / Esc closes any open header popover.
   const actionsEl = createPopover(undefined, {
@@ -241,7 +326,7 @@ export function WatchlistDetail(props: Props) {
   // Fast path: reference info + live snapshot, in parallel — these populate the
   // header, price, company, range and key-stats almost immediately. (An empty
   // `short` is falsy, so the resource simply doesn't fetch.)
-  const [quote] = createResource<QuoteData, string>(full, async (sym) => {
+  const [quote, { refetch: refetchQuote }] = createResource<QuoteData, string>(full, async (sym) => {
     const [info, snap] = await Promise.allSettled([
       getTickerInfo(sym),
       getTickerSnapshot(sym, () => untrack(full) === sym),
@@ -257,13 +342,22 @@ export function WatchlistDetail(props: Props) {
   // Slow path: a separate resource for the 52w range / performance / avg volume
   // derived from daily candles (S3 flat files — cold-cache slow). Kept apart so
   // the rest of the panel never waits on it; these fields fill in when it lands.
-  const [yr] = createResource<YearRange | null, string>(full, async (sym) => {
+  const [yr, { refetch: refetchYear }] = createResource<YearRange | null, string>(full, async (sym) => {
     try {
       return computeYearRange(await getLastYearDailyBars(sym, () => untrack(full) === sym));
     } catch {
       return null;
     }
   });
+  // A shown imported series re-imported or synced: its new last bar (#437).
+  onCleanup(
+    onAppEvent("local-series-changed", ({ names }) => {
+      const sym = untrack(full);
+      if (!isLocalSymbol(sym) || !names.includes(sym.replace(/^LOCAL:/i, "").toUpperCase())) return;
+      void refetchQuote();
+      void refetchYear();
+    }),
+  );
 
   const i = () => quote()?.info ?? null;
   // Prices on the symbol's own tick grid, as the chart's "Default" precision (EURUSD 1.08646, a US stock 189.84);
@@ -322,9 +416,9 @@ export function WatchlistDetail(props: Props) {
 
   // Live clock tick (60s) so the session label flips at session boundaries
   // without a symbol change — the detail panel updates the label in place.
-  const [now, setNow] = createSignal(new Date());
+  const [now, setNow] = createSignal(new Date(serverNow()));
   onMount(() => {
-    const id = window.setInterval(() => setNow(new Date()), 60_000);
+    const id = window.setInterval(() => setNow(new Date(serverNow())), 60_000);
     onCleanup(() => window.clearInterval(id));
   });
 
@@ -364,6 +458,124 @@ export function WatchlistDetail(props: Props) {
     // "GMT+2" — strip the ":00" some platforms append.
     const tz = (parts.find((p) => p.type === "timeZoneName")?.value ?? "").replace(/:00$/, "");
     return translateWith("Last update at {0}", `${hh}:${mm} ${tz}`.trimEnd());
+  };
+
+  /** One section of the body (detail-sections.ts), nothing when hidden or empty. */
+  const sectionView = (id: SectionId): JSX.Element => {
+    switch (id) {
+      case "themes":
+        return <Show when={prefs().sections.themes}><DetailThemes ticker={short()} /></Show>;
+      case "moves":
+        return <Show when={prefs().sections.moves}><DetailMoves ticker={short()} onPickSymbol={props.onSymbolSelect} /></Show>;
+      case "keyStats":
+        return (
+          <Show when={prefs().sections.keyStats}>
+            <div class="watchlist-detail-section-heading">Key stats</div>
+            <div class="watchlist-detail-stat-row">
+              <span class="watchlist-detail-stat-label">Volume</span>
+              <span class="watchlist-detail-stat-value">{fmtCompact(s()?.dayVolume)}</span>
+            </div>
+            <div class="watchlist-detail-stat-row">
+              <span class="watchlist-detail-stat-label">Average Volume (30D)</span>
+              <span class="watchlist-detail-stat-value">{fmtCompact(y()?.avgVolume30d)}</span>
+            </div>
+            <div class="watchlist-detail-stat-row">
+              <span class="watchlist-detail-stat-label">Market capitalization</span>
+              <span class="watchlist-detail-stat-value">{fmtCompact(i()?.marketCap)}</span>
+            </div>
+          </Show>
+        );
+      case "plugin":
+        return (
+          <Show when={plugin()}>
+            {(p) => (
+              <>
+                <div class="watchlist-detail-section-heading" data-no-translate>{p().pluginName}</div>
+                <For each={p().fields}>
+                  {(f) => (
+                    <div class="watchlist-detail-stat-row" data-no-translate>
+                      <span class="watchlist-detail-stat-label">{f.name}</span>
+                      <span class="watchlist-detail-stat-value">{fieldText(f.value)}</span>
+                    </div>
+                  )}
+                </For>
+              </>
+            )}
+          </Show>
+        );
+      case "performance":
+        return (
+          <Show when={prefs().sections.performance}>
+            <div class="watchlist-detail-section-heading">Performance</div>
+            <div class="watchlist-detail-perf-grid">
+              <For each={PERIODS}>
+                {(period) => {
+                  const value = () => y()?.performance[period] ?? null;
+                  const cls = () => {
+                    const v = value();
+                    return v == null ? "" : v < 0 ? " down" : v > 0 ? " up" : "";
+                  };
+                  return (
+                    <div class="watchlist-detail-perf-cell">
+                      <span class={`watchlist-detail-perf-value${cls()}`}>
+                        {value() == null ? DASH : fmtSignedPercent(value())}
+                      </span>
+                      <span class="watchlist-detail-perf-period">{period}</span>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        );
+      case "profile":
+        return (
+          <Show when={prefs().sections.profile}>
+            <div class="watchlist-detail-section-heading">Profile</div>
+            <div class="watchlist-detail-stat-row">
+              <span class="watchlist-detail-stat-label">Website</span>
+              <Show
+                when={i()?.homepageUrl}
+                fallback={<span class="watchlist-detail-stat-value">{DASH}</span>}
+              >
+                <a
+                  class="watchlist-detail-stat-value watchlist-detail-link-strong"
+                  data-no-translate
+                  href={i()!.homepageUrl!}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {fmtDomain(i()!.homepageUrl)}
+                </a>
+              </Show>
+            </div>
+            <div class="watchlist-detail-stat-row">
+              <span class="watchlist-detail-stat-label">Employees (FY)</span>
+              <span class="watchlist-detail-stat-value">{fmtCompact(i()?.totalEmployees)}</span>
+            </div>
+            <div class="watchlist-detail-stat-row">
+              <span class="watchlist-detail-stat-label">FIGI</span>
+              <span class="watchlist-detail-stat-value watchlist-detail-mono">
+                {i()?.figi ?? DASH}
+                <Show when={i()?.figi}>
+                  <button
+                    type="button"
+                    class="watchlist-detail-copy"
+                    title="Copy FIGI"
+                    aria-label="Copy FIGI"
+                    onClick={() => void navigator.clipboard?.writeText(i()!.figi!).catch(() => {})}
+                  >
+                    {iconNode("glyph-copy-14", { "aria-hidden": "true" })}
+                  </button>
+                </Show>
+              </span>
+            </div>
+            <Show when={i()?.description}>
+              <p class="watchlist-detail-description" data-no-translate>{i()!.description}</p>
+            </Show>
+          </Show>
+        );
+    }
   };
 
   return (
@@ -408,9 +620,7 @@ export function WatchlistDetail(props: Props) {
             aria-label={props.collapsed ? "Expand details" : "Collapse details"}
             aria-expanded={!props.collapsed}
           >
-            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" style={{ transform: props.collapsed ? "rotate(-90deg)" : undefined }}>
-              <path fill="currentColor" d="M3 5.5 8 10.5 13 5.5z" />
-            </svg>
+            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" style={{ transform: props.collapsed ? "rotate(-90deg)" : undefined }} innerHTML={iconBody("glyph-caret-down-fill-12")} />
           </button>
         </Show>
         <Show
@@ -438,10 +648,7 @@ export function WatchlistDetail(props: Props) {
             aria-label="Add note"
             onClick={() => openNotes(true)}
           >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="22" height="22" aria-hidden="true">
-              <path fill="currentColor" d="M15 6H7.5C6.67 6 6 6.67 6 7.5v13c0 .83.67 1.5 1.5 1.5h13c.83 0 1.5-.67 1.5-1.5V16h1v4.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 5 20.5v-13A2.5 2.5 0 0 1 7.5 5H15v1Z" />
-              <path fill="currentColor" d="M22.41 5.7a2 2 0 0 0-2.82 0L11 14.3V18h3.7l8.6-8.59a2 2 0 0 0 0-2.82l-.89-.88Zm-2.12.71a1 1 0 0 1 1.42 0l.88.88a1 1 0 0 1 0 1.42l-.59.58L19.7 7l.6-.59Zm1 3.59-7 7H12v-2.3l7-7 2.3 2.3Z" />
-            </svg>
+            {iconNode("glyph-note-pencil-22", { "aria-hidden": "true" })}
           </button>
           <button
             type="button"
@@ -454,34 +661,29 @@ export function WatchlistDetail(props: Props) {
             aria-expanded={openPanel() === "settings"}
             onClick={() => togglePanel("settings")}
           >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="22" height="22" aria-hidden="true">
-              <path fill="currentColor" d="M7.5 13a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM5 14.5a2.5 2.5 0 1 1 5 0 2.5 2.5 0 0 1-5 0zm9.5-1.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM12 14.5a2.5 2.5 0 1 1 5 0 2.5 2.5 0 0 1-5 0zm9.5-1.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM19 14.5a2.5 2.5 0 1 1 5 0 2.5 2.5 0 0 1-5 0z" />
-            </svg>
+            {iconNode("glyph-more-22", { "aria-hidden": "true" })}
           </button>
 
           {/* Settings popover — choose which sections appear. */}
           <Show when={openPanel() === "settings"}>
             <div class="watchlist-detail-popover" role="menu">
               <div class="watchlist-detail-popover-title">Sections</div>
-              <label class="watchlist-detail-check">
-                <input type="checkbox" checked={prefs().sections.keyStats} onChange={() => toggleSection("keyStats")} />
-                <span>Key stats</span>
-              </label>
-              <label class="watchlist-detail-check">
-                <input type="checkbox" checked={prefs().sections.performance} onChange={() => toggleSection("performance")} />
-                <span>Performance</span>
-              </label>
-              <label class="watchlist-detail-check">
-                <input type="checkbox" checked={prefs().sections.profile} onChange={() => toggleSection("profile")} />
-                <span>Profile</span>
-              </label>
+              {/* In the panel's order. */}
+              <For each={prefs().order.filter((id): id is ToggledSection => id !== "plugin")}>
+                {(id) => (
+                  <label class="watchlist-detail-check">
+                    <input type="checkbox" checked={prefs().sections[id]} onChange={() => toggleSection(id)} />
+                    <span>{SECTION_LABELS[id]}</span>
+                  </label>
+                )}
+              </For>
             </div>
           </Show>
         </div>
       </header>
 
       <Show when={!props.collapsed}>
-      <div class="watchlist-detail-body">
+      <div class="watchlist-detail-body" ref={bodyEl}>
         {/* Company name · exchange — inline, dot-separated, with the MIC mapped
             to its common name (XNAS → NASDAQ): name link · dot · exchange
             span. */}
@@ -513,12 +715,7 @@ export function WatchlistDetail(props: Props) {
             <span class="watchlist-detail-exchange">{exchangeName(i()?.exchange)}</span>
           </Show>
         </div>
-        {/* Sector / industry — no screener to navigate to in this port, so they
-            render as greyed-out, non-interactive labels rather than dead links. */}
-        <div class="watchlist-detail-row watchlist-detail-tags">
-          <span class="watchlist-detail-link watchlist-detail-link--disabled" aria-disabled="true" title="Sector screener not available"><span data-no-translate>{toTitleCase(i()?.sector)}</span></span>
-          <span class="watchlist-detail-link watchlist-detail-link--disabled" aria-disabled="true" title="Industry screener not available"><span data-no-translate>{toTitleCase(i()?.industry)}</span></span>
-        </div>
+        <DetailClass sector={i()?.sector} industry={i()?.industry} />
 
         {/* Price line — big 28px price, then currency, ±change and ±change% all
             inline and left-packed at the price's baseline. (No realtime "R"
@@ -582,106 +779,37 @@ export function WatchlistDetail(props: Props) {
           <span class="watchlist-detail-range-high">{localNumber(price(y()?.high))}</span>
         </div>
 
-        <Show when={prefs().sections.keyStats}>
-          <div class="watchlist-detail-section-heading">Key stats</div>
-          <div class="watchlist-detail-stat-row">
-            <span class="watchlist-detail-stat-label">Volume</span>
-            <span class="watchlist-detail-stat-value">{fmtCompact(s()?.dayVolume)}</span>
-          </div>
-          <div class="watchlist-detail-stat-row">
-            <span class="watchlist-detail-stat-label">Average Volume (30D)</span>
-            <span class="watchlist-detail-stat-value">{fmtCompact(y()?.avgVolume30d)}</span>
-          </div>
-          <div class="watchlist-detail-stat-row">
-            <span class="watchlist-detail-stat-label">Market capitalization</span>
-            <span class="watchlist-detail-stat-value">{fmtCompact(i()?.marketCap)}</span>
-          </div>
-        </Show>
-
-        <Show when={plugin()}>
-          {(p) => (
-            <>
-              <div class="watchlist-detail-section-heading" data-no-translate>{p().pluginName}</div>
-              <For each={p().fields}>
-                {(f) => (
-                  <div class="watchlist-detail-stat-row" data-no-translate>
-                    <span class="watchlist-detail-stat-label">{f.name}</span>
-                    <span class="watchlist-detail-stat-value">{fieldText(f.value)}</span>
-                  </div>
-                )}
-              </For>
-            </>
-          )}
-        </Show>
-
-        <Show when={prefs().sections.performance}>
-          <div class="watchlist-detail-section-heading">Performance</div>
-          <div class="watchlist-detail-perf-grid">
-            <For each={PERIODS}>
-              {(period) => {
-                const value = () => y()?.performance[period] ?? null;
-                const cls = () => {
-                  const v = value();
-                  return v == null ? "" : v < 0 ? " down" : v > 0 ? " up" : "";
-                };
-                return (
-                  <div class="watchlist-detail-perf-cell">
-                    <span class={`watchlist-detail-perf-value${cls()}`}>
-                      {value() == null ? DASH : fmtSignedPercent(value())}
-                    </span>
-                    <span class="watchlist-detail-perf-period">{period}</span>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
-
-        <Show when={prefs().sections.profile}>
-          <div class="watchlist-detail-section-heading">Profile</div>
-          <div class="watchlist-detail-stat-row">
-            <span class="watchlist-detail-stat-label">Website</span>
-            <Show
-              when={i()?.homepageUrl}
-              fallback={<span class="watchlist-detail-stat-value">{DASH}</span>}
-            >
-              <a
-                class="watchlist-detail-stat-value watchlist-detail-link-strong"
-                data-no-translate
-                href={i()!.homepageUrl!}
-                target="_blank"
-                rel="noreferrer"
+        {/* The sections, in the user's order (detail-sections.ts); a section's heading drags it. */}
+        <div class="watchlist-detail-blocks" classList={{ "is-dragging": !!drag() }}>
+          <For each={[...SECTION_IDS]}>
+            {(id) => (
+              <div
+                class="watchlist-detail-block"
+                classList={{ "is-dragged": drag()?.id === id }}
+                data-section={id}
+                style={{ order: shownOrder().indexOf(id) }}
+                onPointerDown={(e) => onSectionPointerDown(e, id)}
               >
-                {fmtDomain(i()!.homepageUrl)}
-              </a>
-            </Show>
-          </div>
-          <div class="watchlist-detail-stat-row">
-            <span class="watchlist-detail-stat-label">Employees (FY)</span>
-            <span class="watchlist-detail-stat-value">{fmtCompact(i()?.totalEmployees)}</span>
-          </div>
-          <div class="watchlist-detail-stat-row">
-            <span class="watchlist-detail-stat-label">FIGI</span>
-            <span class="watchlist-detail-stat-value watchlist-detail-mono">
-              {i()?.figi ?? DASH}
-              <Show when={i()?.figi}>
-                <button
-                  type="button"
-                  class="watchlist-detail-copy"
-                  title="Copy FIGI"
-                  aria-label="Copy FIGI"
-                  onClick={() => void navigator.clipboard?.writeText(i()!.figi!).catch(() => {})}
-                >
-                  <svg viewBox="0 0 18 18" width="14" height="14" aria-hidden="true">
-                    <path fill="currentColor" d="M6 3.5C6 2.67 6.67 2 7.5 2H13c.83 0 1.5.67 1.5 1.5V11c0 .83-.67 1.5-1.5 1.5h-1V14c0 .83-.67 1.5-1.5 1.5H5c-.83 0-1.5-.67-1.5-1.5V6.5C3.5 5.67 4.17 5 5 5h1V3.5ZM7 5h3.5c.83 0 1.5.67 1.5 1.5v5h1a.5.5 0 0 0 .5-.5V3.5a.5.5 0 0 0-.5-.5H7.5a.5.5 0 0 0-.5.5V5Zm-2 1.5V14a.5.5 0 0 0 .5.5h5.5a.5.5 0 0 0 .5-.5V6.5a.5.5 0 0 0-.5-.5H5.5a.5.5 0 0 0-.5.5Z" />
-                  </svg>
-                </button>
-              </Show>
-            </span>
-          </div>
-          <Show when={i()?.description}>
-            <p class="watchlist-detail-description" data-no-translate>{i()!.description}</p>
+                {sectionView(id)}
+              </div>
+            )}
+          </For>
+          <Show when={drag()}>
+            {(d) => (
+              <div
+                class="watchlist-detail-block-placeholder"
+                style={{ order: shownOrder().indexOf(d().id), height: `${d().height}px` }}
+                aria-hidden="true"
+              />
+            )}
           </Show>
+        </div>
+        <Show when={drag()}>
+          {(d) => (
+            <div class="watchlist-detail-block-ghost" style={{ left: `${d().x + 12}px`, top: `${d().y - 12}px` }} aria-hidden="true">
+              {d().label}
+            </div>
+          )}
         </Show>
         </Show>
       </div>

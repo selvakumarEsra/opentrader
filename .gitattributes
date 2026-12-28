@@ -1,0 +1,2 @@
+# Text files are checked out with LF on every OS: tests read sources and workflows as text (Windows CI).
+* text=auto eol=lf

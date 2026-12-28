@@ -32,7 +32,7 @@ export type OpenAlertDialogDetail = {
 };
 
 /** Payload of "chart-add-to-layout": the source and where it sits on its
- *  chart (study / compared-symbol menu "Add this … to entire layout"). */
+ *  chart (study / compared-symbol menu "Add this … to every chart of the layout"). */
 export type AddToLayoutDetail = {
   source: ClipboardSource;
   place: { main: boolean; paneIndex?: number; asCompare?: boolean };
@@ -49,6 +49,8 @@ export interface AppEvents {
   "chart-reload-data": undefined;
   /** The dividend adjustment flag changed (bottom bar ADJ button). */
   "adjusted-changed": undefined;
+  /** Imported series were stored, replaced or removed (their names, upper-case), here or in another window. */
+  "local-series-changed": { names: string[] };
 
   // ── Shell requests from a chart or a panel ───────────────────────────
   "chart-open-settings": { tab?: string } | undefined;
@@ -66,10 +68,10 @@ export interface AppEvents {
   "chart-open-indicators": { parent?: ChildStudyParent } | undefined;
   /** Main series / compared symbol menu "Symbol info…": the dialog on that symbol. */
   "chart-open-symbol-info": { symbol: string };
-  /** Study / compared-symbol menu "Add this … to entire layout" (the
+  /** Study / compared-symbol menu "Add this … to every chart of the layout" (the
    *  focused chart's source to every other chart of the layout). */
   "chart-add-to-layout": AddToLayoutDetail;
-  /** Chart menu "Apply these indicators to entire layout". */
+  /** Chart menu "Use these indicators on every chart of the layout". */
   "chart-apply-studies-to-layout": undefined;
   /** Chart menu "Paste" / Ctrl+V of a copied study or compared symbol. */
   "chart-paste-source": undefined;
@@ -107,10 +109,14 @@ export interface AppEvents {
 
   // ── Sync between the charts of a layout, and linked tabs ─────────────
   "chart-sync-crosshair": { time: number | null; price?: number | null; sourceId: number; relayed?: boolean };
-  "chart-sync-range": { from: number; to: number; sourceId: number };
+  /** `future`: share of the driving pane's width after its newest bar (0 = none). */
+  "chart-sync-range": { from: number; to: number; future?: number; sourceId: number };
   "chart-sync-time": { time: number; sourceId: number };
-  "chart-link-range": { from: number; to: number };
+  "chart-link-range": { from: number; to: number; future?: number };
   "chart-link-time": { time: number };
+
+  /** A tab took a newer save of its layout, made elsewhere: its charts are not the ones its undo steps were made on. */
+  "layout-taken": { tabId: string };
 
   // ── Studies and the Object tree ──────────────────────────────────────
   "strategy-report-updated": { chartId: string; key: string };

@@ -4,16 +4,17 @@ use super::{get_bytes, get_json, get_raw, seg, DayMemo, TICKER_MEMO_CAP};
 use crate::screener::progress::{read_body, Download};
 use crate::data::gateway::{ApiError, ErrorCode, BASE, MARKET};
 use anyhow::{anyhow, Context, Result};
-use chrono::{NaiveDate, Utc};
+use chrono::NaiveDate;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 // ── Ticker details (`tickers/<T>`) ───────────────────────────────────────
 
 /// Company reference info for the WatchlistDetail panel. All optional —
 /// the frontend renders an em-dash for any missing field.
-#[derive(Serialize, specta::Type)]
+#[derive(Serialize, specta::Type, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TickerInfo {
     pub ticker: String,
@@ -37,6 +38,22 @@ pub struct TickerInfo {
     /// so the webview can use it as an <img src> without ever seeing the
     /// gateway token — the backend attaches the token when it serves the bytes.
     pub icon_url: Option<String>,
+    /// Shares outstanding of the share class (scripts' `syminfo.shares_outstanding_total`).
+    pub shares_outstanding: Option<f64>,
+    /// What a data plugin says of its instrument for scripts' `syminfo.*` (Plugin API 10): the root of a future
+    /// ("NIFTY"), its ISIN, base currency ("EUR" of EURUSD), the two-letter code of the country it trades in, the
+    /// contract a continuous future stands for, its last trading day (`YYYY-MM-DD`) and the unit of its volume
+    /// ("base", "quote", "tick", "n/a").
+    pub root: Option<String>,
+    pub isin: Option<String>,
+    pub base_currency: Option<String>,
+    pub country: Option<String>,
+    pub current_contract: Option<String>,
+    pub expiration: Option<String>,
+    pub volume_type: Option<String>,
+    /// Last session (`YYYY-MM-DD`) of a closed listing of a symbol
+    /// ("DRAM~20170623", data/listings.rs); none for a listed symbol.
+    pub closed: Option<String>,
 }
 
 /// A `tickers/<T>` answer. Missing values are `null`.
@@ -69,6 +86,8 @@ struct DetailsAnswer {
     #[serde(default)]
     figi: Option<String>,
     #[serde(default)]
+    shares_outstanding: Option<f64>,
+    #[serde(default)]
     list_date: Option<String>,
     /// `<gateway>/market/v1/logos/<T>`, or null.
     #[serde(default)]
@@ -87,7 +106,7 @@ pub(super) static LISTING_DATES: DayMemo<String, Option<NaiveDate>> = DayMemo::n
 /// `None` when unknown (also for a ticker the reference data does not
 /// know); the error of a failed lookup (not memoised then).
 pub async fn listing_date(ticker: &str) -> Result<Option<NaiveDate>, ApiError> {
-    let today = Utc::now().date_naive();
+    let today = crate::clock::utc().date_naive();
     if let Some(date) = LISTING_DATES.get(ticker, |as_of| *as_of == today) {
         return Ok(*date);
     }
@@ -123,7 +142,7 @@ pub(super) static TICKER_CHANGES: DayMemo<String, Vec<(NaiveDate, String)>> = Da
 /// reference data has no history for it (`NOT_FOUND`); the error of a failed
 /// lookup (not memoised then).
 pub async fn ticker_changes(ticker: &str) -> Result<Arc<Vec<(NaiveDate, String)>>, ApiError> {
-    let today = Utc::now().date_naive();
+    let today = crate::clock::utc().date_naive();
     if let Some(changes) = TICKER_CHANGES.get(ticker, |as_of| *as_of == today) {
         return Ok(changes);
     }
@@ -160,7 +179,7 @@ pub async fn ticker_changes(ticker: &str) -> Result<Arc<Vec<(NaiveDate, String)>
 /// ETFs, ETVs and closed-end funds are funds; ADRs are depositary
 /// receipts. Units are left out: the reference names a SPAC unit a fund and a
 /// partnership unit a stock.
-fn script_symbol_type(kind: &str) -> Option<&'static str> {
+pub fn script_symbol_type(kind: &str) -> Option<&'static str> {
     match kind {
         "stock" | "preferred" => Some("stock"),
         "etf" | "etv" | "fund" => Some("fund"),
@@ -187,6 +206,8 @@ pub async fn fetch_ticker_info(ticker: &str) -> Result<TickerInfo> {
         symbol_type: r.kind.as_deref().and_then(script_symbol_type).map(str::to_string),
         security_type: r.kind.clone(),
         icon_url: r.logo.map(|u| icon_proxy_url(&u)),
+        shares_outstanding: r.shares_outstanding,
+        ..Default::default()
     })
 }
 
@@ -220,23 +241,31 @@ fn icon_proxy_url(bare_url: &str) -> String {
 /// Serve a ticker logo for the `ticker-icon` scheme handler. `encoded` is the
 /// percent-encoded bare URL taken from the request path; we decode it, ask the
 /// gateway with the token, and return the raw bytes plus the content-type.
-/// Restricted to the gateway's market API (logo URLs point there) so the
-/// handler can't be coerced into an open proxy that attaches the token to an
-/// arbitrary origin.
+/// Restricted to the logo addresses of the gateway's market API (see
+/// [`is_logo_path`]) so the handler can't be coerced into an open proxy that
+/// attaches the token to an arbitrary origin or to another route.
 pub async fn fetch_icon(encoded: &str) -> Result<(Vec<u8>, String)> {
     let bare = percent_decode_str(encoded)
         .decode_utf8()
         .context("ticker-icon: path is not valid percent-encoded UTF-8")?;
     // With the trailing slash, so a look-alike host (`<gw>.evil.com`) fails.
-    let Some(path) = bare.strip_prefix(&format!("{MARKET}/")) else {
-        return Err(anyhow!("ticker-icon: refusing a URL outside the gateway ({BASE})"));
+    let Some(path) = bare.strip_prefix(&format!("{MARKET}/")).filter(|p| is_logo_path(p)) else {
+        return Err(anyhow!("ticker-icon: refusing a URL that is not a logo of the gateway ({BASE})"));
     };
     Ok(get_bytes("ticker logo", path).await?)
 }
 
+/// `logos/<T>`, the only form the gateway writes (`DetailsAnswer::logo`): one segment that starts with a letter or a
+/// digit, then letters, digits, `.` and `-` (`BRK.B`, `BCpC`), as the gateway checks a ticker.
+fn is_logo_path(path: &str) -> bool {
+    path.strip_prefix("logos/").is_some_and(|t| {
+        t.starts_with(|c: char| c.is_ascii_alphanumeric()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    })
+}
+
 // ── Ticker list (`tickers`, paginated) ───────────────────────────────────
 
-/// One active US stock-market ticker from the reference list.
+/// One active US ticker from the reference list (exchange listings and the OTC market).
 #[derive(Deserialize, Serialize, Clone)]
 pub struct RefTicker {
     pub ticker: String,
@@ -246,11 +275,47 @@ pub struct RefTicker {
     /// right, unit, index, bond, structured, other.
     #[serde(default, rename = "type", deserialize_with = "null_as_empty")]
     pub kind: String,
-    /// Primary exchange (MIC).
+    /// Listing exchange as the reference names it (NASDAQ, NYSE, AMEX, CBOE, OTC), from the primary exchange's MIC
+    /// (`exchange_code`).
     #[serde(default, deserialize_with = "null_as_empty")]
     pub exchange: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub currency: String,
+    /// "stocks" (exchange listings) or "otc".
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub market: String,
+    /// An OTC listing that is its company's primary one (the gateway's rule); None for an exchange listing.
+    #[serde(default)]
+    pub primary: Option<bool>,
+}
+
+impl RefTicker {
+    /// "secondary" for an OTC listing that is not its company's primary one (the screener's "Primary listing" leaves
+    /// it out, as the reference does), else "primary". Exchange listings are told apart by their type instead.
+    pub fn listing(&self) -> &'static str {
+        if self.market == "otc" && self.primary != Some(true) {
+            "secondary"
+        } else {
+            "primary"
+        }
+    }
+}
+
+/// The listing exchange as the reference's screener names it (measured 26/11/2026: NASDAQ, NYSE, AMEX for NYSE Arca
+/// and NYSE American, CBOE for Cboe BZX, OTC for the OTC market), from the primary exchange's MIC.
+fn exchange_code(mic: &str, market: &str) -> String {
+    if market == "otc" {
+        return "OTC".into();
+    }
+    match mic {
+        "XNAS" | "XNGS" | "XNCM" | "XNMS" => "NASDAQ",
+        "XNYS" => "NYSE",
+        "ARCX" | "XASE" => "AMEX",
+        "BATS" | "BATY" | "EDGX" | "EDGA" => "CBOE",
+        "IEXG" => "IEX",
+        other => other,
+    }
+    .into()
 }
 
 /// A missing text of the list reads empty (the screener shows no value).
@@ -267,29 +332,47 @@ struct TickerPage {
     next: Option<String>,
 }
 
-/// Every active ticker of the US stocks market (~13 pages of 1000): the first
-/// page, then `cursor=<next>` alone until `next` is null.
+/// Every active ticker of the US exchange listings and of the OTC market (~13 and ~18 pages of 1000): for each, the
+/// first page, then `cursor=<next>` alone until `next` is null.
 pub async fn fetch_reference_tickers() -> Result<Vec<RefTicker>> {
     fetch_reference_tickers_counted(None).await
 }
 
 /// The same, counting the bytes of its pages on `d` (the number of pages is not known before the last).
 pub async fn fetch_reference_tickers_counted(d: Option<&Download>) -> Result<Vec<RefTicker>> {
-    let mut query = vec![("limit", "1000".to_string())];
     let mut out = Vec::new();
-    for _page in 0..40 {
-        let body = read_body(get_raw("ticker list", "tickers", &query).await?, d, "ticker list").await?;
-        let page: TickerPage = serde_json::from_slice(&body).context("ticker list: unreadable answer")?;
-        out.extend(page.tickers.into_iter().filter(|r| !r.ticker.is_empty()).map(|mut r| {
-            r.currency = r.currency.to_uppercase();
-            r
-        }));
-        match page.next {
-            Some(next) if !next.is_empty() => query = vec![("cursor", next)],
-            _ => return Ok(out),
+    for market in ["stocks", "otc"] {
+        let mut query = vec![("limit", "1000".to_string()), ("market", market.to_string())];
+        let mut done = false;
+        for _page in 0..40 {
+            let body = read_body(get_raw("ticker list", "tickers", &query).await?, d, "ticker list").await?;
+            let page: TickerPage = serde_json::from_slice(&body).context("ticker list: unreadable answer")?;
+            out.extend(page.tickers.into_iter().filter(|r| !r.ticker.is_empty()).map(shape_ref));
+            if market == "otc" {
+                // A few tickers are in both lists (CFR, ET, SUN on 26/11/2026): the exchange listing is the one.
+                let mut seen = HashSet::new();
+                out.retain(|r| seen.insert(r.ticker.clone()));
+            }
+            match page.next {
+                Some(next) if !next.is_empty() => query = vec![("cursor", next)],
+                _ => {
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if !done {
+            return Err(anyhow!("ticker list: too many pages"));
         }
     }
-    Err(anyhow!("ticker list: too many pages"))
+    Ok(out)
+}
+
+/// A list row as the screener shows it: currency in capitals, the exchange as the reference names it.
+fn shape_ref(mut r: RefTicker) -> RefTicker {
+    r.currency = r.currency.to_uppercase();
+    r.exchange = exchange_code(&r.exchange, &r.market);
+    r
 }
 
 #[cfg(test)]
@@ -317,11 +400,37 @@ mod tests {
         assert!(page.next.is_none());
     }
 
+    #[test]
+    fn list_rows_take_the_reference_exchange_names_and_listing() {
+        let page: TickerPage = serde_json::from_str(
+            r#"{"tickers":[
+                {"ticker":"SPY","type":"etf","exchange":"ARCX","currency":"usd","market":"stocks","primary":null},
+                {"ticker":"AABB","type":"stock","exchange":"OTC Link","currency":"usd","market":"otc","primary":true},
+                {"ticker":"NSRGF","type":"stock","exchange":"OTC Link","currency":"usd","market":"otc","primary":false},
+                {"ticker":"AAPL","type":"stock","exchange":"XNAS","currency":"usd","market":"stocks"}],"next":null}"#,
+        )
+        .unwrap();
+        let rows: Vec<RefTicker> = page.tickers.into_iter().map(shape_ref).collect();
+        let got: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r.ticker.as_str(), r.exchange.as_str(), r.listing())).collect();
+        assert_eq!(got, [("SPY", "AMEX", "primary"), ("AABB", "OTC", "primary"), ("NSRGF", "OTC", "secondary"), ("AAPL", "NASDAQ", "primary")]);
+        assert_eq!(rows[0].currency, "USD");
+    }
+
     #[tokio::test]
     async fn icon_urls_outside_the_market_api_are_refused() {
         let enc = |u: &str| utf8_percent_encode(u, NON_ALPHANUMERIC).to_string();
         assert!(fetch_icon(&enc("https://example.com/logo.png")).await.is_err());
         assert!(fetch_icon(&enc(&format!("{BASE}.evil.com/market/v1/logos/AAPL"))).await.is_err());
         assert!(fetch_icon(&enc(&format!("{BASE}/history/v1/daily/AAPL"))).await.is_err());
+    }
+
+    #[test]
+    fn only_a_logo_address_is_served() {
+        for t in ["AAPL", "BRK.B", "BCpC", "BF-B", "T", "ABC.WS", "0700.HK"] {
+            assert!(is_logo_path(&format!("logos/{t}")), "{t}");
+        }
+        for p in ["", "logos", "logos/", "logos/..", "logos/.", "logos/AAPL/..", "logos/../bars/AAPL", "logos/%2e%2e", "logos/AAPL?kind=logo", "logos/AAPL#x", "logos/A\\B", "bars/AAPL", "../../history/v1/daily/AAPL"] {
+            assert!(!is_logo_path(p), "{p}");
+        }
     }
 }

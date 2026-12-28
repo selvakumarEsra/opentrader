@@ -3,6 +3,7 @@
  * the Alt + S actions and the "Download chart data" source.
  */
 import { track } from "../../../data/analytics";
+import { priceAxisWidth, paneSizeOf } from "../axis-width";
 import { onCleanup, onMount } from "solid-js";
 import { readFontFamily } from "../chart-tokens";
 import { type PriceSource } from "../../header/chart-settings";
@@ -105,7 +106,7 @@ export function createSnapshot(cx: ChartCx): SnapshotApi {
       add(cx.mainPane(), legendLine(title, [...item.querySelectorAll(".ot-legend-values > *")].map(valueOf)));
     }
     // Studies and compared symbols: the shown ones, values without titles.
-    for (const row of cx.paneRoot.querySelectorAll<HTMLElement>(".ot-ind-legend-row")) {
+    for (const row of cx.paneRoot.querySelectorAll<HTMLElement>(".ot-ind-legend-row[data-entity-id]")) {
       if (row.classList.contains("is-hidden")) continue;
       const pane = indLegend().find((r) => r.id === row.dataset.entityId)?.pane ?? cx.mainPane();
       const title = row.querySelector(".ot-ind-legend-title")?.textContent?.trim() ?? "";
@@ -113,7 +114,7 @@ export function createSnapshot(cx: ChartCx): SnapshotApi {
     }
     return cx.paneBoxes().map((b) => ({
       left: leftW,
-      width: cx.chart!.paneSize(b.index).width,
+      width: paneSizeOf(cx.chart!, b.index).width,
       top: b.top,
       height: b.height,
       lines: lines.get(b.index) ?? [],
@@ -133,7 +134,7 @@ export function createSnapshot(cx: ChartCx): SnapshotApi {
     }
     if (order.length === 0) return;
     const frames = cx.drawingPanes();
-    const plotW = cx.chart.paneSize(0).width;
+    const plotW = paneSizeOf(cx.chart, 0).width;
     const boxes = cx.paneBoxes();
     const allH = boxes.length ? boxes[boxes.length - 1].top + boxes[boxes.length - 1].height : 0;
     const draw = (c: CanvasRenderingContext2D, onAsyncLoad?: () => void) => {
@@ -169,8 +170,8 @@ export function createSnapshot(cx: ChartCx): SnapshotApi {
     // At the top of the series' price axis.
     const side = cx.mainSide();
     const left = side === "left";
-    const w = cx.chart.priceScale(side).width();
-    const x = left ? 0 : leftW + cx.chart.paneSize(0).width;
+    const w = priceAxisWidth(cx.chart, side);
+    const x = left ? 0 : leftW + paneSizeOf(cx.chart, 0).width;
     const top = cx.paneBoxes().find((b) => b.index === cx.mainPane())?.top ?? 0;
     const css = getComputedStyle(cx.paneRoot);
     ctx.save();
@@ -178,11 +179,11 @@ export function createSnapshot(cx: ChartCx): SnapshotApi {
     ctx.beginPath();
     ctx.roundRect(x + 4, top + 4, Math.ceil(w / 2) * 2 - 8, 26, 4);
     ctx.fillStyle = t.bg;
-    ctx.strokeStyle = css.getPropertyValue("--color-divider").trim() || "#4A4A4A";
+    ctx.strokeStyle = css.getPropertyValue("--ot-line-rule").trim() || "#4A4A4A";
     ctx.lineWidth = 1;
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = css.getPropertyValue("--color-text-primary").trim() || "#DBDBDB";
+    ctx.fillStyle = css.getPropertyValue("--ot-text").trim() || "#DBDBDB";
     ctx.font = `${t.scaleFontSize}px ${readFontFamily()}`;
     ctx.textBaseline = "middle";
     ctx.fillText(cx.currency(), x + 13, top + 17);
@@ -191,8 +192,7 @@ export function createSnapshot(cx: ChartCx): SnapshotApi {
   async function snapshotPicture(): Promise<ChartSnapshot | null> {
     if (!cx.chart) return null;
     const dpr = window.devicePixelRatio || 1;
-    let leftW = 0;
-    try { leftW = cx.chart.options().leftPriceScale.visible ? cx.chart.priceScale("left").width() : 0; } catch { /* not laid out yet */ }
+    const leftW = priceAxisWidth(cx.chart, "left");
     // The image shows the latest bar's values, whatever the crosshair.
     refreshLegend();
     refreshIndicatorLegend();

@@ -6,6 +6,7 @@
  * the time-sync click.
  */
 import { onCleanup } from "solid-js";
+import { priceAxisWidth } from "../axis-width";
 import { PriceScaleMode, type ISeriesApi, type SeriesType, type MouseEventParams, type Time } from "lightweight-charts";
 import { crosshairLockTime } from "../crosshair-lock";
 import { NEWS_LOLLIPOP_ID } from "../news-lollipop";
@@ -14,6 +15,7 @@ import { HISTORY_END_ID } from "../history-end-marker";
 import { layoutSync } from "../layout-sync";
 import { activeLink, crossWindowCrosshairOn, postLinkTime } from "../../../data/tab-link-bus";
 import { WheelHelper } from "../wheel-helper";
+import { settings as appSettings } from "../../header/app-settings/store";
 import { cursorForMode } from "../../drawings/cursors";
 import { MEASURE_START_EVENT } from "../../drawings/overlay/region-tools";
 import { roundedPrice } from "./helpers";
@@ -44,6 +46,8 @@ export function createPointer(cx: ChartCx): PointerApi {
     // stays put; horizontal (and Shift + vertical, swapped by the helper) →
     // scrollChart(-80 x deltaX) px. The library's own wheel scroll is replaced,
     // so the event stops here. Capture phase: we run before the canvas listener.
+    // Settings > General > Mouse wheel multiplies the scroll distance and
+    // raises the zoom step to its zoom speed.
     const wheel = new WheelHelper();
     const axisWheel = new WheelHelper();
     const onWheel = (e: WheelEvent) => {
@@ -62,7 +66,7 @@ export function createPointer(cx: ChartCx): PointerApi {
       if (w.deltaX !== 0) {
         // Scroll by -80 · deltaX: the content moves that many pixels
         // (positive = to the right, i.e. toward older bars).
-        const px = -80 * w.deltaX;
+        const px = -80 * w.deltaX * appSettings.wheelScrollSpeed;
         const shift = px / (ts.width() / span);
         ts.setVisibleLogicalRange({ from: range.from - shift, to: range.to - shift });
         range = ts.getVisibleLogicalRange() ?? range;
@@ -72,7 +76,7 @@ export function createPointer(cx: ChartCx): PointerApi {
       const t = Math.sign(zoom) * Math.min(1, Math.abs(zoom));
       props.onWheelZoom?.(e.ctrlKey || e.metaKey);
       // Wheel up (t > 0) → zoom in (smaller span); down → zoom out.
-      const newSpan = Math.max(5, span / (1 + t / 10));
+      const newSpan = Math.max(5, span / Math.pow(1 + t / 10, appSettings.wheelZoomSpeed));
       if (e.ctrlKey || e.metaKey) {
         // Focused zoom: the logical index under the cursor keeps its screen
         // position. x clamped to [1, width - 2].
@@ -107,7 +111,7 @@ export function createPointer(cx: ChartCx): PointerApi {
       // The axis under the pointer (both sides can show: the series in a
       // study pane it shares has the other side).
       const leftW = cx.leftAxisWidth();
-      const rightW = cx.chart.priceScale("right").width();
+      const rightW = priceAxisWidth(cx.chart, "right");
       const side = leftW > 0 && x < leftW ? "left" : rightW > 0 && x >= r.width - rightW ? "right" : null;
       if (!side) return false;
       const box = cx.paneBoxes().find((b) => e.clientY - r.top >= b.top && e.clientY - r.top < b.top + b.height);
@@ -381,7 +385,7 @@ export function createPointer(cx: ChartCx): PointerApi {
       const inPricePane = ((param as { paneIndex?: number }).paneIndex ?? 0) === cx.mainPane();
       cx.crosshairAt =
         param.point && barTime != null && inPricePane
-          ? { time: barTime as number, y: param.point.y }
+          ? { time: barTime as number, y: param.point.y, x: param.point.x }
           : null;
       // Locked cursor line: the legend shows the locked bar.
       const locked = crosshairLockTime();
@@ -547,7 +551,7 @@ export function createPointer(cx: ChartCx): PointerApi {
       if ((e.target as Element | null)?.closest?.("[data-drawing-id]")) return;
       const ts = cx.chart.timeScale();
       const rect = cx.host.getBoundingClientRect();
-      const x = e.clientX - rect.left - cx.chart.priceScale("left").width();
+      const x = e.clientX - rect.left - priceAxisWidth(cx.chart, "left");
       const y = e.clientY - rect.top;
       if (x < 0 || x >= ts.width() || y >= rect.height - ts.height()) return;
       let time = ts.coordinateToTime(x) as number | null;

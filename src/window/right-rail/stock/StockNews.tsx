@@ -7,6 +7,7 @@ import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getLatestNews, type NewsItem } from "../../../data/datafeed";
 import { formatAgo } from "../../chart/news-lollipop";
+import { serverNow } from "../../../data/server-clock";
 
 export const NEWS_COUNT = 10;
 export const NEWS_EVERY_MS = 5 * 60_000;
@@ -35,7 +36,7 @@ export function StockNews(props: { symbol: string }) {
         let alive = true;
         const load = () =>
           getLatestNews(sym, NEWS_COUNT)
-            .then((list) => alive && setNews(recentNews(list, Date.now())))
+            .then((list) => alive && setNews(recentNews(list, serverNow())))
             .catch(() => {});
         load();
         const timer = setInterval(load, NEWS_EVERY_MS);
@@ -59,7 +60,7 @@ export function StockNews(props: { symbol: string }) {
               <button type="button" class="stock-news-title" title={n.title} onClick={() => go(n)} disabled={!n.url}>
                 {n.title}
               </button>
-              <span class="stock-news-age">{n.published != null ? formatAgo(n.published, Date.now()) : ""}</span>
+              <span class="stock-news-age">{n.published != null ? formatAgo(n.published, serverNow()) : ""}</span>
               <Show when={i() === 0 && news().length > 1}>
                 <button type="button" class="stock-news-more" aria-expanded={open()} aria-label={open() ? "Show the newest headline only" : "Show more headlines"} onClick={() => setOpen((o) => !o)}>
                   {open() ? "︿" : "﹀"}

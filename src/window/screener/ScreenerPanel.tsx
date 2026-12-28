@@ -41,8 +41,8 @@ import { trackScreener } from "../../data/screener-telemetry";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Icon } from "../../components/Icon";
 import type { Clause, FieldInfo, ScreenerProgress } from "../../bindings";
-import { POLL_MS, onScreenerUpdate, pluginMarketStatus, screenerClose, screenerFields, screenerOpen, screenerProgress, screenerScan } from "../../data/screener-api";
-import { activeMarket, formatDateTime, missingMarketNotice, pluginMarkets } from "./plugin-markets";
+import { POLL_MS, onScreenerUpdate, pluginMarketStatus, screenerClose, screenerFields, screenerOpen, screenerProgress, screenerScan, screenerVisible } from "../../data/screener-api";
+import { HUB_INDIA, activeMarket, formatDateTime, missingMarketNotice, pluginMarkets } from "./plugin-markets";
 import { nameOpensCompany, openCompanyPage } from "../../data/company-page";
 import type { PluginMarketStatus } from "../../bindings";
 
@@ -56,7 +56,7 @@ import {
   sameColumn,
   type ColumnRef,
 } from "../../data/screener-catalog";
-import { activeColumns, isActive, planScreen, universeClause, type Plan } from "../../data/screener-query";
+import { activeColumns, isActive, planScreen, universeClauses, type Plan } from "../../data/screener-query";
 import { leaveScreen } from "./leave-screen";
 import { OVERLAY_MIN_WIDTH, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, screenerPanel, screenerStore, type ScreenerPlacement } from "../../data/screener-store";
 import { isTauri } from "../shell/window-bridge";
@@ -253,8 +253,8 @@ export function ScreenerPanel(props: Props) {
     const own = !mk;
     const held = has("blbr.count");
     if (!held && !own) return setTrendCount({ with: 0, of: 0 });
-    const universe = universeClause({ ...screen(), market: mk ?? undefined });
-    const count = (extra: Clause[]) => screenerScan({ columns: [], filter: [universe, ...extra], sort: null, range: [0, 0], tickers: null }, mk).then((r) => r.totalCount);
+    const universe = universeClauses({ ...screen(), market: mk ?? undefined }, has);
+    const count = (extra: Clause[]) => screenerScan({ columns: [], filter: [...universe, ...extra], sort: null, range: [0, 0], tickers: null }, mk).then((r) => r.totalCount);
     const withTrend = count([{ left: "blbr.count", operation: "egreater", right: 1 }]).catch(() => 0);
     void Promise.all([withTrend, count([])]).then(
       ([w, of]) => mk === market() && setTrendCount({ with: w, of }),
@@ -327,7 +327,8 @@ export function ScreenerPanel(props: Props) {
         let stateAsof = st.stateAsof;
         // The first scan ran on an empty table when the backend had no complete one yet (no table, or one still
         // waiting on the ticker list or the daily state): that one is shown at once, whatever the auto-refresh setting.
-        let loaded = st.updatedMs !== null && st.complete;
+        // A complete table can hold no trade time (a market holiday before the open): it is loaded all the same.
+        let loaded = st.complete;
         setBackendLoaded(loaded);
         if (mk) void pluginMarketStatus(mk).then((p) => !disposed && setPluginStatus(p));
         unlisten = await onScreenerUpdate((u) => {
@@ -362,6 +363,15 @@ export function ScreenerPanel(props: Props) {
       void screenerClose(owner, mk).catch(() => {});
     });
   }));
+  // The hub's India market keeps the prices of the rows on screen live (specs/india-hub-market.md REQ-INHUB-012):
+  // the backend is told which rows those are, a moment after scrolling settles.
+  createEffect(() => {
+    const mk = market();
+    if (mk !== HUB_INDIA) return;
+    const tickers = ctl.visibleTickers();
+    const timer = window.setTimeout(() => void screenerVisible(owner, mk, tickers).catch(() => {}), 300);
+    onCleanup(() => window.clearTimeout(timer));
+  });
   onMount(() => {
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     onCleanup(() => window.clearInterval(tick));

@@ -5,7 +5,7 @@
  */
 import { createScriptRun, type ChartContext, type ScriptRun } from "oakscriptjs/script";
 import type { KeptRuns, LiveReply, LiveRequest } from "../../backtester/live-runs";
-import { scriptBars, withChartTimes } from "../../backtester/oakscript";
+import { drawnResult, scriptBars, withChartTimes } from "../../backtester/oakscript";
 import { chartTimesCopy } from "../../backtester/chart-times-copy";
 import type { Bar } from "../../backtester/types";
 import { seedSymbol } from "../../data/symbol-name";
@@ -41,6 +41,7 @@ export type LiveScript = {
   symbols: OakSymbolData | undefined;
   barsOf: NonNullable<ChartContext["bars"]>;
   infoOf: NonNullable<ChartContext["symbolInfo"]>;
+  eventsOf: NonNullable<ChartContext["events"]>;
   /** The bars as the script reads them (daily bars at the session open) of the last update, null when not restamped. */
   seen: Bar[] | null;
   /** The copies on the chart's times of the plots' points sent before (withChartTimes). */
@@ -82,6 +83,7 @@ function newLiveScript(entry: Compiled, inputs: Record<string, unknown>, inputsK
     symbols: undefined,
     barsOf: (s, tf) => live.symbols?.bars[`${s}|${tf}`],
     infoOf: (s) => live.symbols?.info[s],
+    eventsOf: (s) => live.symbols?.events?.[s],
     seen: null,
     chartTimes: new WeakMap(),
   };
@@ -106,7 +108,7 @@ export function updateLiveScript(kept: KeptRuns<LiveScript>, entry: Compiled, re
   const live = same ? prev.run : newLiveScript(entry, inputs, inputsKey);
   live.sources = req.sources;
   live.symbols = req.symbols;
-  const chart: ChartContext = req.symbols ? { ...req.chart, bars: live.barsOf, symbolInfo: live.infoOf, seedSymbol } : { ...req.chart, seedSymbol };
+  const chart: ChartContext = req.symbols ? { ...req.chart, bars: live.barsOf, symbolInfo: live.infoOf, events: live.eventsOf, seedSymbol } : { ...req.chart, seedSymbol };
   // Daily bars at the session open, as scripts read them: only the changed bars are restamped again.
   let seen = got.bars;
   if (req.restamp) {
@@ -122,8 +124,8 @@ export function updateLiveScript(kept: KeptRuns<LiveScript>, entry: Compiled, re
   try {
     if (live.run) {
       const run = live.run.update(seen as never[], chart);
-      // The kinds of drawings this run created: the drawing rows of the Style settings.
-      result = run.drawingKinds.length ? { ...run.result, drawingKinds: run.drawingKinds } : run.result;
+      // The kinds of drawings this run created (the drawing rows of the Style settings) and its plots' colours.
+      result = drawnResult(run);
     } else if (typeof mod?.createRun === "function") {
       live.moduleRun ??= mod.createRun(inputs, chart);
       const { from, ...out } = live.moduleRun.update(seen, chart);

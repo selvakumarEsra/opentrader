@@ -117,6 +117,8 @@ pub struct PluginInfo {
     pub off: Vec<Capability>,
     /// Runs on this computer.
     pub supported: bool,
+    /// The exchanges whose symbols go to it now (another enabled plugin may take one its manifest names too).
+    pub serving: Vec<String>,
 }
 
 #[derive(Clone, Serialize, specta::Type)]
@@ -143,6 +145,12 @@ pub struct PackagePreview {
 /// Something changed (installed, enabled, connected…): read `plugins_status` again.
 #[derive(Clone, Serialize, Deserialize, specta::Type, Event)]
 pub struct PluginsChanged;
+
+/// The user removed a plugin: what the windows keep of it goes too (its watchlists, #423).
+#[derive(Clone, Serialize, Deserialize, specta::Type, Event)]
+pub struct PluginRemoved {
+    pub plugin: String,
+}
 
 /// A plugin asks the user something, or shows a message until it sends `PluginPromptDone` (`plugin.prompt`).
 #[derive(Clone, Serialize, Deserialize, specta::Type, Event)]
@@ -172,6 +180,8 @@ pub struct PluginToast {
     pub message: String,
     /// Play the notification sound.
     pub sound: bool,
+    /// Where it asks to show ("top-right"…), as sent: the window reads it.
+    pub position: Option<String>,
 }
 
 /// The toast of a `plugin.toast`: none without a message. Unknown levels read as info; a long text is cut, a toast is
@@ -188,7 +198,8 @@ fn plugin_toast(plugin: String, plugin_name: String, params: &serde_json::Value)
         _ => "info",
     };
     let sound = params.get("sound").and_then(|v| v.as_bool()).unwrap_or(false);
-    Some(PluginToast { plugin, plugin_name, level: level.to_string(), message, sound })
+    let position = params.get("position").and_then(|v| v.as_str()).map(str::to_string);
+    Some(PluginToast { plugin, plugin_name, level: level.to_string(), message, sound, position })
 }
 
 /// The plugin closed its prompt (`plugin.promptDone`).
@@ -333,6 +344,7 @@ fn status(app: &AppHandle) -> PluginsStatus {
                 copied: c.copied,
                 symbol_map: c.symbol_map,
                 supported: m.supported_here(),
+                serving: data::exchanges_of(app, &m.id),
                 manifest: m,
             }
         })
@@ -369,6 +381,7 @@ pub fn init(app: &AppHandle) {
                     // OpenAlgo plugin dropped a watchlist subscription that came before its exchanges). The
                     // subscriptions follow from this same task, so they reach the plugin in this order.
                     configure(&handle, &plugin);
+                    clock_to(&handle, &plugin);
                     data::connected(&handle, &plugin);
                     broker::connected(&handle, &plugin);
                     changed(&handle);
@@ -405,6 +418,12 @@ pub fn init(app: &AppHandle) {
                             let _ = t.emit(&handle);
                         }
                         None => log(&handle, &plugin, "[error] plugin.toast: no message"),
+                    }
+                }
+                Ok(HubEvent::Notification { method, params, .. }) if method == "data.serverTime" => {
+                    // A plugin's server time (Plugin API 12): the clock takes it when the gateway gave none.
+                    if let Some(ms) = params.get("time").and_then(|v| v.as_f64()) {
+                        opentrader_core::clock::observe(ms, opentrader_core::clock::Source::Plugin);
                     }
                 }
                 Ok(HubEvent::Notification { plugin, method, params }) if method == "log" => {
@@ -582,6 +601,26 @@ fn enable_defaults(app: &AppHandle) -> bool {
         }
     }
     any
+}
+
+/// The app's server clock for a plugin (`plugin.clock`, Plugin API 12): a plugin that stamps its quotes with the
+/// computer's clock adds `offset` to stay with the server.
+fn clock_to(app: &AppHandle, id: &str) {
+    let state = app.state::<Plugins>();
+    if state.hub.connected(id).is_none_or(|h| h.api < 12) {
+        return;
+    }
+    let r = opentrader_core::clock::reading();
+    let params = serde_json::json!({ "time": r.now.round(), "offset": r.offset.round(), "source": r.source });
+    let _ = state.hub.notify(id, "plugin.clock", params);
+}
+
+/// Tell the connected plugins that the server clock moved.
+pub fn tell_clock(app: &AppHandle) {
+    let ids: Vec<String> = app.state::<Plugins>().config.locked().plugins.keys().cloned().collect();
+    for id in ids {
+        clock_to(app, &id);
+    }
 }
 
 /// Make the running state follow the config: the plugins allowed in, the API listening or not, the connection files,
@@ -1011,6 +1050,8 @@ pub fn plugin_set_settings(app: AppHandle, id: String, settings: BTreeMap<String
     }
     update_plugin(&app, &id, |p| p.settings = plain)?;
     configure(&app, &id);
+    // Its symbols may be others now, or known at last (#423: a key entered after start): asked again.
+    data::forget_symbols(&app, &id);
     if enable_defaults(&app) {
         apply(&app);
     }
@@ -1049,6 +1090,7 @@ pub fn plugin_set_capability(app: AppHandle, id: String, capability: Capability,
 pub fn plugin_forget_secret(app: AppHandle, id: String, key: String) -> Result<PluginsStatus, String> {
     forget_secret(&app, &id, &key)?;
     configure(&app, &id);
+    data::forget_symbols(&app, &id);
     Ok(status(&app))
 }
 
@@ -1108,6 +1150,7 @@ pub async fn plugin_remove(app: AppHandle, id: String) -> Result<PluginsStatus, 
     write_config(&app, &config)?;
     state.logs.locked().remove(&id);
     apply(&app);
+    let _ = PluginRemoved { plugin: id.clone() }.emit(&app);
     last.map_err(|e| format!("The plugin's folder could not be deleted: {e}"))?;
     Ok(status(&app))
 }
@@ -1194,7 +1237,8 @@ mod tests {
         let t = toast(json!({"level":"error","message":" Halted ","sound":true})).unwrap();
         assert_eq!((t.level.as_str(), t.message.as_str(), t.sound, t.plugin_name.as_str()), ("error", "Halted", true, "P"));
         let t = toast(json!({"level":"loud","message":"x"})).unwrap();
-        assert_eq!((t.level.as_str(), t.sound), ("info", false));
+        assert_eq!((t.level.as_str(), t.sound, t.position), ("info", false, None));
+        assert_eq!(toast(json!({"message":"x","position":"top-right"})).unwrap().position.as_deref(), Some("top-right"));
     }
 
     #[test]

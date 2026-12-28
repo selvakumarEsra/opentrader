@@ -6,7 +6,7 @@
  * mutable fields are live accessors of the panel's state.
  */
 import type { Accessor, Setter } from "solid-js";
-import type { Group, Row, SortKey, WlColumnKey, WlSettings } from "../../../data/watchlist";
+import type { AddedColumnKey, Group, Row, SortKey, WlColKey, WlSettings } from "../../../data/watchlist";
 import type { AddAnchor, WatchList } from "../../../data/watchlist-store";
 
 import type { ColumnsApi } from "./columns";
@@ -21,6 +21,7 @@ import type { KeyboardApi } from "./keyboard";
 import type { RowMenusApi } from "./row-menus";
 import type { RowsApi } from "./rows";
 import type { HeadersApi } from "./headers";
+import type { CopyPasteApi } from "./copy-paste";
 
 export type WatchlistProps = {
   /** Active chart symbol in full form (e.g. "NASDAQ:TSLA"). May be undefined
@@ -69,7 +70,12 @@ export interface WatchlistCore {
   sortMenuOpen: Accessor<boolean>;
   sortWrapEl: HTMLDivElement | undefined;
   uploadInput: HTMLInputElement | undefined;
-  visibleCols: () => { key: WlColumnKey; menuLabel: string; header: string }[];
+  /** `width`: the starting width of an added column (a dragged width is kept apart). */
+  visibleCols: () => { key: WlColKey; menuLabel: string; header: string; width?: number }[];
+  /** Open the "Add column" dialog. */
+  setAddColumnOpen: Setter<boolean>;
+  /** Remove a column added from "Add column". */
+  removeAddedColumn: (key: AddedColumnKey) => void;
 }
 
 export type WatchlistCx = WatchlistCore &
@@ -84,7 +90,8 @@ export type WatchlistCx = WatchlistCore &
   KeyboardApi &
   RowMenusApi &
   RowsApi &
-  HeadersApi;
+  HeadersApi &
+  CopyPasteApi;
 
 /** Add a part's functions (and its state accessors) to the context. */
 export function attach<T extends object>(cx: WatchlistCx, api: T): T {

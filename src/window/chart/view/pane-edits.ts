@@ -10,6 +10,7 @@ import type { ChartEdits, SourcesPatch } from "../../shell/chart-edits";
 import type { DrawingStore } from "../../drawings/drawing-store";
 import type { ComparePatch, PaneChart, PaneIndicatorSettings } from "../../shell/tabs";
 import type { SyncMode } from "../../drawings/DrawingToolbar";
+import type { PaneSizes } from "../pane-sizes";
 
 /** Where a chart's edits go. */
 export type PaneEditsTarget = {
@@ -32,10 +33,15 @@ export function createPaneEdits(t: PaneEditsTarget) {
     removeIndicator: (id: string) => live() && t.chartEdits.removeIndicatorFromPane(t.tabId, t.paneIndex, id),
     /** Persist a study's settings (no undo step: the eye, a scale given to a new request). */
     setIndicatorSettings: (id: string, s: PaneIndicatorSettings) => live() && t.chartEdits.setIndicatorSettingsForPane(t.tabId, t.paneIndex, id, s),
+    /** Some inputs of a study changed, as one undo step ("Reset points…"). */
+    patchStudyInputs: (id: string, patch: Record<string, unknown>) => live() && t.chartEdits.patchStudyInputs(t.tabId, t.paneIndex, id, patch),
     editStudySettings: (id: string, patch: PaneIndicatorSettings, label: string, opts?: { coalesce?: string; session?: string }) =>
       live() && t.chartEdits.editStudySettings(t.tabId, t.paneIndex, id, patch, label, opts),
     editSources: (patch: SourcesPatch, label: string, opts?: { coalesce?: string }) =>
       live() && t.chartEdits.editSources(t.tabId, t.paneIndex, patch, label, opts),
+    /** Panes resized or collapsed (one undo step; `before` = their sizes when the change began). */
+    changePaneSizes: (before: PaneSizes | undefined, after: PaneSizes | undefined, label: string) =>
+      live() && t.chartEdits.changePaneSizes(t.tabId, t.paneIndex, before, after, label),
     /** A Settings dialog's Cancel: the steps of its session taken back. */
     rollbackSources: (session: string) => t.chartEdits.rollbackSources(session),
     patchCompare: (id: string, patch: ComparePatch) => live() && t.chartEdits.patchCompare(t.tabId, t.paneIndex, id, patch),

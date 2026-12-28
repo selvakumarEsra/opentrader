@@ -19,12 +19,12 @@
  * a worker. Same stale-while-revalidate scheme as user-scripts.ts, but the
  * cache is per chart AND strategy (a report belongs to one chart's bars):
  * calculate() returns the last result and schedules a run when the bars or
- * inputs moved; the worker's answer is published to the Strategy Tester store
+ * inputs moved (a live update after the pause of the run before, live-pace.ts); the worker's answer is published to the Strategy Tester store
  * and STRATEGY_UPDATED_EVENT makes that chart re-render.
  */
 import type { IndicatorRegistryEntry } from "lightweight-charts-indicators";
 import type { ChartContext, LogEntry, StrategyProperties as ScriptStrategyProperties } from "oakscriptjs/script";
-import { BacktestFailed, getBacktestClient } from "../../../backtester/client";
+import { BacktestFailed, forgetBacktestRuns, getBacktestClient, type BacktestClient } from "../../../backtester/client";
 import type { StudyCalcContext } from "./indicator-layer";
 import { brokerProperties, DECLARATION_CHART, runOakScriptStrategy, type OtherSymbolData, type ScriptStrategy } from "../../../backtester/oakscript";
 import { SCRIPT_STRATEGIES } from "../../../backtester/scripts";
@@ -34,11 +34,14 @@ import { DEFAULT_PROPERTIES, type Bar, type StrategyProperties } from "../../../
 import type { BacktestError, BacktestOutput } from "../../../backtester/worker-types";
 import * as scripts from "../../../data/oakscript-store";
 import { strategyTester } from "../../../data/strategy-tester-store";
-import { getOakEngine, OakEngineError } from "../../oakscript/engine";
+import { forgetOakRuns, getOakEngine, OakEngineError, type OakEngine } from "../../oakscript/engine";
 import { typeIdOf } from "./study-id";
+import { addRequests, chartContextKey, enterScope, noRequests, readRequests, seriesOf, type SymbolRequests } from "./symbol-requests";
 import { emitAppEvent, type AppEvents } from "../../../data/app-events";
 import type { OakCompiledMeta } from "../../oakscript/engine-types";
 import { onPluginScriptsChanged } from "../../../data/plugin-scripts";
+import { barsSignature, resultChanged } from "./study-signatures";
+import { isLiveUpdate, LivePacer, type LiveShape } from "./live-pace";
 
 export const STRATEGY_PREFIX = "strategy:";
 /** Study input key holding the strategy() property overrides (initial capital...). */
@@ -71,26 +74,31 @@ const EMPTY_RESULT = { metadata: { title: "", overlay: true }, plots: {} };
  *  shows the study as loading. */
 const PENDING_RESULT = { ...EMPTY_RESULT, pending: true };
 
+/** A backtest to run: its bars (a snapshot), inputs and chart. */
+type Job = { bars: Bar[]; inputs: Record<string, unknown>; chart: ChartContext | undefined; heikinAshi: boolean; symbols: OtherSymbolData | undefined; key: string; live: boolean };
+
 type Runtime = {
-  /** Staleness key of the last requested run. */
+  /** Key of the last run started. */
   key: string | null;
-  running: boolean;
-  queued: { bars: Bar[]; inputs: Record<string, unknown>; chart: ChartContext | undefined; heikinAshi: boolean; symbols: OtherSymbolData | undefined; key: string } | null;
+  /** Runs one backtest at a time, live updates after their pause. */
+  pacer: LivePacer<Job>;
+  /** What the last run asked for was asked on (null: the next one is not a live update). */
+  shape: LiveShape | null;
   /** Drawing output of the last finished run (OakScript strategies), what calculate() returns. */
   visuals: unknown;
+  /** The series `visuals` was calculated on (seriesOf): on another one it is not drawn. */
+  visualsSeries: string | null;
   /** Bars of other symbols the script asked for (`request.security`): given with every run. */
-  requests: { symbol: string; timeframe: string }[];
+  requests: SymbolRequests;
   /** Why the last run calculated every bar instead of the newest ones (null: it did not, or not known). */
   fullRunReason: string | null;
+  /** Its study or chart went while it ran: dropped once it ends, unless the study is calculated again first
+   *  (releaseStrategyRuns). */
+  released: boolean;
 };
 
 const runtimes = new Map<string, Runtime>();
 const entries = new Map<string, IndicatorRegistryEntry>();
-
-function stalenessKey(bars: Bar[], inputs: Record<string, unknown>): string {
-  const last = bars[bars.length - 1];
-  return `${bars.length}:${bars[0]?.time}:${last?.time}:${last?.close}:${last?.high}:${last?.low}:${JSON.stringify(inputs)}`;
-}
 
 /** Runs one backtest: resolves with the report, or null when a newer run superseded it. `heikinAshi`: the chart
  *  shows Heikin Ashi bars of `bars`. */
@@ -104,27 +112,21 @@ type Execute = (
   symbols: OtherSymbolData | undefined,
 ) => Promise<BacktestOutput | null>;
 
-async function run(
-  strategyKey: string,
-  execute: Execute,
-  chartId: string,
-  rt: Runtime,
-  bars: Bar[],
-  allInputs: Record<string, unknown>,
-  chart: ChartContext | undefined,
-  heikinAshi: boolean,
-  symbols: OtherSymbolData | undefined,
-  key: string,
-): Promise<void> {
+async function run(strategyKey: string, execute: Execute, chartId: string, rt: Runtime, job: Job): Promise<void> {
+  const { bars, inputs: allInputs, chart, heikinAshi, symbols, key } = job;
   const { [PROPERTIES_INPUT]: properties, ...inputs } = allInputs;
-  rt.running = true;
   rt.key = key;
+  const startedAt = performance.now();
+  const requests = rt.requests.list;
   const prev = strategyTester.run(chartId, strategyKey);
   strategyTester.setRun(chartId, strategyKey, { status: "running", report: prev?.report ?? null, error: null, bars: bars.length });
   try {
     const out = await execute(`${chartId}|${strategyKey}`, bars, inputs, (properties ?? {}) as Partial<StrategyProperties>, chart, heikinAshi, symbols);
-    if (out) {
+    if (out && !rt.released) {
       rt.visuals = out.visuals ?? null;
+      // The changes may have come in place: a study reading this one sees another version.
+      resultChanged(rt.visuals);
+      rt.visualsSeries = seriesOf(chart);
       rt.fullRunReason = out.fullRunReason ?? null;
       strategyTester.setRun(chartId, strategyKey, { status: "done", report: out.report, error: null, bars: bars.length });
     }
@@ -134,20 +136,20 @@ async function run(
     if (error.missing?.length) {
       // The script reads other symbols: the chart loads them and the run starts again with them (the run stays
       // "running" meanwhile).
-      for (const m of error.missing) {
-        if (!rt.requests.some((r) => r.symbol === m.symbol && r.timeframe === m.timeframe)) rt.requests.push(m);
-      }
+      addRequests(requests, error.missing);
       rt.key = null;
+      rt.shape = null;
       return;
     }
     rt.visuals = null;
-    strategyTester.setRun(chartId, strategyKey, { status: "error", report: null, error, bars: bars.length });
+    if (!rt.released) strategyTester.setRun(chartId, strategyKey, { status: "error", report: null, error, bars: bars.length });
   } finally {
-    rt.running = false;
-    const next = rt.queued;
-    rt.queued = null;
-    if (next) void run(strategyKey, execute, chartId, rt, next.bars, next.inputs, next.chart, next.heikinAshi, next.symbols, next.key);
-    else emitAppEvent(STRATEGY_UPDATED_EVENT, { chartId, key: strategyKey });
+    if (rt.released) {
+      runtimes.delete(`${chartId}|${strategyKey}`);
+      forgetLiveRuns([`${chartId}|${strategyKey}`]);
+    }
+    // The result drawn meanwhile when the next run waits (or nothing waits).
+    if (!rt.pacer.done(performance.now() - startedAt)) emitAppEvent(STRATEGY_UPDATED_EVENT, { chartId, key: strategyKey });
   }
 }
 
@@ -161,7 +163,7 @@ function makeCalculate(
     // the strategy runs on it only with "On realtime bar tick".
     // The accessors of other symbols stay out: functions do not cross to the worker (the lower-timeframe bars and
     // chart events accessors of the profile studies neither).
-    const { chartId = "", studyId, heikinAshi: ha, bars: symbolBars, symbolInfo, ...withFns } = (ctx ?? {}) as Partial<StudyCalcContext>;
+    const { chartId = "", studyId, heikinAshi: ha, bars: symbolBars, symbolInfo, events: symbolEvents, ...withFns } = (ctx ?? {}) as Partial<StudyCalcContext>;
     const chart = Object.fromEntries(Object.entries(withFns).filter(([, v]) => typeof v !== "function")) as typeof withFns;
     const heikinAshi = ha === true;
     // One backtest per study instance: two instances of a strategy on a chart
@@ -173,41 +175,42 @@ function makeCalculate(
     const typedInputs = { ...defaultInputs(), ...rest, [PROPERTIES_INPUT]: props ?? {} };
     const rtKey = `${chartId}|${runKey}`;
     let rt = runtimes.get(rtKey);
-    if (!rt) runtimes.set(rtKey, (rt = { key: null, running: false, queued: null, visuals: null, requests: [], fullRunReason: null }));
+    if (!rt) {
+      const made: Runtime = { key: null, pacer: null as never, shape: null, visuals: null, visualsSeries: null, requests: noRequests(), fullRunReason: null, released: false };
+      made.pacer = new LivePacer<Job>((job) => void run(runKey, execute, chartId, made, job), () => made.key);
+      runtimes.set(rtKey, (rt = made));
+    }
+    rt.released = false;
     // Bars of the other symbols the script reads: read on every calculation (the chart loads them and keeps them
     // while a study reads them); one not loaded yet holds the run until it arrives.
-    let symbols: OtherSymbolData | undefined;
-    let symbolsKey = "";
-    if (rt.requests.length) {
-      symbols = { bars: {}, info: {} };
-      for (const r of rt.requests) {
-        const b = symbolBars?.(r.symbol, r.timeframe);
-        if (b === undefined) return rt.visuals ?? PENDING_RESULT;
-        symbols.bars[`${r.symbol}|${r.timeframe}`] = b;
-        const info = symbolInfo?.(r.symbol);
-        if (info) symbols.info[r.symbol] = info;
-        const last = b[b.length - 1];
-        symbolsKey += `|${r.symbol}:${r.timeframe}:${b.length}:${b[0]?.time}:${last?.time}:${last?.close}:${last?.volume}`;
-      }
-    }
-    const key = `${stalenessKey(bars, typedInputs)}:${JSON.stringify(chart)}:${heikinAshi}${symbolsKey}`;
-    if (bars.length && rt.key !== key && rt.queued?.key !== key) {
+    const inputsKey = JSON.stringify(typedInputs);
+    enterScope(rt.requests, `${seriesOf(chart)}|${inputsKey}`);
+    const read = readRequests(rt.requests.list, symbolBars, symbolInfo, symbolEvents);
+    const kept = rt.visualsSeries === seriesOf(chart) ? rt.visuals : null;
+    if (!read) return kept ?? PENDING_RESULT;
+    const { symbols, key: symbolsKey } = read;
+    const contextKey = `${chartContextKey(chart)}:${heikinAshi}`;
+    const key = `${barsSignature(bars)}|${inputsKey}|${contextKey}${symbolsKey}`;
+    if (bars.length && rt.key !== key && rt.pacer.queued?.key !== key) {
+      const shape: LiveShape = { context: `${contextKey}|${inputsKey}`, n: bars.length, first: bars[0]?.time };
+      const live = isLiveUpdate(rt.shape, shape);
+      rt.shape = shape;
       // Snapshot: ChartView mutates its bar array in place on live ticks.
       const snapshot = bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
-      if (rt.running) rt.queued = { bars: snapshot, inputs: typedInputs, chart, heikinAshi, symbols, key };
-      else void run(runKey, execute, chartId, rt, snapshot, typedInputs, chart, heikinAshi, symbols, key);
+      rt.pacer.request({ bars: snapshot, inputs: typedInputs, chart, heikinAshi, symbols, key, live });
     }
     // The last run for these bars and inputs stopped on an error: the chart shows it with the study.
     const last = strategyTester.run(chartId, runKey);
-    if (!rt.running && rt.key === key && last?.status === "error" && last.error) throw new Error(last.error.message);
-    return rt.visuals ?? (rt.running || rt.key !== key ? PENDING_RESULT : EMPTY_RESULT);
+    const running = rt.pacer.running;
+    if (!running && rt.key === key && last?.status === "error" && last.error) throw new Error(last.error.message);
+    return kept ?? (running || rt.key !== key ? PENDING_RESULT : EMPTY_RESULT);
   }) as IndicatorRegistryEntry["calculate"];
 }
 
 // ── OakScript strategies (editor panel scripts) ──────────────────────────────
 
-/** Worker generation each user strategy script was compiled in (the compile
- *  cache dies with the worker). */
+/** Engine generation each user strategy script was compiled in (the engine compiles it again on each of its workers
+ *  itself). */
 const compiledGen = new Map<string, number>();
 
 function applyUserMeta(entry: IndicatorRegistryEntry, name: string, meta: OakCompiledMeta | undefined): void {
@@ -216,11 +219,12 @@ function applyUserMeta(entry: IndicatorRegistryEntry, name: string, meta: OakCom
   e.shortName = meta?.shortTitle ?? name;
   const overlay = meta?.overlay ?? true;
   e.overlay = overlay;
-  e.metadata = { title: meta?.title ?? name, shortTitle: meta?.shortTitle ?? name, overlay };
+  e.metadata = { title: meta?.title ?? name, shortTitle: meta?.shortTitle ?? name, overlay, ...(meta?.scale ? { scale: meta.scale } : {}), ...(meta?.scaleMargins ? { scaleMargins: meta.scaleMargins } : {}) };
   e.inputConfig = meta?.inputConfig ?? [];
   e.defaultInputs = meta?.defaultInputs ?? {};
   // The script calls alert(): its alert conditions add the calls to the order fills.
   e.hasAlertFunction = meta?.hasAlertFunction;
+  e.usesVisibleRange = meta?.usesVisibleRange;
   applyDrawingConfigs(e, meta ?? {});
 }
 
@@ -302,7 +306,9 @@ export function notifyUserStrategyCompiled(scriptId: string, meta: OakCompiledMe
     const bar = rtKey.indexOf("|");
     const runKey = rtKey.slice(bar + 1);
     if (typeIdOf(runKey) !== key) continue;
-    rt.key = null; // rerun on the next render
+    rt.key = null; // rerun on the next render, at once (not after a live pause)
+    rt.shape = null;
+    rt.pacer.cancel();
     const chartId = rtKey.slice(0, bar);
     emitAppEvent(STRATEGY_UPDATED_EVENT, { chartId, key: runKey });
   }
@@ -316,6 +322,31 @@ export function userStrategyFullRunReason(scriptId: string): string | null {
     if (rt.fullRunReason !== null && typeIdOf(rtKey.slice(rtKey.indexOf("|") + 1)) === key) return rt.fullRunReason;
   }
   return null;
+}
+
+/** The live-update state of the strategy channels `channels` (the last results kept for the deltas), on the oakscript
+ *  engine (user strategies) and the backtest worker (built-ins), is dropped with their runs. */
+function forgetLiveRuns(channels: readonly string[]): void {
+  forgetOakRuns(channels);
+  forgetBacktestRuns(channels);
+}
+
+/** The chart `chartId` has only `studies` left (none: it is closed): the runs of its other strategies are dropped, as
+ *  releaseUserScriptRuns does. */
+export function releaseStrategyRuns(chartId: string, studies: readonly string[] = []): void {
+  const kept = new Set(studies.map((id) => `${chartId}|${strategyKeyOf(id)}`));
+  const gone: string[] = [];
+  for (const [key, rt] of runtimes) {
+    if (!key.startsWith(`${chartId}|`) || kept.has(key)) continue;
+    rt.pacer.cancel();
+    if (!rt.pacer.running) {
+      runtimes.delete(key);
+      gone.push(key);
+      continue;
+    }
+    Object.assign(rt, { key: null, shape: null, visuals: null, visualsSeries: null, fullRunReason: null, released: true });
+  }
+  forgetLiveRuns(gone);
 }
 
 /** Editor-side hook: a script was deleted. */
@@ -506,4 +537,57 @@ export function userStrategyLogs(scriptId: string, studyId?: string): LogEntry[]
     if (rt.visuals) return (rt.visuals as { logs?: LogEntry[] }).logs ?? [];
   }
   return null;
+}
+
+// ── Runs off the charts (Script Lab, #445) ───────────────────────────────────
+
+/** The workers a run off the charts uses: Script Lab's batch runs have their own (script-lab/lab-pool.ts). */
+export type RunEngines = { oak: OakEngine; backtest: BacktestClient };
+/** Engine generation each user script was compiled in, by engine. */
+const compiledIn = new WeakMap<OakEngine, Map<string, number>>();
+let onceSeq = 0;
+
+/** Compile user script `scriptId` on `oak` unless it is compiled in its worker already. */
+export async function compileOn(oak: OakEngine, scriptId: string): Promise<void> {
+  let gens = compiledIn.get(oak);
+  if (!gens) compiledIn.set(oak, (gens = new Map()));
+  if (gens.get(scriptId) === oak.generation) return;
+  const script = scripts.loadScript(scriptId);
+  if (!script) throw new OakEngineError({ message: "Script no longer exists." });
+  await oak.compile(scriptId, script.source);
+  gens.set(scriptId, oak.generation);
+}
+
+/**
+ * One run of strategy study `studyId` on `bars`, off any chart: nothing is kept in its worker or in the Strategy
+ * Tester. `inputs`: the study's inputs, its strategy properties included (PROPERTIES_INPUT); the ones not given take
+ * their defaults. `chart`: a chart context without accessors (they do not cross to the worker); `symbols`: the bars of
+ * the other symbols the script reads. Rejects with BacktestFailed or OakEngineError, whose `detail.missing` lists the
+ * other symbols' bars to give.
+ */
+export async function runStrategyOnce(
+  studyId: string,
+  engines: RunEngines,
+  bars: Bar[],
+  inputs: Record<string, unknown>,
+  chart: ChartContext,
+  heikinAshi: boolean,
+  symbols?: OtherSymbolData,
+): Promise<BacktestOutput> {
+  const entry = getStrategyEntry(studyId);
+  if (!entry) throw new OakEngineError({ message: "Script no longer exists." });
+  const { [PROPERTIES_INPUT]: props, [STYLE_INPUT]: _style, ...rest } = inputs;
+  const properties = (props ?? {}) as Partial<StrategyProperties>;
+  const typed = { ...((entry.defaultInputs ?? {}) as Record<string, unknown>), ...rest };
+  const key = strategyDefKeyOf(studyId);
+  const scriptId = userScriptIdOf(key);
+  if (scriptId !== null) {
+    const { oak } = engines;
+    await compileOn(oak, scriptId);
+    return oak.backtest(scriptId, bars, typed, properties, chart, heikinAshi, magnifies(key, properties), symbols);
+  }
+  const out = await engines.backtest.run(`once|${++onceSeq}`, { strategy: key, bars, inputs: typed, properties, chart, heikinAshi, symbols }, { magnify: magnifies(key, properties) });
+  // Each run has its own channel: no newer run supersedes it.
+  if (!out) throw new BacktestFailed({ message: "The run was stopped." });
+  return out;
 }

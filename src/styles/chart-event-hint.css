@@ -14,7 +14,7 @@
 .chart-event-hint-pill {
   display: flex;
   align-items: flex-start;
-  background: var(--color-brand);
+  background: var(--ot-accent);
   border-radius: 4px;
   cursor: default;
   overflow: auto;
@@ -24,13 +24,92 @@
   padding: 4px 8px;
 }
 .chart-event-hint-text {
-  color: var(--color-white);
+  color: var(--ot-white);
   font-size: 14px;
   line-height: 21px;
   margin-bottom: auto;
   overflow-wrap: break-word;
 }
+/* As tall as the text's first line with its padding (4 + 21 + 4) so the cross sits on that line, also when the
+   text wraps; flex keeps the inline svg off the baseline. */
 .chart-event-hint-close {
-  display: block;
-  color: var(--color-white);
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 29px;
+  color: var(--ot-white);
+  cursor: pointer;
 }
+.chart-event-hint-close > svg {
+  display: block;
+}
+
+/* Points asked on the chart for a script's time and price inputs (view/point-pick.tsx): the layer takes the clicks;
+   the pointer's bar / price lines in the brand colour, the points already given in grey. */
+.ot-point-pick {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  cursor: crosshair;
+}
+.ot-point-pick__vline,
+.ot-point-pick__hline,
+.ot-point-pick__anchor {
+  position: absolute;
+  pointer-events: none;
+}
+.ot-point-pick__vline { width: 1px; }
+.ot-point-pick__hline { height: 1px; }
+.ot-point-pick__vline.is-live,
+.ot-point-pick__hline.is-live { background-color: var(--ot-accent); }
+.ot-point-pick__anchor {
+  width: 8px;
+  height: 8px;
+  margin: -5px 0 0 -5px;
+  border: 1px solid;
+  border-radius: 50%;
+  background-color: var(--ot-surface-raised);
+}
+.ot-point-pick__anchor.is-live { border-color: var(--ot-accent); }
+
+/* The points of a study's time and price inputs (view/study-points.tsx): anchors (blue ring on the chart background),
+   the grey lines of lone inputs with a 7 px grab area, the axis labels of the selected study's values. */
+.ot-study-point__anchor {
+  position: absolute;
+  z-index: 5;
+  width: 12px;
+  height: 12px;
+  margin: -7px 0 0 -7px;
+  border: 1px solid var(--ot-accent);
+  border-radius: 50%;
+  background-color: var(--ot-surface-raised);
+  touch-action: none;
+}
+.ot-study-point__anchor:hover,
+.ot-study-point__anchor.is-dragging { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ot-accent) 30%, transparent); }
+.ot-study-point__vline,
+.ot-study-point__hline {
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
+}
+.ot-study-point__vline { width: 7px; cursor: ew-resize; }
+.ot-study-point__hline { height: 7px; cursor: ns-resize; }
+.ot-study-point__vline > span,
+.ot-study-point__hline > span { position: absolute; pointer-events: none; }
+.ot-study-point__vline > span { left: 3px; top: 0; bottom: 0; width: 1px; }
+.ot-study-point__hline > span { top: 3px; left: 0; right: 0; height: 1px; }
+.ot-study-point__price,
+.ot-study-point__time {
+  position: absolute;
+  z-index: 5;
+  padding: 2px 6px;
+  border-radius: 2px;
+  color: var(--ot-white);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.ot-study-point__price { transform: translateY(-50%); }
+.ot-study-point__time { transform: translateX(-50%); margin-top: 3px; }
