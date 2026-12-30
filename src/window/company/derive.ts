@@ -282,6 +282,41 @@ export function ratioRows(data: CompanyFundamentals, basis: Basis): StatementTab
   return table(lines, "ratios", "Ratios", RATIO_LINES, RATIO_SOURCES, annualMonths(lines));
 }
 
+/** A point of the Price chart (REQ-FUND-004): a stored year-end price, or the current price ("Now"). */
+export type PricePoint = { month: number | null; value: number };
+
+/**
+ * The Price chart's points, oldest first: one per stored year-end price of the basis, then the current price. A year
+ * with no stored price has no point (REQ-FUND-004.A2); it is not drawn at 0.
+ */
+/** The basis whose year-end prices the Price card draws: the page's opening basis, or the other one when it has none. */
+export function priceBasis(data: CompanyFundamentals): Basis {
+  const hasPrices = (b: Basis) => (data.financials[b]?.market ?? []).some((r) => r.item === "year_end_price");
+  const bases = availableBases(data);
+  return bases.find(hasPrices) ?? (["consolidated", "standalone"] as Basis[]).find(hasPrices) ?? bases[0] ?? "consolidated";
+}
+
+export function pricePoints(data: CompanyFundamentals, basis: Basis): PricePoint[] {
+  const years = (data.financials[basis]?.market ?? [])
+    .filter((r) => r.item === "year_end_price")
+    .map((r) => ({ month: monthIndex(r.period_end), value: r.value }))
+    .sort((a, b) => a.month - b.month);
+  const company = data.companies.find((c) => c.basis === basis) ?? data.companies[0];
+  return company ? [...years, { month: null, value: company.current_price }] : years;
+}
+
+/** The Price chart's value axis: from 0 to a round top, with gridlines at a round step (1, 2 or 5 × 10ⁿ), about 5. */
+export function priceAxis(max: number): { top: number; ticks: number[] } {
+  if (!(max > 0)) return { top: 1, ticks: [0, 1] };
+  const raw = max / 5;
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((k) => k * pow).find((s) => s >= raw) ?? 10 * pow;
+  const count = Math.ceil(max / step - 1e-9);
+  // Multiplied, not added up, so 0.1 steps don't drift into 0.30000000000000004.
+  const ticks = Array.from({ length: count + 1 }, (_, i) => Number((i * step).toPrecision(12)));
+  return { top: ticks[ticks.length - 1], ticks };
+}
+
 /** The five statement tables of the page, in page order, for one basis. */
 export function statementTables(data: CompanyFundamentals, basis: Basis): StatementTableModel[] {
   return [quarterlyRows, annualRows, balanceRows, cashFlowRows, ratioRows].map((f) => f(data, basis));

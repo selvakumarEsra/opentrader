@@ -9,6 +9,7 @@ import { CompanyDataNotice } from "./CompanyDataNotice";
 import { CompanyHeader } from "./CompanyHeader";
 import { openingBasis } from "./derive";
 import { SectionNav } from "./SectionNav";
+import { PriceCard } from "./PriceCard";
 import { StatementSections } from "./StatementSections";
 import { SummaryCard } from "./SummaryCard";
 
@@ -49,7 +50,7 @@ export function CompanyPage(props: { symbol: string | null; load: CompanyState; 
                   <CompanyHeader data={l().data} symbol={props.symbol ?? ""} />
                   <SectionNav />
                   <SummaryCard data={l().data} basis={openingBasis(l().data)} />
-                  {/* The Price chart (REQ-FUND-004) mounts here. */}
+                  <PriceCard data={l().data} />
                   <StatementSections data={l().data} />
                 </>
               )}
