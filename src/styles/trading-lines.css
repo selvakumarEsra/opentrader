@@ -37,7 +37,7 @@
   border-radius: 4px;
   background: var(--ot-chart-bg);
   color: var(--c);
-  font: 13px/18px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font: 13px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   white-space: nowrap;
   pointer-events: auto;
   cursor: ns-resize;
@@ -136,7 +136,7 @@ button.ot-trd-chip__part { cursor: pointer; }
   border-radius: 3px;
   background: var(--ot-chart-bg);
   color: var(--c);
-  font: 12px/18px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font: 12px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   white-space: nowrap;
   overflow: hidden;
   pointer-events: none;
@@ -164,7 +164,7 @@ button.ot-trd-chip__part { cursor: pointer; }
 .ot-trd-exec__text {
   margin-top: 2px;
   color: #b2b5be;
-  font: 12px/16px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font: 12px/16px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   white-space: nowrap;
 }
 .ot-trd-exec.is-sell .ot-trd-exec__text { margin: 0 0 2px; }
@@ -209,7 +209,7 @@ button.ot-trd-chip__part { cursor: pointer; }
   padding: 4px 5px;
   background: color-mix(in srgb, var(--ot-chart-bg) 50%, transparent);
   pointer-events: auto;
-  font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
 }
 .ot-trd-buysell__btn {
   display: flex;
@@ -275,7 +275,7 @@ html.theme-light .ot-trd-buysell__spread { color: var(--ot-gray-900); }
   border-radius: 6px;
   background: color-mix(in srgb, var(--ot-chart-bg) 80%, transparent);
   color: var(--ot-gray-200);
-  font: 400 14px/18px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font: 400 14px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   font-feature-settings: "tnum", "lnum";
   cursor: default;
 }

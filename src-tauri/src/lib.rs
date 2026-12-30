@@ -220,6 +220,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             app_update::AppUpdateStatus,
             app_update::BeforeExit,
             app_menu::AppZoomChanged,
+            app_menu::AppMenuAction,
             hub_session::HubSessionChanged,
             opentrader_core::data::market_stream::hub::HubLiveTier,
             agent::AgentRequest,
@@ -366,6 +367,11 @@ pub fn run() {
             screener.start_prefetch();
             app.manage(screener);
             app.manage(app_menu::Zoom::default());
+            // The macOS menu bar (specs/os-native-ui.md REQ-OSUI-004); Windows and Linux have none.
+            #[cfg(target_os = "macos")]
+            if let Err(e) = app_menu::mac_menu(app.handle()) {
+                eprintln!("[app_menu] the menu bar could not be built: {e}");
+            }
             app.manage(short_data::ShortData::default());
             // Update check at startup, then hourly (app_update).
             app_update::init(app.handle());

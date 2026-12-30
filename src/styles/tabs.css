@@ -420,8 +420,37 @@ html.theme-dark .data-delay-badge.is-realtime {
   background-color: var(--ot-surface-soft);
 }
 .window-control-close:hover {
-  background-color: #e81123;
+  /* Windows 11's close red. */
+  background-color: #c42b1c;
   color: var(--ot-white);
+}
+
+/* The platform's title bar (specs/os-native-ui.md REQ-OSUI-001).
+ * macOS: the system's traffic lights sit over the strip's left end (physical left, whatever the page direction);
+ * the strip leaves them room, and takes it back in full screen, where they hide. */
+html[data-os="mac"] .tab-bar {
+  /* 16px inset + three 14px buttons 20px apart + a 14px gap to the first tab. */
+  padding-left: 84px;
+}
+html[data-os="mac"][data-fullscreen] .tab-bar {
+  padding-left: 0;
+}
+/* Linux: round buttons in the style of GNOME and KDE, none red. */
+html[data-os="linux"] .window-controls {
+  align-items: center;
+  gap: 8px;
+  padding-inline: 6px 10px;
+}
+html[data-os="linux"] .window-control {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background-color: var(--ot-surface-soft);
+}
+html[data-os="linux"] .window-control:hover,
+html[data-os="linux"] .window-control-close:hover {
+  background-color: var(--ot-surface-hover);
+  color: var(--ot-text);
 }
 
 .create-new-tab-button {

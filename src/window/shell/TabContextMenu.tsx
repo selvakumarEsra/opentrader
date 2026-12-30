@@ -13,6 +13,7 @@ import { menuLeftAt } from "../../components/reading-direction";
 import { Icon, type IconName, IconSvg } from "../../components/Icon";
 import { LINK_PALETTE, type LinkChannel, type LinkColor, type TabLinkingState } from "./tab-linking";
 import { translateAs } from "../../i18n/translator";
+import { hotkeyLabel } from "../../lib/os";
 
 export type TabMenuAnchor = {
   tabId: string;
@@ -154,7 +155,7 @@ export function TabContextMenu(props: Props) {
                     </Show>
                   </span>
                   <span class="tab-menu-item-title">{item().label}</span>
-                  <span class="tab-menu-item-hotkey">{item().hotkey ?? ""}</span>
+                  <span class="tab-menu-item-hotkey">{hotkeyLabel(item().hotkey ?? "")}</span>
                 </div>
               )}
             </Show>

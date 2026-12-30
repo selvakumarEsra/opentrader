@@ -700,7 +700,7 @@ button.cp3-help.is-card:hover { color: var(--ot-text); }
   background: var(--ot-gray-850);
   color: var(--ot-gray-200);
   box-shadow: var(--ot-shadow-20) 0 2px 4px 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
 }
 html.theme-light .cp3-card { background: var(--ot-white); color: var(--ot-gray-900); }
 .cp3-card__art { display: block; border-radius: 8px; }

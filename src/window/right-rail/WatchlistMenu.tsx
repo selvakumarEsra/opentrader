@@ -16,6 +16,7 @@ import { Icon } from "../../components/Icon";
 import { EmojiImage } from "../../components/emoji-images";
 import { isDeletedList, watchlistStore, type WatchList } from "../../data/watchlist-store";
 import { createPopover } from "../../components/popover";
+import { hotkeyLabel } from "../../lib/os";
 
 type Props = {
   /** All saved lists + which one is active (drives the "Recently used" group). */
@@ -108,7 +109,7 @@ export function WatchlistMenu(props: Props) {
         <Show when={a.icon}>{(icon) => <span innerHTML={icon()} />}</Show>
       </span>
       <span class="ot-menu-item__label apply-overflow-tooltip">{a.label}</span>
-      <Show when={a.shortcut}><span class="ot-menu-item__hotkey" data-no-translate>{a.shortcut}</span></Show>
+      <Show when={a.shortcut}><span class="ot-menu-item__hotkey" data-no-translate>{hotkeyLabel(a.shortcut!)}</span></Show>
     </button>
   );
 

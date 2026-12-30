@@ -13,7 +13,7 @@
   background-color: var(--ot-surface-raised);
   box-shadow: 0 2px 4px var(--ot-shade);
   color: var(--ot-text);
-  font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   font-size: 14px;
 }
 

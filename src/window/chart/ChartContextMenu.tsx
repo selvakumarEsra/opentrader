@@ -13,6 +13,7 @@ import { fitMenuRef } from "../../components/menu-fit";
 import { endEdge, inlineSign } from "../../components/reading-direction";
 import { contextMenuShown } from "./menu-escape";
 import { iconNode } from "./inline-icon";
+import { hotkeyLabel } from "../../lib/os";
 
 // ── Menu model ──
 export type CtxNode =
@@ -133,7 +134,7 @@ export function ChartContextMenu(props: Props) {
         >
           <span class="ot-chart-ctx-icon">{leading()}</span>
           <span class="ot-chart-ctx-label">{n.label}</span>
-          {n.shortcut && <span class="ot-chart-ctx-shortcut" data-no-translate>{n.shortcut}</span>}
+          {n.shortcut && <span class="ot-chart-ctx-shortcut" data-no-translate>{hotkeyLabel(n.shortcut)}</span>}
           {n.submenu && <SubmenuArrow />}
           {n.onRemove && (
             <button

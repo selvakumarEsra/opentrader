@@ -87,7 +87,7 @@
   z-index: 0;
   color: var(--ot-text);
   transition: background-color 0.35s ease, color 60ms ease;
-  font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Roboto, Ubuntu, Cantarell, 'Noto Sans', 'DejaVu Sans', sans-serif;
   font-feature-settings: 'tnum' on, 'lnum' on;
   font-size: 14px;
   font-weight: 400;

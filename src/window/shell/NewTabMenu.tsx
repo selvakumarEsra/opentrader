@@ -8,6 +8,7 @@ import { Icon } from "../../components/Icon";
 import { createPopover } from "../../components/popover";
 import { SCREEN_META, type ScreenKind } from "../screens/screen-tab";
 import { isTauri } from "./window-bridge";
+import { hotkeyLabel } from "../../lib/os";
 
 type Row = { label: string; icon: string; hotkey?: string; beta?: boolean; run: () => void };
 
@@ -49,7 +50,7 @@ export function NewTabMenu(props: Props) {
             </Show>
             <Show when={row.hotkey}>
               <span class="profile-menu-hotkey" data-no-translate>
-                {row.hotkey}
+                {hotkeyLabel(row.hotkey!)}
               </span>
             </Show>
           </button>

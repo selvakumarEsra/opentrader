@@ -3,7 +3,7 @@
  * (.tmp/backtester/design/doc/STRATEGY-TESTER-DESIGN-3.4.1.md).
  */
 .st-panel {
-  --st-font: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  --st-font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   --st-text: var(--ot-text);
   --st-dim: var(--ot-text-muted);
   --st-positive: var(--ot-teal-400);
@@ -1145,7 +1145,7 @@
    13px/18px white rows, an arrow under the middle. */
 .st-tip,
 .st-liq-popover {
-  --st-tip-font: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  --st-tip-font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
 }
 .st-tip {
   position: fixed;

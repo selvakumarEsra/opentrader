@@ -288,6 +288,6 @@ export function readFontFamily(): string {
     getComputedStyle(document.documentElement)
       .getPropertyValue("--font-family-base")
       .trim() ||
-    "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif"
+    "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Roboto, Ubuntu, Cantarell, 'Noto Sans', 'DejaVu Sans', sans-serif"
   );
 }

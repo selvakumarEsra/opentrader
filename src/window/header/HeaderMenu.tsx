@@ -41,6 +41,7 @@ import { getLayout, OPEN_LAYOUT_PREFIX, toggleFavoriteLayout } from "../../data/
 import type { HeaderMenuDef } from "./header-menus/registry";
 import { createPopover } from "../../components/popover";
 import { isRtl } from "../../components/reading-direction";
+import { hotkeyLabel } from "../../lib/os";
 
 type Props = {
   /** Whether the active symbol has bars on an interval row (false: greyed; an economic series below D). */
@@ -324,7 +325,7 @@ export function HeaderMenu(props: Props) {
                       </span>
                       <span class={`header-menu-label${isTemplateRow() ? "" : " apply-overflow-tooltip"}`}>{row.label}</span>
                       <Show when={row.hotkey}>
-                        <span class="header-menu-hotkey" data-no-translate>{row.hotkey}</span>
+                        <span class="header-menu-hotkey" data-no-translate>{hotkeyLabel(row.hotkey!)}</span>
                       </Show>
                       <Show when={isCustomRow()}>
                         <Tooltip text="Remove" side="bottom">

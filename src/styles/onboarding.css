@@ -26,7 +26,7 @@
   background-color: var(--ot-surface-raised);
   border-radius: 12px;
   box-shadow: 0 2px 4px var(--ot-shade);
-  font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   font-feature-settings: "tnum" on, "lnum" on;
   cursor: default;
   user-select: none;

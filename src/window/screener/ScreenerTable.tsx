@@ -44,7 +44,7 @@ import { bareTicker } from "../../data/script-screen";
 // (13 px title + 18 px sort arrow + 2 px gap + 20 px padding) and so the cells
 // on screen fit (14 px value + 10 px unit + 24 px padding). Widths only grow
 // until the plan changes, so scrolling never makes columns jump back.
-const FONT = '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif';
 let measureCtx: CanvasRenderingContext2D | null = null;
 function textWidth(text: string, font: string): number {
   if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");

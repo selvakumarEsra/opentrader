@@ -12,6 +12,7 @@ import { Tooltip } from "../../components/Tooltip";
 import { translate } from "../../i18n/translator";
 import { SHORTCUT_SECTIONS, type Combo, type Shortcut, type ShortcutSection } from "./shortcut-list";
 import { isTauri } from "./window-bridge";
+import { currentOs, platformKeys } from "../../lib/os";
 
 const MIN_WIDTH = 350;
 /** Share of the window the panel opens with (1060 px of a 1920 px window). */
@@ -32,12 +33,12 @@ function matches(item: Shortcut, query: string): boolean {
 
 function Keys(props: { combo: Combo }) {
   return (
-    <Show when={"keys" in props.combo ? props.combo.keys : null} fallback={<span class="kbs-text">{(props.combo as { text: string }).text}</span>}>
+    <Show when={"keys" in props.combo ? platformKeys(props.combo.keys) : null} fallback={<span class="kbs-text">{(props.combo as { text: string }).text}</span>}>
       {(keys) => (
         <For each={keys()}>
           {(key, i) => (
             <>
-              <Show when={i() > 0}><span class="kbs-text" aria-hidden="true">+</span></Show>
+              <Show when={i() > 0 && currentOs() !== "mac"}><span class="kbs-text" aria-hidden="true">+</span></Show>
               <kbd class="kbs-key" data-no-translate>{key}</kbd>
             </>
           )}

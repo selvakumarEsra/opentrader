@@ -72,6 +72,7 @@ import type { OakProfile } from "./engine-types";
 import type { OakCalculation } from "./engine";
 import { closeWarning, isHeavy, limitSeconds, wasClosed } from "./heavy-script";
 import { translate, translateAs, translatePlural, translateWith } from "../../i18n/translator";
+import { hotkeyLabel } from "../../lib/os";
 
 // Monaco (and the oakscriptjs typings) stay in this lazy chunk — nothing
 // editor-sized loads until the drawer first opens.
@@ -524,7 +525,7 @@ export function OakScriptPanel(props: Props) {
     setPostUpdate(null);
     editorApi?.flush();
     takeUpdate(u.scriptId, u.update);
-    log("info", translate("The code from the post is in the editor. Undo (Ctrl+Z) brings your version back."));
+    log("info", translateWith("The code from the post is in the editor. Undo ({0}) brings your version back.", hotkeyLabel("Ctrl+Z")));
     const s = scripts.loadScript(u.scriptId);
     if (s) void compileScript(s.id, s.source);
   }

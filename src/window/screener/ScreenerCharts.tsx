@@ -57,7 +57,7 @@ import type { ScanController } from "./scan-controller";
 const UP = "#22AB94";
 const DOWN = "#F23645";
 const GAP = 8;
-const FONT = '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif';
 const TYPES: { id: ChartType; label: string; icon: string }[] = [
   { id: "bars", label: "Bars", icon: "menu-candles-bars" },
   { id: "candles", label: "Candles", icon: "menu-candles-candles" },

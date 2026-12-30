@@ -17,6 +17,7 @@ import { ErrorBanner, MarkdownBody, errorText, growToText, keepGrownToText } fro
 import { numberText } from "../../../i18n/format";
 import { translatePlural, translateWith } from "../../../i18n/translator";
 import { chartEditable as editableType } from "../../../community-shared/rules";
+import { hotkeyLabel } from "../../../lib/os";
 const chartEditable = (p: Post) => editableType(p.type);
 
 /** The server's limit on a post's text (the hub's REQ-COM-008: 20 000 characters). */
@@ -158,7 +159,7 @@ export function PostEditor(props: { post: Post; body?: string; script?: string; 
         <ErrorBanner text={error()} onClose={() => setError(null)} />
       </div>
       <div class="cm-edit-bar">
-        <span class="cm-muted cm-hint">Ctrl+S saves</span>
+        <span class="cm-muted cm-hint">{translateWith("{0} saves", hotkeyLabel("Ctrl+S"))}</span>
         <button type="button" class="cm-btn" onClick={cancel}>Cancel</button>
         <button type="button" class="cm-btn is-primary" disabled={busy() || !dirty() || tooLong()} onClick={() => void save()}>Save changes</button>
       </div>

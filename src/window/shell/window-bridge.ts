@@ -15,9 +15,22 @@
  * it on mount (takeDetachPayload) and seeds its single tab from it.
  */
 import { getAllWebviewWindows, getCurrentWebviewWindow, WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { LogicalPosition } from "@tauri-apps/api/dpi";
+import { currentOs } from "../../lib/os";
 import type { TabChart } from "./tabs";
 import { clearTabs, tabTitle } from "./tabs";
 import { pushClosed, type ClosedWindow } from "./closed-stack";
+
+/** Where macOS's traffic lights sit over the tab strip (tauri.macos.conf.json has the same for the first window). */
+export const TRAFFIC_LIGHTS = { x: 16, y: 18 };
+
+/** A new window's frame (specs/os-native-ui.md REQ-OSUI-001): on macOS the system's traffic lights over the tab
+ *  strip; on Windows and Linux frameless, the app drawing its own buttons (WindowControls). */
+export function windowFrame() {
+  return currentOs() === "mac"
+    ? { decorations: true, titleBarStyle: "overlay" as const, hiddenTitle: true, trafficLightPosition: new LogicalPosition(TRAFFIC_LIGHTS.x, TRAFFIC_LIGHTS.y) }
+    : { decorations: false };
+}
 
 const DETACH_PREFIX = "ot:detach:";
 
@@ -75,7 +88,7 @@ export function detachTabToWindow(tab: TabChart, screenX: number, screenY: numbe
       // Frameless like the main window — the app draws its own title bar
       // (tab strip + WindowControls), so the native chrome must be off here
       // too or detached windows would show a duplicate OS bar.
-      decorations: false,
+      ...windowFrame(),
       shadow: true,
       // Off so the webview's native file-drop handler doesn't swallow in-page
       // HTML5 drag-and-drop (watchlist reorder, object-tree reorder). Mirrors
@@ -128,7 +141,7 @@ export function openScreenerWindow(): boolean {
       center: true,
       title: "Screener",
       focus: true,
-      decorations: false,
+      ...windowFrame(),
       shadow: true,
       dragDropEnabled: false,
     });
@@ -158,7 +171,7 @@ export function openNewWindow(): boolean {
       height: 800,
       title: "OpenTrader",
       focus: true,
-      decorations: false,
+      ...windowFrame(),
       shadow: true,
       // See detachTabToWindow — keep in-page HTML5 DnD working.
       dragDropEnabled: false,
@@ -267,7 +280,7 @@ export async function reopenClosedWindow(entry: ClosedWindow): Promise<void> {
     height: 800,
     title: "OpenTrader",
     focus: true,
-    decorations: false,
+    ...windowFrame(),
     shadow: true,
     dragDropEnabled: false,
   });

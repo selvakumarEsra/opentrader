@@ -338,14 +338,23 @@ pub fn init(app: &AppHandle) {
 /// frontend's detached / new windows (window-bridge.ts): frameless, shadow,
 /// no native file drop.
 fn build_window(app: &AppHandle, st: &WindowState) -> tauri::Result<WebviewWindow> {
-    let win = WebviewWindowBuilder::new(app, &st.label, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, &st.label, WebviewUrl::App("index.html".into()))
         .title("OpenTrader")
         .inner_size(st.width, st.height)
-        .decorations(false)
         .shadow(true)
         .disable_drag_drop_handler()
-        .visible(false)
-        .build()?;
+        .visible(false);
+    // The platform's frame (specs/os-native-ui.md REQ-OSUI-001): macOS's traffic lights over the tab strip, as
+    // tauri.macos.conf.json and window-bridge.ts `windowFrame`; elsewhere frameless (the page draws the buttons).
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .decorations(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(16.0, 18.0));
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.decorations(false);
+    let win = builder.build()?;
     apply(&win, st);
     win.show()?;
     Ok(win)

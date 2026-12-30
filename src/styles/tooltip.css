@@ -9,7 +9,7 @@
   pointer-events: none;
   background-color: var(--ot-surface-tooltip);
   color: var(--ot-text-on-tooltip);
-  font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   font-size: 13px;
   font-weight: 400;
   line-height: 18px;

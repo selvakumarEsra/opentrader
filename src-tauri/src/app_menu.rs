@@ -71,6 +71,55 @@ pub async fn app_quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// A macOS menu bar item the page acts on (Settings…).
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
+pub struct AppMenuAction {
+    /// `app-settings`.
+    pub action: String,
+}
+
+/// The macOS menu bar (specs/os-native-ui.md REQ-OSUI-004): OpenTrader (About, Settings…, Services, Hide, Quit),
+/// Edit (for text fields) and Window. No Close Window: ⌘W is the page's (close the tab). A key the page handles
+/// first stays the page's; Quit saves every window as Exit does.
+#[cfg(target_os = "macos")]
+pub fn mac_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+    let settings = MenuItemBuilder::with_id("app-settings", "Settings…").accelerator("Cmd+,").build(app)?;
+    let quit = MenuItemBuilder::with_id("app-quit", "Quit OpenTrader").accelerator("Cmd+Q").build(app)?;
+    let app_menu = SubmenuBuilder::new(app, "OpenTrader")
+        .about(None)
+        .separator()
+        .item(&settings)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .item(&quit)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+    let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().fullscreen().build()?;
+    app.set_menu(MenuBuilder::new(app).items(&[&app_menu, &edit, &window]).build()?)?;
+    app.on_menu_event(|app, event| match event.id().as_ref() {
+        "app-quit" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { app_quit(app).await });
+        }
+        "app-settings" => {
+            // The window in front opens Settings (the first one when none is focused).
+            let windows = app.webview_windows();
+            let front = windows.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.values().next());
+            if let Some(w) = front {
+                let _ = AppMenuAction { action: "app-settings".into() }.emit_to(app, w.label());
+            }
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
 /// The clipboard's text; None when it holds no text.
 #[tauri::command]
 #[specta::specta]

@@ -45,7 +45,7 @@ import { PopDivider, PopItem, PopSectionTitle, Popover } from "./Popover";
 
 /** The reference heatmap scan's row limit. */
 const MAX_TILES = 16_000;
-const FONT = '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif';
 
 type Tile = { ticker: string; name: string | null; size: number; color: number | null; group: string; currency: string | null; sizeRaw: number | null };
 type Group = { name: string; rect: Rect; header: Rect | null; tiles: Placed<Tile>[] };

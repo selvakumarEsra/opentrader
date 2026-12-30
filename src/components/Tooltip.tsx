@@ -15,6 +15,7 @@
 import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { physicalSide } from "./reading-direction";
+import { currentOs, hotkeyKeys, keyLabel } from "../lib/os";
 
 /** Where the tooltip sits against its anchor; "start" / "end" follow the reading direction (left / right, right /
  *  left right to left). The panels at a fixed side (drawing toolbar, right rail tabs) use left / right. */
@@ -44,8 +45,12 @@ interface Props {
 /** Hotkey block: the template's `{N}` placeholders become key caps, then
  *  every " + " becomes a plus sign. */
 function hotkeyParts(hotkey: string, template?: string): JSX.Element[] {
-  const keys = hotkey.split("+").map((k) => k.trim()).filter(Boolean);
-  const text = template ?? keys.map((_, i) => `{${i}}`).join(" + ");
+  // The keys as the platform writes them (⌘ ⌥ ⇧ on macOS, specs/os-native-ui.md REQ-OSUI-002); a Mac writes no
+  // `+` between them.
+  const mac = currentOs() === "mac";
+  const keys = hotkeyKeys(hotkey).map((k) => keyLabel(k));
+  const plus = mac ? "" : " + ";
+  const text = (template ?? keys.map((_, i) => `{${i}}`).join(plus)).replace(/\s\+\s/g, mac ? " " : " + ");
   return text
     .split(/(\{\d+\}|\s\+\s)/)
     .filter(Boolean)

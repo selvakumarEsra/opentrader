@@ -47,7 +47,7 @@ import { cachedSymbolSessions } from "../../data/session";
 import { uiTheme } from "../header/chart-settings";
 import { translateAs, translateWith } from "../../i18n/translator";
 
-const FONT = `-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif`;
+const FONT = `-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif`;
 const UP = "#089981";
 const DOWN = "#F23645";
 const BUY_HOLD = "#5B9CF6";

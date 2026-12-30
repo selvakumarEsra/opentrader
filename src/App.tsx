@@ -33,6 +33,7 @@ import { startPluginPrompts } from "./window/shell/plugin-prompts";
 import { startPluginListSync } from "./data/plugin-watchlists";
 import { watchlistStore } from "./data/watchlist-store";
 import { WindowControls } from "./window/shell/WindowControls";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { DEFAULT_PANELS, reconcilePanes } from "./window/shell/tabs";
 import { recordRecentSymbol } from "./data/recent-symbols";
 import { AppSettingsDialog } from "./window/header/AppSettingsDialog";
@@ -547,6 +548,15 @@ function App() {
       if (wereUnknown) reloadCharts();
       void refreshPluginSessions(which).then((changed) => changed && reloadCharts());
       void recoverPluginSymbols(servedExchanges, reloadCharts, which);
+    });
+    onCleanup(() => void stop.then((f) => f()));
+  });
+
+  // The macOS menu bar's Settings… (specs/os-native-ui.md REQ-OSUI-004): the window in front opens Settings.
+  onMount(() => {
+    if (!isTauri()) return;
+    const stop = events.appMenuAction(getCurrentWebviewWindow()).listen(({ payload }) => {
+      if (payload.action === "app-settings") setAppSettingsTab("general");
     });
     onCleanup(() => void stop.then((f) => f()));
   });

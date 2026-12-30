@@ -28,7 +28,7 @@ type Props = {
 
 type Placed2 = { block: HeatBlock; rect: Rect; header: Rect | null; tiles: Placed<HeatTile>[] };
 
-const FONT = '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif';
 const HEADER = 20;
 const PAD = 3;
 

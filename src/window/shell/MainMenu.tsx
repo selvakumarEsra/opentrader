@@ -21,6 +21,7 @@ import { openedLink, type OpenedLink } from "../../data/deep-link";
 import { ThemePicker } from "../header/AppSettingsDialog";
 import type { ThemeSetting } from "./app-theme";
 import { isTauri, openNewWindow } from "./window-bridge";
+import { hotkeyLabel } from "../../lib/os";
 
 export type MainMenuAction = "app-settings" | "new-tab" | "reopen-closed" | "markets";
 
@@ -54,7 +55,7 @@ function MenuRow(props: { row: Row; onClose: () => void }) {
     >
       <span class="profile-menu-icon"><Icon name={props.row.icon} size={18} /></span>
       <span class="profile-menu-label">{props.row.label}</span>
-      <Show when={props.row.hotkey}><span class="profile-menu-hotkey" data-no-translate>{props.row.hotkey}</span></Show>
+      <Show when={props.row.hotkey}><span class="profile-menu-hotkey" data-no-translate>{hotkeyLabel(props.row.hotkey!)}</span></Show>
     </button>
   );
 }

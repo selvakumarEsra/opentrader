@@ -62,7 +62,7 @@ export function metricFieldOf(c: WlAddedColumn): string | null {
 const numberFmt = () => numberFormat({ minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** Header font of the watchlist's columns. */
-const HEADER_FONT = '14px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
+const HEADER_FONT = '14px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif';
 let measureCtx: CanvasRenderingContext2D | null = null;
 /** Starting width of an added column (until the user drags it): its header on one line, with the sort arrow. */
 export function addedWidth(header: string, min: number, max: number): number {

@@ -38,7 +38,7 @@ import {
 import { uiTheme, type StdTheme } from "../header/chart-settings";
 import { MINUS, NNBSP, money } from "./format";
 
-export const CHART_FONT = `-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif`;
+export const CHART_FONT = `-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif`;
 
 /** The reference app's palette (getHexColorByName). */
 export const PALETTE = {

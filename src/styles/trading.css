@@ -71,7 +71,7 @@ html.theme-light {
   --trd-dialog-shadow: 0 0 2px #dbdbdb, 0 3px 9px #ebebeb;
 }
 :root {
-  --trd-font: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  --trd-font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   --trd-buy: #2962ff;
   --trd-buy-hover: #1e53e5;
   --trd-sell: #f23645;

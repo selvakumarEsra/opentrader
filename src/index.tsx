@@ -9,6 +9,10 @@ import { installErrorReports } from "./data/error-reports";
 import { installNewBuildCheck } from "./data/new-build";
 import { embedConfig } from "./embed/config";
 import { hideSplashWhenReady } from "./window/shell/startup-splash";
+import { markDocumentOs } from "./lib/os";
+
+// The platform on the page (`<html data-os>`) before anything draws (specs/os-native-ui.md).
+markDocumentOs();
 
 // App errors from the start, startup included; sent once the statistics start.
 installErrorReports();

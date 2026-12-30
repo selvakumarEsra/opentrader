@@ -13,7 +13,7 @@
   min-height: 0;
   height: 100%;
   background-color: var(--ot-line-faint);
-  font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
 }
 .scr-split.is-fullscreen {
   flex: 1 1 auto;
@@ -786,7 +786,7 @@ html.theme-light .scr-table-scroll.is-scrolled-x .scr-th-symbol::before {
   background: var(--ot-surface-raised);
   box-shadow: 0 2px 4px var(--ot-shadow-40);
   color: var(--ot-text);
-  font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, Ubuntu, Cantarell, "Noto Sans", "DejaVu Sans", sans-serif;
   font-size: 14px;
   overflow: hidden;
 }

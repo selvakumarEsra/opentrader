@@ -14,7 +14,7 @@ const ROWS: { key: keyof EditorSettings; label: string; tip?: string }[] = [
   { key: "minimap", label: "Minimap" },
   { key: "lineGuide", label: "Line length guide" },
   { key: "inlayHints", label: "Inlay hints for imports", tip: "Shows the version of each imported package, or that it cannot be loaded" },
-  { key: "diffDecorations", label: "Diff decorations", tip: "Marks the lines changed since the script was opened, or since the last Ctrl+S" },
+  { key: "diffDecorations", label: "Diff decorations", tip: "Marks the lines changed since the script was opened, or since it was last saved" },
   { key: "wordWrap", label: "Use word wrap by default", tip: "Wraps lines to fit the editor width." },
 ];
 

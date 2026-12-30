@@ -41,6 +41,7 @@ import { emitAppEvent, onAppEvent } from "../../data/app-events";
 import type { DrawingKind } from "lightweight-charts-drawing/core/types";
 import * as kv from "../../data/kv";
 import { translatePlural, translateWith } from "../../i18n/translator";
+import { hotkeyLabel, isPrimary } from "../../lib/os";
 
 /** Hotkey tools created at once at the cursor (Alt+H/J/V/C). */
 const PLACE_NOW = new Set(["horizontal-line", "horizontal-ray", "vertical-line", "cross-line"]);
@@ -467,7 +468,7 @@ export function DrawingToolbar(props: Props) {
     const onHideAllHotkey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      if (e.altKey && e.ctrlKey && !e.metaKey && e.code === "KeyH") {
+      if (e.altKey && isPrimary(e) && e.code === "KeyH") {
         e.preventDefault();
         props.onToggleHide();
       }
@@ -605,7 +606,7 @@ export function DrawingToolbar(props: Props) {
                                         </span>
                                         <Show when={tool.hotkey}>
                                           <span class="drawing-tool-submenu-hotkey" data-no-translate>
-                                            {tool.hotkey}
+                                            {hotkeyLabel(tool.hotkey!)}
                                           </span>
                                         </Show>
                                       </button>

@@ -45,6 +45,7 @@ import {
   setIntervalDialog,
   setShortcutsOpen,
 } from "./app-dialogs";
+import { currentOs, isPrimary } from "../../lib/os";
 
 /** What the shortcuts act on (App's state and operations). */
 export type ShortcutActions = {
@@ -72,18 +73,21 @@ export function installKeyboardShortcuts(a: ShortcutActions): () => void {
   // only one can be live.
   let pannedKey: string | null = null;
   const onKey = (e: KeyboardEvent) => {
-    // Shell hotkeys. They apply whatever holds focus: tab cycling wraps
-    // around, Ctrl+1..8 picks tab N, Ctrl+9 the last one.
+    // Shell hotkeys. They apply whatever holds focus: tab cycling (the Control key on every platform, as browsers
+    // do) wraps around; the command key (⌘ on macOS, Ctrl elsewhere, specs/os-native-ui.md REQ-OSUI-003) + 1..8
+    // picks tab N, + 9 the last one.
+    const list = tabs();
+    const cur = list.findIndex((t) => t.id === activeTabId());
+    const go = (i: number) => {
+      e.preventDefault();
+      const t = list[(i + list.length) % list.length];
+      if (t) activateTab(t.id);
+    };
     if (e.ctrlKey && !e.metaKey && !e.altKey) {
-      const list = tabs();
-      const cur = list.findIndex((t) => t.id === activeTabId());
-      const go = (i: number) => {
-        e.preventDefault();
-        const t = list[(i + list.length) % list.length];
-        if (t) activateTab(t.id);
-      };
       if (!e.shiftKey && (e.code === "PageDown" || e.code === "Numpad3" || e.key === "Tab")) return go(cur + 1);
       if ((e.shiftKey && e.key === "Tab") || (!e.shiftKey && (e.code === "PageUp" || e.code === "Numpad9"))) return go(cur - 1);
+    }
+    if (isPrimary(e) && !e.altKey) {
       if (!e.shiftKey && /^Digit[1-8]$/.test(e.code)) {
         e.preventDefault();
         const t = list[Number(e.code.slice(5)) - 1];
@@ -120,6 +124,8 @@ export function installKeyboardShortcuts(a: ShortcutActions): () => void {
         if (!e.shiftKey && (e.code === "Minus" || e.code === "NumpadSubtract")) { e.preventDefault(); void stepZoom(-1); return; }
         if (!e.shiftKey && (e.code === "Digit0" || e.code === "Numpad0")) { e.preventDefault(); void resetZoom(); return; }
         if (e.shiftKey && e.code === "KeyQ") { e.preventDefault(); void commands.appQuit(); return; }
+        // ⌘Q quits on macOS, as Exit does (the menu bar's Quit, REQ-OSUI-004).
+        if (!e.shiftKey && e.code === "KeyQ" && currentOs() === "mac") { e.preventDefault(); void commands.appQuit(); return; }
       }
     }
     // A screen tab (Scalping Desk, Themes) takes the tabs' and the window's shortcuts only, and its view reads its own
@@ -144,7 +150,7 @@ export function installKeyboardShortcuts(a: ShortcutActions): () => void {
     }
     // Ctrl+Alt+Q → reset the time scale only. AltGr
     // reports as Ctrl+Alt on Windows intl layouts: ignore it, as for Ctrl+Alt+S.
-    if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.code === "KeyQ" && !e.getModifierState?.("AltGraph")) {
+    if (isPrimary(e) && e.altKey && !e.shiftKey && e.code === "KeyQ" && !e.getModifierState?.("AltGraph")) {
       const tgt = e.target as HTMLElement | null;
       const typing = !!(tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable));
       if (!typing && !document.querySelector('[role="dialog"]')) {
@@ -157,7 +163,7 @@ export function installKeyboardShortcuts(a: ShortcutActions): () => void {
     // image. Skip while a text field is focused or a modal owns the keyboard
     // (so the keystroke isn't eaten), and ignore AltGr+S — on Windows intl
     // layouts AltGr reports as Ctrl+Alt, so typing e.g. 'ś' must not download.
-    if (e.ctrlKey && !e.metaKey && e.code === "KeyS") {
+    if (isPrimary(e) && e.code === "KeyS") {
       const tgt = e.target as HTMLElement | null;
       const typing = !!(tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable));
       const modal = !!document.querySelector('[role="dialog"]');

@@ -64,6 +64,7 @@ import type { ChartEdits } from "../shell/chart-edits";
 import type { DrawingStore } from "../drawings/drawing-store";
 import type { CursorMode } from "../../data/drawing-toolbar";
 import { displayTimeZone } from "../../data/session";
+import { hotkeyLabel } from "../../lib/os";
 
 type Props = {
   /** False while this grid's tab is hidden. App keeps every opened tab's grid
@@ -317,7 +318,7 @@ export function ChartGrid(props: Props) {
     }
     if (!zoomShown) {
       zoomShown = true;
-      setHint({ key: ZOOM_HINT, text: "Press and hold Ctrl while zooming to maintain the chart position" });
+      setHint({ key: ZOOM_HINT, text: translateWith("Press and hold {0} while zooming to maintain the chart position", hotkeyLabel("Ctrl")) });
     }
   };
   // Resize hint: after the first splitter drag of this layout page.

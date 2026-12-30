@@ -15,6 +15,7 @@ import { For, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { OakScriptMeta } from "../../data/oakscript-store";
 import { createPopover } from "../../components/popover";
+import { hotkeyLabel } from "../../lib/os";
 
 type Props = {
   /** The script name button the menu opens from. */
@@ -67,7 +68,7 @@ export function OakScriptMenu(props: Props) {
           when empty so the label lands in the text column. */}
       <span class="ot-menu-item__icon" aria-hidden="true" />
       <span class="ot-menu-item__label">{label}</span>
-      <Show when={opts.hotkey}><span class="ot-menu-item__hotkey" data-no-translate>{opts.hotkey}</span></Show>
+      <Show when={opts.hotkey}><span class="ot-menu-item__hotkey" data-no-translate>{hotkeyLabel(opts.hotkey!)}</span></Show>
     </button>
   );
 
